@@ -1,266 +1,390 @@
-// Wi-Fi sensing: one firmware, two roles (kept in NVS; hold the PRG button 2 s to change; on the screen).
-//   transmitter  a broadcast ESP-NOW frame 100 times a second, from a fixed made-up MAC
-//   receiver     the channel state (CSI) of that transmitter's frames out over serial + a motion level
-// No network is joined and no password kept. Frames of any other transmitter are only counted: nothing of
-// them is kept or sent (the neighbours' air). (2026-11-28, experiment)
+// Wi-Fi sensing: a net of equal nodes. Every node broadcasts an ESP-NOW frame RATE times a second and measures
+// the channel (CSI) of every other node's frames. What it measured travels in its own next frames, so one node
+// on USB tells everything the net measured. The home's own routers and boxes are measured too, when their MACs
+// are given (T): their frames are theirs anyway, only the channel is taken from them. No network is joined, no
+// password kept; frames of anybody else are dropped at once (the neighbours' air). (2026-11-28, experiment)
 //
-// Commands, a line each:   R tx | R rx       C <channel>       B <aa:bb:cc:dd:ee:ff>  measure that transmitter
-// Output:   CSI,<us>,<rssi>,<noise>,<sig_mode>,<mcs>,<first invalid>,<len>,<hex of int8 imag,real pairs>
-//           S,<role>,<channel>,<frames/s>,<dropped/s>,<other frames/s>,<motion>     once a second
-// LoRa on such boards is never switched on: it must not transmit without its antenna.
+// Commands, a line each:   N <1..5>  this node's number (kept)      C <1..13>  the channel (kept)
+//                          T <6..9> <aa:bb:cc:dd:ee:ff> | T <6..9> -   a home transmitter to measure (kept)
+// Output:   L,<ms>,<receiver>,<transmitter>,<rssi>,<hex of 51 amplitudes>    a measurement of a link
+//           S,<node>,<channel>,<sent/s>,<heard/s>,<dropped/s>,<send errors>  once a second
+// A Heltec: hold PRG 2 s - the next number. LoRa is never switched on: it must not transmit without its antenna.
 #include <Arduino.h>
 #include <Preferences.h>
-#include <U8g2lib.h>
-#include <Wire.h>
 #include "esp_event.h"
 #include "esp_now.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 
-// Heltec WiFi LoRa 32 V2
-static const int P_SDA = 4, P_SCL = 15, P_RST = 16, P_VEXT = 21, P_LED = 25, P_BUTTON = 0;
-static const int RATE = 100;
-static const uint8_t TX_MAC[6] = {0x1a, 0x00, 0x00, 0xE5, 0xA0, 0x01};      // locally administered
+static const int RATE = 40, NODES = 10, EXT = 6, NC = 51;      // nodes 1..5, home transmitters 6..9; carriers used
+static const uint8_t PREFIX[5] = {0x1a, 0x00, 0x00, 0xE5, 0xA0};  // locally administered; the last byte = number
 static const uint8_t ALL[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+static const uint32_t MAGIC = 0x53E5A002;
 
-struct Item {
-  uint32_t us;
-  int8_t rssi, noise;
-  uint8_t mode, mcs, bad;
-  uint16_t len;
-  int8_t buf[384];
+struct __attribute__((packed)) Rec { uint8_t tx; int8_t rssi; uint8_t amp[NC]; };
+struct __attribute__((packed)) Frame { uint32_t magic, seq; uint8_t node, n; Rec rec[4]; };     // <= 250 bytes: 4 links a frame, in turn
+struct Raw { uint8_t tx; int8_t rssi; int8_t buf[128]; };       // our own measurement, from the Wi-Fi task
+struct Relay { uint8_t rx; Rec rec; };                          // another node's, out of its frame
+
+struct Link {                                                   // [receiver][transmitter]
+  float fast[NC], slow[NC];
+  float quiet, motion;
+  uint32_t seen, last;
+  int rate, count;
+  int8_t rssi;
 };
 
-static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, P_RST, P_SCL, P_SDA);
 static Preferences prefs;
-static QueueHandle_t q;
-static bool is_tx = false;
-static int channel = 1;
-static uint8_t want[6];
-static volatile uint32_t n_ours = 0, n_drop = 0, n_other = 0, n_fail = 0;
-static volatile int v_rate = 0, v_drop = 0, v_other = 0, v_rssi = -127;
-static volatile float v_motion = 0;              // now vs the quiet floor, 1 = as quiet as it gets
+static QueueHandle_t q_raw, q_relay;
+static int node = 1, channel = 1;
+static Link *links[NODES][NODES];
+static Rec fresh[NODES];
+static uint8_t ext_mac[NODES][6];
+static volatile bool ext_on[NODES];
+static bool is_fresh[NODES];
+static volatile uint32_t n_sent = 0, n_heard = 0, n_drop = 0, n_fail = 0;
+static volatile int v_sent = 0, v_heard = 0, v_drop = 0;
 
-static void on_csi(void *, wifi_csi_info_t *i) {
-  if (!i || !i->buf) return;
-  if (memcmp(i->mac, want, 6) != 0) { n_other++; return; }
-  n_ours++;
-  static Item it;                                // the Wi-Fi task only
-  it.us = i->rx_ctrl.timestamp;
-  it.rssi = i->rx_ctrl.rssi;
-  it.noise = i->rx_ctrl.noise_floor;
-  it.mode = i->rx_ctrl.sig_mode;
-  it.mcs = i->rx_ctrl.mcs;
-  it.bad = i->first_word_invalid;
-  it.len = i->len > sizeof(it.buf) ? sizeof(it.buf) : i->len;
-  memcpy(it.buf, i->buf, it.len);
-  if (xQueueSend(q, &it, 0) != pdTRUE) n_drop++;
+static void on_csi(void *, wifi_csi_info_t *i) {                // the Wi-Fi task
+  if (!i || !i->buf || i->len < 128) return;
+  uint8_t t = 0;
+  if (memcmp(i->mac, PREFIX, 5) == 0) {
+    t = i->mac[5];
+    if (t < 1 || t >= EXT || t == node) return;
+  } else {
+    static uint32_t at[NODES];
+    for (int k = EXT; k < NODES; k++)
+      if (ext_on[k] && memcmp(i->mac, ext_mac[k], 6) == 0) t = k;
+    // a busy router sends hundreds a second (a film): as many as a node sends is enough
+    if (!t || millis() - at[t] < 1000 / RATE) return;
+    at[t] = millis();
+  }
+  static Raw r;
+  r.tx = t;
+  r.rssi = i->rx_ctrl.rssi;
+  memcpy(r.buf, i->buf, 128);
+  n_heard++;
+  if (xQueueSend(q_raw, &r, 0) != pdTRUE) n_drop++;
 }
 
-// The channel's shape (amplitudes of the legacy training field, level removed): its fast average against a
-// slow one - a body moving on the path bends it. Shown on the board; the real analysis is on the hub.
-static void motion(const Item &it) {
-  static float fast[64], slow[64], quiet = 0;
-  static uint32_t seen = 0;
-  if (it.len < 128) return;
-  float a[64], mean = 0;
-  int n = 0;
-  for (int k = 2; k < 64; k++) {
-    if (k > 26 && k < 38) continue;              // guard carriers
-    a[k] = sqrtf((float)it.buf[2 * k] * it.buf[2 * k] + (float)it.buf[2 * k + 1] * it.buf[2 * k + 1]);
-    mean += a[k];
-    n++;
+static void on_frame(const uint8_t *mac, const uint8_t *data, int len) {
+  if (memcmp(mac, PREFIX, 5) != 0 || len < 10) return;
+  const Frame *f = (const Frame *)data;
+  if (f->magic != MAGIC || f->n > 4 || len < 10 + (int)f->n * (int)sizeof(Rec) || f->node < 1 || f->node >= EXT) return;
+  static Relay y;
+  for (int k = 0; k < f->n; k++) {
+    y.rx = f->node;
+    memcpy(&y.rec, &f->rec[k], sizeof(Rec));
+    if (y.rec.tx < 1 || y.rec.tx >= NODES) continue;
+    if (xQueueSend(q_relay, &y, 0) != pdTRUE) n_drop++;
   }
-  mean /= n;
+}
+
+// How much the channel's shape bends (a fast average against a slow one, the level removed), against the
+// quietest it has been: 1 = quiet. For the screens; the real analysis is on the hub.
+static void measure(int rx, const Rec &r) {
+  Link *&l = links[rx][r.tx];
+  if (!l) {
+    l = (Link *)calloc(1, sizeof(Link));
+    if (!l) return;
+  }
+  l->rssi = r.rssi;
+  l->last = millis();
+  l->count++;
+  float mean = 0, d = 0;
+  for (int k = 0; k < NC; k++) mean += r.amp[k];
+  mean /= NC;
   if (mean < 1) return;
-  float d = 0;
-  for (int k = 2; k < 64; k++) {
-    if (k > 26 && k < 38) continue;
-    float x = a[k] / mean;
-    if (!seen) fast[k] = slow[k] = x;
-    fast[k] += 0.2f * (x - fast[k]);
-    slow[k] += 0.01f * (x - slow[k]);
-    d += fabsf(fast[k] - slow[k]);
+  for (int k = 0; k < NC; k++) {
+    float x = r.amp[k] / mean;
+    if (!l->seen) l->fast[k] = l->slow[k] = x;
+    l->fast[k] += 0.3f * (x - l->fast[k]);
+    l->slow[k] += 0.02f * (x - l->slow[k]);
+    d += fabsf(l->fast[k] - l->slow[k]);
   }
-  d /= n;
-  if (++seen < 3 * RATE) { quiet = d > 0 ? d : quiet; return; }       // the averages settle
-  quiet = d < quiet ? quiet + 0.02f * (d - quiet) : quiet * 1.00005f;
-  v_motion += 0.1f * (d / (quiet > 1e-5f ? quiet : 1e-5f) - v_motion);
+  d /= NC;
+  if (++l->seen < 4 * RATE) { l->quiet = d; return; }          // the averages settle
+  l->quiet = d < l->quiet ? l->quiet + 0.03f * (d - l->quiet) : l->quiet * 1.0001f;
+  l->motion += 0.15f * (d / (l->quiet > 1e-4f ? l->quiet : 1e-4f) - l->motion);
 }
 
-static void set_role(bool tx) {
-  prefs.putBool("tx", tx);
-  Serial.printf("# role %s, restarting\n", tx ? "tx" : "rx");
+static void print_rec(int rx, const Rec &r) {
+  static char out[2 * NC + 48];
+  static const char *hx = "0123456789abcdef";
+  int n = snprintf(out, 40, "L,%u,%d,%d,%d,", (unsigned)millis(), rx, r.tx, r.rssi);
+  for (int k = 0; k < NC; k++) {
+    out[n++] = hx[r.amp[k] >> 4];
+    out[n++] = hx[r.amp[k] & 15];
+  }
+  out[n++] = '\n';
+  Serial.write((uint8_t *)out, n);
+}
+
+static void set_node(int n) {
+  prefs.putInt("node", n);
+  Serial.printf("# node %d, restarting\n", n);
   delay(200);
   ESP.restart();
 }
 
 static void command(const String &s) {
-  if (s == "R tx" || s == "R rx") {
-    set_role(s == "R tx");
-  } else if (s.startsWith("C ")) {
-    int c = s.substring(2).toInt();
-    if (c >= 1 && c <= 13) {
-      channel = c;
-      prefs.putInt("ch", c);
-      Serial.printf("# channel %d: %s\n", c, esp_err_to_name(esp_wifi_set_channel(c, WIFI_SECOND_CHAN_NONE)));
-    }
-  } else if (s.startsWith("B ")) {
+  int v = s.substring(2).toInt();
+  if (s.startsWith("N ") && v >= 1 && v < EXT) set_node(v);
+  if (s.startsWith("T ") && v >= EXT && v < NODES) {
     unsigned m[6];
-    if (sscanf(s.c_str() + 2, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6) {
-      for (int k = 0; k < 6; k++) want[k] = m[k];
-      Serial.println("# transmitter set (till the restart)");
+    char key[4] = {'t', (char)('0' + v), 0, 0};
+    ext_on[v] = false;
+    if (sscanf(s.c_str() + 4, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6) {
+      for (int k = 0; k < 6; k++) ext_mac[v][k] = m[k];
+      ext_on[v] = true;
+      prefs.putBytes(key, ext_mac[v], 6);
+    } else {
+      prefs.remove(key);
     }
+    Serial.printf("# transmitter %d %s\n", v, ext_on[v] ? "set" : "off");
+  }
+  if (s.startsWith("C ") && v >= 1 && v <= 13) {
+    channel = v;
+    prefs.putInt("ch", v);
+    Serial.printf("# channel %d: %s\n", v, esp_err_to_name(esp_wifi_set_channel(v, WIFI_SECOND_CHAN_NONE)));
   }
 }
 
+static bool alive(Link *l) { return l && millis() - l->last < 2000; }
+
+// ---- the screens ----
+#ifdef SCREEN_OLED
+#include <U8g2lib.h>
+static const int P_SDA = 4, P_SCL = 15, P_RST = 16, P_VEXT = 21, P_LED = 25, P_BUTTON = 0;
+static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, P_RST, P_SCL, P_SDA);
+
 static void screen(void *) {
   pinMode(P_VEXT, OUTPUT);
-  digitalWrite(P_VEXT, LOW);                       // the screen's power
+  digitalWrite(P_VEXT, LOW);
   delay(50);
   oled.begin();
   oled.enableUTF8Print();
-  char b[64];
+  char b[48];
   for (;;) {
-    bool bad = is_tx ? (v_rate < RATE / 2) : (v_rate < RATE / 4);
     oled.clearBuffer();
     oled.setFont(u8g2_font_6x13_t_cyrillic);
-    oled.drawBox(0, 0, 128, 16);                 // the role, the first thing to read
+    oled.drawBox(0, 0, 128, 16);
     oled.setDrawColor(0);
     oled.setCursor(4, 12);
-    oled.print(is_tx ? "ПЕРЕДАТЧИК" : "ПРИЁМНИК");
-    snprintf(b, sizeof(b), "к%d", channel);
-    oled.setCursor(104, 12);
+    snprintf(b, sizeof(b), "УЗЕЛ %d", node);
+    oled.print(b);
+    snprintf(b, sizeof(b), "к%d %d/с", channel, v_sent);
+    oled.setCursor(68, 12);
     oled.print(b);
     oled.setDrawColor(1);
-    if (is_tx) {
-      uint32_t s = millis() / 1000;
-      oled.setCursor(0, 31);
-      snprintf(b, sizeof(b), "пакетов/с: %d", v_rate);
+    int y = 29, shown = 0;
+    float top = 0;
+    for (int t = 1; t < NODES && shown < 3; t++) {              // who this node hears
+      Link *l = links[node][t];
+      if (!alive(l)) continue;
+      snprintf(b, sizeof(b), "от %d %d %d/с", t, l->rssi, l->rate);
+      oled.setCursor(0, y);
       oled.print(b);
-      oled.setCursor(0, 46);
-      snprintf(b, sizeof(b), "ошибок: %u", (unsigned)n_fail);
-      oled.print(b);
-      oled.setCursor(0, 61);
-      if (bad) snprintf(b, sizeof(b), "!! НЕ ПЕРЕДАЮ");
-      else snprintf(b, sizeof(b), "работаю %u:%02u:%02u", (unsigned)(s / 3600), (unsigned)(s / 60 % 60), (unsigned)(s % 60));
-      oled.print(b);
-    } else if (bad) {
-      if (millis() / 500 % 2) { oled.setCursor(30, 36); oled.print("НЕТ СИГНАЛА"); }
-      oled.setCursor(0, 56);
-      snprintf(b, sizeof(b), "ловлю %d/с из %d", v_rate, RATE);
-      oled.print(b);
-    } else {
-      snprintf(b, sizeof(b), "%d дБм   %d/с", v_rssi, v_rate);
-      oled.setCursor(0, 30);
-      oled.print(b);
-      if (v_drop) { snprintf(b, sizeof(b), "-%d", v_drop); oled.setCursor(104, 30); oled.print(b); }
-      snprintf(b, sizeof(b), v_motion > 3.0f ? "ДВИЖЕНИЕ %.1f" : "тихо %.1f", v_motion);
-      oled.setCursor(0, 45);
-      oled.print(b);
-      oled.drawFrame(0, 50, 128, 13);
-      int w = (int)(124.0f * constrain((v_motion - 1.0f) / 9.0f, 0.0f, 1.0f));
-      if (w > 0) oled.drawBox(2, 52, w, 9);
+      oled.drawFrame(90, y - 9, 38, 10);
+      int w = (int)(36 * constrain((l->motion - 1) / 5, 0.0f, 1.0f));
+      if (w > 0) oled.drawBox(91, y - 8, w, 8);
+      top = max(top, l->motion);
+      y += 16;
+      shown++;
     }
+    if (!shown && millis() / 500 % 2) { oled.setCursor(18, 44); oled.print("НЕ СЛЫШУ УЗЛОВ"); }
+    if (v_sent < RATE / 2) { oled.setCursor(0, 63); oled.print("!! НЕ ПЕРЕДАЮ"); }
     oled.sendBuffer();
+    digitalWrite(P_LED, top > 3);                               // lit: something moves
     vTaskDelay(pdMS_TO_TICKS(200));
   }
 }
+#endif
+
+#ifdef SCREEN_TFT
+#include <Adafruit_GFX.h>
+#include <MCUFRIEND_kbv.h>
+#include <U8g2_for_Adafruit_GFX.h>
+static MCUFRIEND_kbv tft;
+static U8G2_FOR_ADAFRUIT_GFX font;
+
+static void screen(void *) {
+  uint16_t id = tft.readID();
+  if (id == 0xD3D3 || id == 0xFFFF || id == 0) id = 0x9341;
+  Serial.printf("# tft id 0x%04x\n", id);
+  tft.begin(id);
+  tft.setRotation(1);
+  tft.fillScreen(0x0000);
+  font.begin(tft);
+  font.setFontMode(0);                                          // the background is drawn: no flicker
+  font.setFont(u8g2_font_10x20_t_cyrillic);
+  char b[64];
+  const int W = tft.width();
+  bool empty = false;
+  int rows = 0;
+  for (;;) {
+    tft.fillRect(0, 0, W, 2, 0x055F);
+    font.setForegroundColor(0xFFFF);
+    font.setBackgroundColor(v_sent < RATE / 2 ? 0xF800 : 0x0339);
+    font.setCursor(4, 22);
+    snprintf(b, sizeof(b), v_sent < RATE / 2 ? " УЗЕЛ %d  к%d  НЕ ПЕРЕДАЮ    " : " УЗЕЛ %d  к%d  %d/с  слышу %d ",
+             node, channel, v_sent, v_heard);
+    font.print(b);
+    font.setBackgroundColor(0x0000);
+    int row = 0;
+    for (int rx = 1; rx < NODES; rx++)
+      for (int tx = 1; tx < NODES; tx++) {                      // every link of the net this node knows of
+        Link *l = links[rx][tx];
+        if (!l) continue;
+        int y = 50 + row * 24;
+        if (y > tft.height() - 8) break;
+        row++;
+        bool on = alive(l);
+        font.setForegroundColor(on ? (l->motion > 3 ? 0xFFE0 : 0xFFFF) : 0x7BEF);
+        font.setCursor(4, y);
+        if (on) snprintf(b, sizeof(b), "%d>%d %4d %3d/с ", tx, rx, l->rssi, l->rate);
+        else snprintf(b, sizeof(b), "%d>%d  нет связи ", tx, rx);
+        font.print(b);
+        int x0 = 172, full = W - x0 - 6;
+        int w = on ? (int)(full * constrain((l->motion - 1) / 5, 0.0f, 1.0f)) : 0;
+        tft.fillRect(x0, y - 14, w, 14, l->motion > 3 ? 0xFD20 : 0x07E0);
+        tft.fillRect(x0 + w, y - 14, full - w, 14, 0x2104);
+      }
+    if (row < rows || (!row && !empty)) tft.fillRect(0, 30 + row * 24, W, tft.height() - 30 - row * 24, 0x0000);
+    rows = row;
+    empty = !row;
+    if (!row) {
+      font.setForegroundColor(0xFD20);
+      font.setCursor(4, 60);
+      font.print("НЕ СЛЫШУ УЗЛОВ");
+    }
+    vTaskDelay(pdMS_TO_TICKS(250));
+  }
+}
+#endif
 
 void setup() {
   Serial.setTxBufferSize(4096);
   Serial.begin(921600);
+#ifdef SCREEN_OLED
   pinMode(P_LED, OUTPUT);
   pinMode(P_BUTTON, INPUT_PULLUP);
-  q = xQueueCreate(24, sizeof(Item));
+#endif
+  q_raw = xQueueCreate(32, sizeof(Raw));
+  q_relay = xQueueCreate(64, sizeof(Relay));
   nvs_flash_init();
   prefs.begin("sense", false);
-  is_tx = prefs.getBool("tx", false);
+  node = prefs.getInt("node", 1);
   channel = prefs.getInt("ch", 1);
-  memcpy(want, TX_MAC, 6);
-  xTaskCreatePinnedToCore(screen, "screen", 6144, NULL, 1, NULL, 0);
+  if (node >= EXT) node = 1;
+  for (int k = EXT; k < NODES; k++) {
+    char key[4] = {'t', (char)('0' + k), 0, 0};
+    ext_on[k] = prefs.getBytes(key, ext_mac[k], 6) == 6;
+  }
+  xTaskCreatePinnedToCore(screen, "screen", 8192, NULL, 1, NULL, 0);
   esp_netif_init();
   esp_event_loop_create_default();
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&cfg));
   esp_wifi_set_storage(WIFI_STORAGE_RAM);
   esp_wifi_set_mode(WIFI_MODE_STA);
-  if (is_tx) ESP_ERROR_CHECK(esp_wifi_set_mac(WIFI_IF_STA, TX_MAC));
+  uint8_t mac[6];
+  memcpy(mac, PREFIX, 5);
+  mac[5] = node;
+  ESP_ERROR_CHECK(esp_wifi_set_mac(WIFI_IF_STA, mac));
   ESP_ERROR_CHECK(esp_wifi_start());
   esp_wifi_set_ps(WIFI_PS_NONE);
-  if (is_tx) {
-    ESP_ERROR_CHECK(esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE));
-    ESP_ERROR_CHECK(esp_now_init());
-    // the default rate (1 Mbit/s DSSS) carries no OFDM training field, so no CSI at the receiver
-    Serial.printf("# rate: %s\n", esp_err_to_name(esp_wifi_config_espnow_rate(WIFI_IF_STA, WIFI_PHY_RATE_MCS0_LGI)));
-    esp_now_peer_info_t p = {};
-    memcpy(p.peer_addr, ALL, 6);
-    p.channel = 0;
-    p.ifidx = WIFI_IF_STA;
-    ESP_ERROR_CHECK(esp_now_add_peer(&p));
-  } else {
-    wifi_promiscuous_filter_t f = {};
-    f.filter_mask = WIFI_PROMIS_FILTER_MASK_DATA | WIFI_PROMIS_FILTER_MASK_MGMT;
-    esp_wifi_set_promiscuous_filter(&f);
-    esp_wifi_set_promiscuous(true);
-    ESP_ERROR_CHECK(esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE));
-    wifi_csi_config_t c = {};
-    c.lltf_en = true;
-    c.htltf_en = true;
-    c.channel_filter_en = false;                 // raw subcarriers, not smoothed over their neighbours
-    ESP_ERROR_CHECK(esp_wifi_set_csi_config(&c));
-    ESP_ERROR_CHECK(esp_wifi_set_csi_rx_cb(on_csi, NULL));
-    ESP_ERROR_CHECK(esp_wifi_set_csi(true));
-  }
-  Serial.printf("# ready: %s, channel %d\n", is_tx ? "tx" : "rx", channel);
+  wifi_promiscuous_filter_t f = {};
+  f.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;   // ESP-NOW; the home's routers
+  esp_wifi_set_promiscuous_filter(&f);
+  esp_wifi_set_promiscuous(true);
+  ESP_ERROR_CHECK(esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE));
+  ESP_ERROR_CHECK(esp_now_init());
+  ESP_ERROR_CHECK(esp_now_register_recv_cb(on_frame));
+  // the default rate (1 Mbit/s DSSS) carries no OFDM training field, so no CSI
+  Serial.printf("# rate: %s\n", esp_err_to_name(esp_wifi_config_espnow_rate(WIFI_IF_STA, WIFI_PHY_RATE_MCS0_LGI)));
+  esp_now_peer_info_t p = {};
+  memcpy(p.peer_addr, ALL, 6);
+  p.ifidx = WIFI_IF_STA;
+  ESP_ERROR_CHECK(esp_now_add_peer(&p));
+  wifi_csi_config_t c = {};
+  c.lltf_en = true;
+  c.channel_filter_en = false;                                  // raw subcarriers, not smoothed over their neighbours
+  ESP_ERROR_CHECK(esp_wifi_set_csi_config(&c));
+  ESP_ERROR_CHECK(esp_wifi_set_csi_rx_cb(on_csi, NULL));
+  ESP_ERROR_CHECK(esp_wifi_set_csi(true));
+  Serial.printf("# ready: node %d, channel %d\n", node, channel);
 }
 
 void loop() {
-  static Item it;
+  static Raw r;
+  static Relay y;
+  static Rec rec;
   static String line;
-  static uint32_t told = 0, next = 0, held = 0, seq = 0, o0 = 0, d0 = 0, x0 = 0;
+  static uint32_t told = 0, next = 0, seq = 0, held = 0, s0 = 0, h0 = 0, d0 = 0;
   while (Serial.available()) {
     char ch = Serial.read();
     if (ch == '\n' || ch == '\r') { if (line.length()) command(line); line = ""; }
     else if (line.length() < 60) line += ch;
   }
+#ifdef SCREEN_OLED
   if (digitalRead(P_BUTTON) == LOW) {
     if (!held) held = millis();
-    if (millis() - held > 2000) set_role(!is_tx);
+    if (millis() - held > 2000) set_node(node % (EXT - 1) + 1);
   } else {
     held = 0;
   }
-  if (is_tx) {
-    if ((int32_t)(micros() - next) >= 0) {
-      next = micros() + 1000000 / RATE;
-      seq++;
-      if (esp_now_send(ALL, (uint8_t *)&seq, sizeof(seq)) == ESP_OK) n_ours++; else n_fail++;
-      digitalWrite(P_LED, seq % RATE < 5);         // a short blink a second: alive
+#endif
+  while (xQueueReceive(q_raw, &r, 0) == pdTRUE) {
+    rec.tx = r.tx;
+    rec.rssi = r.rssi;
+    int n = 0;
+    for (int k = 2; k < 64; k++) {
+      if (k > 26 && k < 38) continue;                           // guard carriers
+      float a = sqrtf((float)r.buf[2 * k] * r.buf[2 * k] + (float)r.buf[2 * k + 1] * r.buf[2 * k + 1]);
+      if (n < NC) rec.amp[n++] = a > 255 ? 255 : (uint8_t)lroundf(a);
     }
-    delay(1);
-  } else if (xQueueReceive(q, &it, pdMS_TO_TICKS(20)) == pdTRUE) {
-    v_rssi = it.rssi;
-    motion(it);
-    digitalWrite(P_LED, v_motion > 3.0f);          // lit: something moves
-    static char out[2 * sizeof(it.buf) + 80];
-    int n = snprintf(out, 80, "CSI,%u,%d,%d,%u,%u,%u,%u,", (unsigned)it.us, it.rssi, it.noise, it.mode, it.mcs, it.bad, it.len);
-    static const char *hx = "0123456789abcdef";
-    for (int k = 0; k < it.len; k++) {
-      out[n++] = hx[(uint8_t)it.buf[k] >> 4];
-      out[n++] = hx[it.buf[k] & 15];
+    measure(node, rec);
+    print_rec(node, rec);
+    fresh[rec.tx] = rec;
+    is_fresh[rec.tx] = true;
+  }
+  while (xQueueReceive(q_relay, &y, 0) == pdTRUE) {
+    measure(y.rx, y.rec);
+    print_rec(y.rx, y.rec);
+  }
+  if ((int32_t)(micros() - next) >= 0) {
+    // a jitter, so that two nodes never stay in step and collide for long
+    next = micros() + 1000000 / RATE - 1500 + (esp_random() % 3000);
+    static Frame f;
+    f.magic = MAGIC;
+    f.seq = ++seq;
+    f.node = node;
+    f.n = 0;
+    static int from = 0;                                        // in turn: with >4 links the last never starve
+    for (int k = 1; k < NODES && f.n < 4; k++) {
+      int t = (from + k) % NODES;
+      if (t && is_fresh[t]) {
+        f.rec[f.n++] = fresh[t];
+        is_fresh[t] = false;
+        if (f.n == 4) { from = t; break; }
+      }
     }
-    out[n++] = '\n';
-    Serial.write((uint8_t *)out, n);
+    if (esp_now_send(ALL, (uint8_t *)&f, 10 + f.n * sizeof(Rec)) == ESP_OK) n_sent++; else n_fail++;
   }
   if (millis() - told >= 1000) {
     told = millis();
-    uint32_t o = n_ours, d = n_drop, x = n_other;
-    v_rate = o - o0;
+    uint32_t s = n_sent, h = n_heard, d = n_drop;
+    v_sent = s - s0;
+    v_heard = h - h0;
     v_drop = d - d0;
-    v_other = x - x0;
-    o0 = o;
+    s0 = s;
+    h0 = h;
     d0 = d;
-    x0 = x;
-    Serial.printf("S,%s,%d,%d,%d,%d,%.2f\n", is_tx ? "tx" : "rx", channel, v_rate, v_drop, v_other, v_motion);
+    for (int a = 1; a < NODES; a++)
+      for (int b = 1; b < NODES; b++)
+        if (links[a][b]) { links[a][b]->rate = links[a][b]->count; links[a][b]->count = 0; }
+    Serial.printf("S,%d,%d,%d,%d,%d,%u\n", node, channel, v_sent, v_heard, v_drop, (unsigned)n_fail);
   }
+  delay(1);
 }
