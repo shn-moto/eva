@@ -289,6 +289,15 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 .dd .menu .q { display: flex; gap: 10px; padding: 4px 12px 6px; border-bottom: 1px solid var(--line); margin-bottom: 3px; }
 .dd .menu .q a { color: var(--accent); cursor: pointer; font-size: 12px; }
 .dd .menu .sw { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+/* commands */
+#cm-list { overflow: auto; padding: 10px 14px; }
+#cm-list table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#cm-list th { text-align: left; color: var(--mute); font-weight: 500; padding: 4px 6px; white-space: nowrap; }
+#cm-list td { padding: 4px 6px; border-top: 1px solid var(--line); }
+#cm-list input:not([type=checkbox]), #cm-list select { width: 100%; box-sizing: border-box; padding: 4px 8px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+#cm-list td.c { text-align: center; }
+#cm-list tr.off td { opacity: .5; }
 /* speakers */
 #sp-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; padding: 12px 14px; overflow: auto; align-content: start; }
 .sp-c { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
@@ -368,6 +377,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <button id="cal-open" class="btn" title="Что Ева сделает по времени: напоминания, музыка, будильники, поручения">Календарь</button>
     <button id="ls-open" class="btn" title="Правила на каждую услышанную фразу">Слушатели</button>
     <button id="ey-open" class="btn" title="Камеры: движение, лица, кто это — и журнал, сценарии">Глаза</button>
+    <button id="cm-open" class="btn" title="Короткие команды Телеграма: @1 текст, @Имя? — без платного API">Команды</button>
     <button id="sp-open" class="btn" title="Дополнительные динамики: где Ева может сказать вслух">Динамики</button>
     <button id="rc-open" class="btn" title="Медиатека: папки с видео и музыкой на хабе, телевизор для фильмов">Ресурсы</button>
     <span class="sep" title="дальше — ухо"></span>
@@ -442,6 +452,14 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <div id="ey-cams"></div>
     <div id="ey-log" hidden></div>
     <div id="ey-w" hidden><div id="ew-list"></div><div id="ew-edit"></div></div>
+  </div>
+</div>
+<div id="cm" class="modal" hidden>
+  <div class="rs-box" style="width:min(1250px,100%)">
+    <div class="bar"><span class="title">Команды</span><span class="sub">в Телеграме боту: «@1 перезвони», «@Имя?» — где человек, «@» — список; без Claude</span>
+      <span style="flex:1"></span><button class="btn" id="cm-add">Добавить</button><button class="btn primary" id="cm-save">Сохранить</button>
+      <button class="btn" id="cm-close">Закрыть</button></div>
+    <div id="cm-list"></div>
   </div>
 </div>
 <div id="sp" class="modal" hidden>
@@ -1980,6 +1998,54 @@ function ewGrab() {
   });
   x.who = x.who || "any";
 }
+// ---- «Команды» (admin.py /api/commands -> app/core/commands.py) ----
+const CM = { items: [], places: [] };
+const CACT = { say: "сказать вслух", telegram: "в Телеграм", where: "где человек" };
+function cmRender() {
+  const opt = (pairs, cur) => (cur && !pairs.some(([v]) => v === cur) ? [...pairs, [cur, cur + " (нет такого)"]] : pairs)
+    .map(([v, t]) => `<option value="${esc(v)}"${v === (cur || "") ? " selected" : ""}>${esc(t)}</option>`).join("");
+  $("#cm-list").innerHTML = `<table><tr><th>Команда</th><th>Название в меню</th><th>Действие</th><th>Где / кому</th>
+      <th title="пусто — текст пишет человек; готовый текст — команда без слов; {text} — вставить слова человека">Готовый текст</th>
+      <th title="имя в меню бота">/меню</th><th title="показывать в меню бота">в меню</th>
+      <th title="что ответят у колонки, переслать написавшему (3 минуты)">ответ</th><th>вкл</th><th></th></tr>`
+    + CM.items.map((c, i) => `<tr data-i="${i}" class="${c.on ? "" : "off"}">
+      <td style="width:90px"><input data-k="key" value="${esc(c.key)}" placeholder="1"></td>
+      <td><input data-k="title" value="${esc(c.title)}" placeholder="Сказать на кухне"></td>
+      <td style="width:140px"><select data-k="action">${opt(Object.entries(CACT), c.action)}</select></td>
+      <td style="width:150px">${c.action === "say" ? `<select data-k="target">${opt([["", "— где —"], ...CM.places], c.target)}</select>`
+        : c.action === "telegram" ? `<select data-k="target">${opt([["", "— кому —"], ...FAMILY.map(n => [n, n])], c.target)}</select>`
+        : `<input data-k="target" value="${esc(c.target)}" placeholder="имя; пусто — спросит">`}</td>
+      <td>${c.action === "where" ? "" : `<input data-k="text" value="${esc(c.text)}" placeholder="пусто — пишет человек">`}</td>
+      <td style="width:130px"><input data-k="id" value="${esc(c.id)}"></td>
+      <td class="c"><input type="checkbox" data-k="menu"${c.menu ? " checked" : ""}></td>
+      <td class="c">${c.action === "say" ? `<input type="checkbox" data-k="relay"${c.relay ? " checked" : ""}>` : ""}</td>
+      <td class="c"><input type="checkbox" data-k="on"${c.on ? " checked" : ""}></td>
+      <td class="c"><button class="btn" data-a="del" title="Удалить команду">🗑</button></td></tr>`).join("") + "</table>";
+  document.querySelectorAll("#cm-list tr[data-i]").forEach(tr => {
+    const c = CM.items[+tr.dataset.i];
+    tr.querySelectorAll("[data-k]").forEach(e => e.onchange = () => {
+      c[e.dataset.k] = e.type === "checkbox" ? e.checked : e.value.trim();
+      if (e.dataset.k === "action") { c.target = ""; cmRender(); }
+      if (e.dataset.k === "on") tr.className = c.on ? "" : "off";
+    });
+    tr.querySelector('[data-a="del"]').onclick = () => {
+      if (confirm(`Удалить @${c.key}? (сохранится по «Сохранить»)`)) { CM.items.splice(CM.items.indexOf(c), 1); cmRender(); } };
+  });
+}
+$("#cm-open").onclick = async () => {
+  $("#cm").hidden = false;
+  try { const [r] = await Promise.all([api("/api/commands"), loadFamily()]); CM.items = r.commands; CM.places = r.places; cmRender(); }
+  catch (e) { toast(e.message); }
+};
+$("#cm-close").onclick = () => { $("#cm").hidden = true; };
+$("#cm-add").onclick = () => {
+  let n = CM.items.length + 1; while (CM.items.some(c => c.id === "cmd" + n)) n++;
+  CM.items.push({ id: "cmd" + n, key: "", title: "", action: "say", target: "", text: "", relay: false, menu: true, on: true }); cmRender();
+};
+$("#cm-save").onclick = async () => {
+  try { const r = await api("/api/commands", { commands: CM.items }); CM.items = r.commands; CM.places = r.places; cmRender();
+    toast("Сохранено — меню бота обновится за минуту"); } catch (e) { toast(e.message); }
+};
 // ---- «Динамики» (admin.py /api/outputs -> app/core/speakers.py) ----
 const SP = { main: "Станция", items: [], live: {}, timer: 0 };
 async function spLoad() {

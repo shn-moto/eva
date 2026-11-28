@@ -58,6 +58,8 @@ The flow: Station `eva-ear` streams raw capture -> hub `ear_stream.py` (AEC3, Si
 `/hear/events` -> brain `core/hub_ear.py` -> `dialog.on_phrase` -> router -> local action or Claude.
 Every logged phrase also goes to `core/listeners.py`. The eyes' events (`services/eyes` `/events`) go to
 `core/watchers.py` (camera scenarios, the same actions as the listeners).
+Telegram -> `brain.py /chat` -> `core/commands.py` first (`@1 text`, `@Name?`, the bot's menu: rules, no Claude;
+`commands.json`, admin «Команды»), then `chat.py` (Claude).
 
 ## The ear now (2026-11-27) - read before touching it
 

@@ -12,7 +12,7 @@ import urllib.request
 import memory
 import photolib
 import voices
-from core import speakers
+from core import body, speakers
 from core.skills import Skill, Tool
 from core.util import log, secrets
 
@@ -39,14 +39,8 @@ def _ago(ts):
     return f"{m // 60} ч {m % 60} мин назад" if m < 24 * 60 else f"{m // 1440} дн назад"
 
 
-def heard(args, person):
-    """The last phrases of a family member the Station heard (the transcript
-    keeps the voices it knows), newest last."""
-    name = args["name"]
-    prof = _profile(name)
-    if not prof:
-        return f"Голоса «{name}» я не знаю, поэтому не могу сказать, когда слышала."
-    hours = float(args.get("hours") or 24)
+def heard_rows(prof, hours):
+    """A voice profile's phrases at the Station in the last hours: [(time, text, sure)], oldest first."""
     since = time.time() - hours * 3600
     rows = []
     for day in sorted(os.listdir(memory.DIR))[-3:] if os.path.isdir(memory.DIR) else []:
@@ -68,6 +62,18 @@ def heard(args, person):
                 # sure: a longer phrase or a strong match; one short word may be someone else
                 sure = (r.get("dur") or 0) >= SURE_SEC or (r.get("voice_sim") or 0) >= SURE_SIM
                 rows.append((ts, r["text"], sure))
+    return rows
+
+
+def heard(args, person):
+    """The last phrases of a family member the Station heard (the transcript
+    keeps the voices it knows), newest last."""
+    name = args["name"]
+    prof = _profile(name)
+    if not prof:
+        return f"Голоса «{name}» я не знаю, поэтому не могу сказать, когда слышала."
+    hours = float(args.get("hours") or 24)
+    rows = heard_rows(prof, hours)
     call = voices.CALL.get(prof, prof)
     if not rows:
         return (f"За последние {hours:g} ч я не слышала голос «{call}» дома (слышу только у колонки, "
@@ -103,8 +109,10 @@ def say_home(args, person):
         return f"Динамика «{where}» нет. Есть: {', '.join(speakers.names())}; сразу на всех - «все»."
     main, rooms = dest
     away = [s["name"] for s in rooms if not speakers.online(s)]
-    if away and not main:
-        return f"Не сказала: динамик «{away[0]}» не отвечает."
+    if main and body.get("/health") is None:
+        away.insert(0, speakers.names()[0])
+    if len(away) == len(rooms) + bool(main):
+        return f"Не сказала: не отвечает «{'», «'.join(away)}»."
     place = "на всех динамиках" if main and rooms else f"на динамике «{rooms[0]['name']}»" if rooms else "дома"
     if away:
         place += f" (кроме «{'», «'.join(away)}»: не отвечает)"
@@ -118,7 +126,7 @@ def say_home(args, person):
         return f"Сказала {place}. Ответа оттуда я не услышу: микрофона там нет."
     dialog.state["last_spoke"] = time.time()
     dialog.state["talker"] = None       # whoever answers at home is the one she waits for
-    if person.channel != "voice":
+    if person.channel != "voice" and args.get("relay", True):
         # she waits for the answer at home and passes it back herself
         dialog.relay_start(person)
         return (f"Сказала вслух {place}. Что ответят у колонки в ближайшие {dialog.RELAY_WAIT // 60} мин, "

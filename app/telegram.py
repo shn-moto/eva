@@ -17,7 +17,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import photolib  # noqa: E402
-from core import profile  # noqa: E402
+from core import commands, profile  # noqa: E402
 from core.util import log, secrets  # noqa: E402
 
 OFFSET = "/var/lib/eva/telegram-offset"
@@ -177,7 +177,7 @@ def handle(msg, group=()):
         call("sendMessage", chat_id=chat, text="Пока я понимаю текст, фото и файлы.")
         return
     if text == "/start":
-        text = "Привет! Это я, пишу тебе в Телеграме."
+        text = "/help"                 # the short commands, answered without Claude
     log(f"{family.get('person_name')}: {text[:80]!r}")
     call("sendChatAction", chat_id=chat, action="typing")
     try:
@@ -187,13 +187,39 @@ def handle(msg, group=()):
         log("brain error:", e)
         res, reply = {}, "Ой, у меня что-то с головой, попробуй чуть позже."
     if reply:
-        call("sendMessage", chat_id=chat, text=reply[:4000])
+        more = {}
+        if res.get("ask"):            # a menu command waits for its text: the answer field opens
+            more["reply_markup"] = {"force_reply": True, "input_field_placeholder": res["ask"][:64]}
+        call("sendMessage", chat_id=chat, text=reply[:4000], **more)
     for p in res.get("show") or []:
         try:
             call("sendChatAction", chat_id=chat, action="upload_photo")
             present(chat, p)
         except Exception as e:
             log(f"present {p.get('kind')}: {e}")
+
+
+_menus = {}                      # chat -> the menu set there
+
+
+def menus():
+    """The bot's menu = the short commands (core/commands.py), in the family's chats only: a stranger
+    who finds the bot does not see the rooms. Set again when the list changes."""
+    try:
+        want = commands.menu()
+        users = [str(u["telegram_id"]) for u in photolib.users() if u.get("telegram_id")]
+    except Exception as e:
+        log("menu:", e)
+        return
+    for uid in users:
+        if _menus.get(uid) == want:
+            continue
+        _menus[uid] = want             # a chat never opened with the bot fails: not asked again until the list changes
+        try:
+            call("setMyCommands", http_timeout=10, commands=want, scope={"type": "chat", "chat_id": int(uid)})
+            log(f"menu: {len(want)} commands for {uid}")
+        except Exception as e:
+            log(f"menu for {uid}: {e}")
 
 
 def main():
@@ -208,6 +234,7 @@ def main():
         n = "?"
     log(f"telegram up: @{me['username']}, family accounts from photolib: {n}")
     while True:
+        menus()
         try:
             ups = call("getUpdates", http_timeout=70, offset=offset, timeout=50)   # long poll 50 s
         except Exception as e:  # network away: try again a bit later

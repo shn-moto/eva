@@ -1557,6 +1557,46 @@ async def speakers_test(request: Request):
         raise HTTPException(502, f"динамик не отвечает: {e}")
 
 
+# ---- «Команды»: the short commands of Telegram (app/core/commands.py reads /brain/commands.json) ----
+CMDS = os.path.join(BRAIN, "commands.json")
+
+
+@app.get("/api/commands")
+def commands_get():
+    o = speakers_get()
+    return {"commands": _jload(CMDS, {}).get("commands", []),
+            "places": [["main", o["main"]]] + [[s["id"], s["name"]] for s in o["speakers"]] + [["all", "везде"]]}
+
+
+@app.post("/api/commands")
+async def commands_post(request: Request):
+    items = (await request.json()).get("commands")
+    if not isinstance(items, list):
+        raise HTTPException(400, "commands: []")
+    out, ids, keys = [], set(), set()
+    for x in items:
+        cid, key = str(x.get("id", "")).strip().lower(), str(x.get("key", "")).strip().lstrip("@")
+        title = str(x.get("title", "")).strip()[:60]
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,30}", cid) or cid in ids or cid in ("help", "start"):
+            raise HTTPException(400, f"«{title or key}»: имя в меню /{cid} — латиница, цифры, _; без повторов")
+        if not re.fullmatch(r"[^\s@/?]{1,20}", key) or key.lower() in keys:
+            raise HTTPException(400, f"«{title or cid}»: короткая команда @{key} — одно слово или цифра, без повторов")
+        if not title:
+            raise HTTPException(400, f"@{key}: нужно название")
+        if x.get("action") not in ("say", "telegram", "where"):
+            raise HTTPException(400, f"@{key}: действие")
+        target = str(x.get("target") or "").strip()[:60]
+        if x["action"] in ("say", "telegram") and not target:
+            raise HTTPException(400, f"@{key}: кому / где")
+        ids.add(cid)
+        keys.add(key.lower())
+        out.append({"id": cid, "key": key, "title": title, "action": x["action"], "target": target,
+                    "text": str(x.get("text") or "").strip()[:500], "relay": bool(x.get("relay")),
+                    "menu": bool(x.get("menu")), "on": bool(x.get("on", True))})
+    _jsave(CMDS, {"commands": out})
+    return commands_get()
+
+
 # ---- camera scenarios (app/core/watchers.py reads /brain/watchers.json) ----
 WTC = os.path.join(BRAIN, "watchers.json")
 W_ON = ("motion", "person", "unknown", "quiet")

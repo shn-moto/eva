@@ -81,6 +81,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 person = chat_person(req)
                 if not person.known:
                     return self._json(403, {"error": "unknown sender"})
+                from core import commands        # short commands: by rules, no Claude
+                done = commands.handle(req["text"], person, req.get("key") or f"chat:{person.person_id}")
+                if done:
+                    return self._json(200, dict(done, show=[]))
                 text, shows = chat.reply(req["text"], person, req.get("key") or f"chat:{person.person_id}")
                 return self._json(200, {"reply": text, "show": shows})
             except (ValueError, KeyError):
@@ -128,6 +132,8 @@ if __name__ == "__main__":
     calendar.start()
     from core import listeners         # rules over every logged phrase (the admin page edits them)
     listeners.start()
+    from core import commands          # short commands of Telegram (the admin page «Команды»)
+    commands.ensure()
     from core import watchers          # camera scenarios over the eyes' events (the admin page «Глаза»)
     watchers.start()
     # the body on the Station (app/body.py): its events in. A restart of the brain
