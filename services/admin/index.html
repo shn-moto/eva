@@ -289,6 +289,12 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 .dd .menu .q { display: flex; gap: 10px; padding: 4px 12px 6px; border-bottom: 1px solid var(--line); margin-bottom: 3px; }
 .dd .menu .q a { color: var(--accent); cursor: pointer; font-size: 12px; }
 .dd .menu .sw { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+/* speakers */
+#sp-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; padding: 12px 14px; overflow: auto; align-content: start; }
+.sp-c { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.sp-c .form { grid-template-columns: 110px 1fr; margin: 10px; }
+.sp-c .form input[type=text] { width: 100%; min-width: 0; }
+.sp-c .hb { cursor: default; }
 /* eyes */
 #ey-cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; padding: 12px 14px;
   overflow: auto; flex: 1; min-height: 0; align-content: start; }
@@ -362,6 +368,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <button id="cal-open" class="btn" title="Что Ева сделает по времени: напоминания, музыка, будильники, поручения">Календарь</button>
     <button id="ls-open" class="btn" title="Правила на каждую услышанную фразу">Слушатели</button>
     <button id="ey-open" class="btn" title="Камеры: движение, лица, кто это — и журнал, сценарии">Глаза</button>
+    <button id="sp-open" class="btn" title="Дополнительные динамики: где Ева может сказать вслух">Динамики</button>
     <button id="rc-open" class="btn" title="Медиатека: папки с видео и музыкой на хабе, телевизор для фильмов">Ресурсы</button>
     <span class="sep" title="дальше — ухо"></span>
     <button id="pl-open" class="btn" title="Отмеченные места: откуда звук слушать, а откуда нет">Места</button>
@@ -435,6 +442,14 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <div id="ey-cams"></div>
     <div id="ey-log" hidden></div>
     <div id="ey-w" hidden><div id="ew-list"></div><div id="ew-edit"></div></div>
+  </div>
+</div>
+<div id="sp" class="modal" hidden>
+  <div class="rs-box" style="width:min(1000px,100%)">
+    <div class="bar"><span class="title">Динамики</span><span class="sub">где Ева говорит вслух: «скажи на кухне…», «скажи на всех…»</span>
+      <span style="flex:1"></span><button class="btn" id="sp-add">Добавить динамик</button><button class="btn primary" id="sp-save">Сохранить</button>
+      <button class="btn" id="sp-close">Закрыть</button></div>
+    <div id="sp-list"></div>
   </div>
 </div>
 <div id="ey-big" hidden><img alt=""></div>
@@ -1272,6 +1287,7 @@ function lsRender() {
     <span>Вопрос модели</span><textarea data-k="prompt" placeholder="необязательно: вопрос да/нет локальной модели, например «Человек злится или ругается?»">${esc(x.prompt || "")}</textarea>
     <span>Действие</span><select data-k="action">${opts(LACT, x.action || "say")}</select>
     <span>Текст</span><textarea data-k="text" placeholder="что сказать / написать / поручить; подстановки {phrase} {who} {children}">${esc(x.text || "")}</textarea>
+    <span class="sy">Где сказать</span><select class="sy" data-k="speaker">${spkOpts(x.speaker)}</select>
     <span class="mu">Трек</span><span class="mu"><button class="btn" id="ls-find">Найти трек</button> <button class="btn" id="ls-media">Файлы на хабе</button>
       <label class="btn" style="cursor:pointer">Загрузить mp3<input type="file" id="ls-up" accept="audio/*" hidden></label> <span class="help" id="ls-track"></span>
       <div id="ls-hits"></div></span>
@@ -1292,7 +1308,9 @@ function lsRender() {
     document.querySelector('#ls-edit [data-k="action"]').value === "telegram" ? "" : "none");
   const mu = () => document.querySelectorAll("#ls-edit .mu").forEach(e => e.style.display =
     document.querySelector('#ls-edit [data-k="action"]').value === "music" ? "" : "none");
-  document.querySelector('#ls-edit [data-k="action"]').onchange = () => { tg(); mu(); }; tg(); mu();
+  const sy = () => document.querySelectorAll("#ls-edit .sy").forEach(e => e.style.display =
+    document.querySelector('#ls-edit [data-k="action"]').value === "say" ? "" : "none");
+  document.querySelector('#ls-edit [data-k="action"]').onchange = () => { tg(); mu(); sy(); }; tg(); mu(); sy();
   // the exact track (admin.py /api/music/search): its link goes into the text, the name into x.track
   // the exact track (admin.py /api/music/search): words -> hits checked to play, a link (a track page or a
   // direct mp3) -> checked as it is; ▶ listens through the music service, «выбрать» puts the link in the text
@@ -1387,7 +1405,7 @@ function lsGrab() {                     // the form into the current listener
 }
 $("#ls-open").onclick = async () => {
   $("#ls").hidden = false;
-  const [r, v] = await Promise.all([api("/api/listeners"), api("/api/voices"), loadFamily()]);
+  const [r, v] = await Promise.all([api("/api/listeners"), api("/api/voices"), loadFamily(), spLoad()]);
   VOICES = v; LS.items = r.listeners; LS.log = r.log; LS.cur = 0; lsRender();
 };
 $("#ls-close").onclick = () => { $("#ls").hidden = true; };
@@ -1876,7 +1894,7 @@ $("#ey-tc").onclick = () => eyTab("c");
 $("#ey-tj").onclick = () => eyTab("j");
 $("#ey-tw").onclick = () => eyTab("w");
 async function ewLoad() {
-  const [r] = await Promise.all([api("/api/watchers").catch(e => ({ watchers: [], log: {}, error: e.message })), loadFamily()]);
+  const [r] = await Promise.all([api("/api/watchers").catch(e => ({ watchers: [], log: {}, error: e.message })), loadFamily(), spLoad()]);
   EW.items = r.watchers; EW.log = r.log || {}; EW.loaded = !r.error; EW.cur = Math.min(EW.cur, Math.max(0, EW.items.length - 1)); ewRender();
 }
 function ewRender() {
@@ -1919,6 +1937,7 @@ function ewRender() {
       «Тихо» — после движения его не было N минут (один раз, до следующего движения).</span>
     <span>Действие</span><select data-k="action">${opts(LACT, x.action || "telegram")}</select>
     <span>Текст</span><textarea data-k="text" placeholder="что сказать / написать / поручить; подстановки {camera} {who} {time}">${esc(x.text || "")}</textarea>
+    <span class="w-sy">Где сказать</span><select class="w-sy" data-k="speaker">${spkOpts(x.speaker)}</select>
     <span class="w-mu">Трек</span><span class="w-mu"><button class="btn" id="ew-find">Найти трек</button> <span class="help" id="ew-track">${
       x.track && x.trackUrl === (x.text || "").trim() ? "выбран: " + esc(x.track) : "слова для поиска или ссылка"}</span><div id="ew-hits"></div></span>
     <span class="w-tg">Кому написать</span><select class="w-tg" data-k="to"><option value="">— выбери —</option>${
@@ -1932,7 +1951,7 @@ function ewRender() {
   const vis = () => {
     const on = sel("on"), act = sel("action");
     [["w-person", on === "person"], ["w-unknown", on === "unknown"], ["w-quiet", on === "quiet"],
-     ["w-tg", act === "telegram"], ["w-mu", act === "music"]].forEach(([c, v]) =>
+     ["w-tg", act === "telegram"], ["w-mu", act === "music"], ["w-sy", act === "say"]].forEach(([c, v]) =>
       document.querySelectorAll("#ew-edit ." + c).forEach(e => e.style.display = v ? "" : "none"));
   };
   document.querySelector('#ew-edit [data-k="on"]').onchange = vis;
@@ -1961,6 +1980,67 @@ function ewGrab() {
   });
   x.who = x.who || "any";
 }
+// ---- «Динамики» (admin.py /api/speakers -> app/core/speakers.py) ----
+const SP = { main: "Станция", items: [], live: {}, timer: 0 };
+async function spLoad() {
+  const r = await api("/api/speakers").catch(() => null);
+  if (r) { SP.main = r.main; SP.items = r.speakers.map(s => ({ ...s, saved: true })); }
+}
+function spkOpts(cur) {
+  const o = [["", SP.main], ...SP.items.filter(s => s.saved).map(s => [s.name, s.name + (s.on ? "" : " (выключен)")]), ["все", "на всех сразу"]];
+  if (cur && !o.some(([v]) => v === cur)) o.push([cur, cur + " (нет такого)"]);
+  return o.map(([v, t]) => `<option value="${esc(v)}"${v === (cur || "") ? " selected" : ""}>${esc(t)}</option>`).join("");
+}
+function spRender() {
+  $("#sp-list").innerHTML = `<div class="sp-c"><div class="form"><span>Название</span><input type="text" id="sp-main" value="${esc(SP.main)}">
+      <span class="full help">Главная колонка: здесь Ева слушает и отвечает. Громкость — кольцом на ней.</span></div></div>`
+    + SP.items.map((s, i) => `<div class="sp-c" data-i="${i}"><div class="form">
+      <span>Название</span><input type="text" data-k="name" value="${esc(s.name)}" placeholder="Кухня">
+      <span>Адрес</span><input type="text" data-k="url" value="${esc(s.url)}" placeholder="IP распберри">
+      <span>Громкость</span><span style="display:flex;gap:8px;align-items:center"><input type="range" data-k="volume" min="0" max="100" value="${s.volume}" style="flex:1"><b class="v">${s.volume}</b>%</span>
+      <span>Опережение, мс</span><input type="number" data-k="delay_ms" min="-500" max="1000" step="10" value="${s.delay_ms || 0}">
+      <span class="full help">Если на «всех» этот динамик отстаёт от колонки — прибавь, если спешит — убавь.</span>
+      <label class="tog"><input type="checkbox" data-k="on"${s.on ? " checked" : ""}> включён</label>
+      <span><button class="btn" data-a="test"${s.saved ? "" : " disabled"}>Проверить</button> <button class="btn" data-a="del" title="Убрать динамик">🗑</button></span>
+      </div><div class="hb"><i></i><span></span></div></div>`).join("");
+  $("#sp-main").oninput = e => { SP.main = e.target.value; };
+  document.querySelectorAll("#sp-list .sp-c[data-i]").forEach(el => {
+    const s = SP.items[+el.dataset.i];
+    el.querySelectorAll("[data-k]").forEach(e => e.oninput = () => {
+      s[e.dataset.k] = e.type === "checkbox" ? e.checked : e.type === "text" ? e.value : +e.value;
+      if (e.type === "range") el.querySelector(".v").textContent = e.value;
+    });
+    el.querySelector('[data-a="del"]').onclick = () => {
+      if (confirm(`Убрать «${s.name || s.id}»? (сохранится по «Сохранить»)`)) { SP.items.splice(SP.items.indexOf(s), 1); spRender(); } };
+    el.querySelector('[data-a="test"]').onclick = async () => {
+      try { await api("/api/speakers/test", { id: s.id, volume: s.volume }); toast("Два гудка отправлены"); } catch (e) { toast(e.message); } };
+  });
+  spPaint();
+}
+function spPaint() {
+  document.querySelectorAll("#sp-list .sp-c[data-i]").forEach(el => {
+    const s = SP.items[+el.dataset.i], h = (s && s.saved && SP.live[s.id]) || { level: "off", why: s && s.saved ? "проверяю…" : "не сохранён" };
+    el.querySelector(".hb").className = "hb " + h.level; el.querySelector(".hb span").textContent = el.querySelector(".hb").title = h.why;
+  });
+}
+async function spPoll() {
+  clearTimeout(SP.timer);
+  if ($("#sp").hidden) return;
+  SP.live = await api("/api/speakers/live").catch(() => SP.live); spPaint();
+  SP.timer = setTimeout(spPoll, 4000);
+}
+$("#sp-open").onclick = async () => { $("#sp").hidden = false; await spLoad(); spRender(); spPoll(); };
+$("#sp-close").onclick = () => { $("#sp").hidden = true; clearTimeout(SP.timer); };
+$("#sp-add").onclick = () => {
+  let n = SP.items.length + 1; while (SP.items.some(s => s.id === "sp" + n)) n++;
+  SP.items.push({ id: "sp" + n, name: "", url: "", on: true, volume: 80, delay_ms: 0 }); spRender();
+};
+$("#sp-save").onclick = async () => {
+  try {
+    const r = await api("/api/speakers", { main: SP.main, speakers: SP.items });
+    SP.main = r.main; SP.items = r.speakers.map(s => ({ ...s, saved: true })); spRender(); spPoll(); toast("Сохранено — Ева подхватит сразу");
+  } catch (e) { toast(e.message); }
+};
 $("#ew-new").onclick = () => {
   ewGrab();
   EW.items.push({ id: "w" + Date.now().toString(36), name: "Новый сценарий", enabled: false, camera: "any", on: "unknown",

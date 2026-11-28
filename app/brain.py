@@ -72,7 +72,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/debug/say":
             # a sentence through the whole voice path (127.0.0.1 only): the check after a fix
-            dialog.VOICE.say(json.loads(body).get("text") or "Проверка связи.")
+            req = json.loads(body)
+            dialog.VOICE.say(req.get("text") or "Проверка связи.", to=req.get("to"))
             return self._json(200, {"ok": True})
         if self.path == "/chat":
             try:

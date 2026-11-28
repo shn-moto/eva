@@ -244,7 +244,7 @@ def _act(x, ts, text, name, kids, extra=None, why=None, kind="listener", context
     status = lambda ok, what: log(f"{pre}: {'ok' if ok else 'error'}: {what}")
     if action == "say" and msg:
         import dialog
-        dialog.VOICE.say(msg)
+        dialog.VOICE.say(msg, to=x.get("speaker"))     # a room or «все» (core/speakers.py)
         dialog.history.append({"role": "assistant", "content": f"[{ru} «{x.get('name')}»: "
                                                                f"{'услышала ' if kind == 'listener' else ''}"
                                                                f"{heard} ({who})] {msg}"})

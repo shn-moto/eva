@@ -3,14 +3,15 @@
 the ring and the keys are (docs/BRAIN-PLAN.md, stage 1). The brain - wherever
 it runs - sends commands here and listens to the events.
 
-    POST /speech {"gen", "id", "text", "frames", "wav"}   her sentence (base64 wav + its lips): played in order
+    POST /speech {"gen", "id", "text", "frames", "wav", "at"?}   her sentence (base64 wav + its lips), in order;
+                                   `at`: not before this moment (several speakers together)
     POST /speech/stop {"gen"}      cut her now; queued sentences of older replies go
     POST /music {"cmd"}            a command to mpg123 (remote mode); its lines come as events
     POST /flag {"name": "music", "on"}   /run/eva/music for the ear (listen in windows)
     POST /volume {"pct", "show"}   the speakers' master;  GET /volume
     POST /ui {...}                 an event for the screen (ui_server)
     GET  /events                   server-sent events: speech start/end, key, mpg123, volume
-    GET  /health
+    GET  /health;  GET /time {"now"}   this clock: the brain measures its offset on it
 
 Timestamps in the events are this device's clock - the ear's clock, so "was
 she speaking when this phrase began" compares like with like.
@@ -110,14 +111,14 @@ class Speaker:
         flag(SPEAKING_FLAG, False)
         threading.Thread(target=self._player, daemon=True).start()
 
-    def put(self, gen, sid, text, wav_bytes, frames):
+    def put(self, gen, sid, text, wav_bytes, frames, at=None):
         """frames: the lips (visemes per 20 ms), made by the brain from this sound."""
         if gen < self.min_gen:
             return False
         path = os.path.join(WAV_DIR, f"{sid}.wav")
         with open(path, "wb") as f:
             f.write(wav_bytes)
-        self.q.put((gen, sid, text, path, frames))
+        self.q.put((gen, sid, text, path, frames, at))
         return True
 
     def busy(self):
@@ -129,7 +130,7 @@ class Speaker:
             self.min_gen = max(self.min_gen, gen if gen is not None else self.min_gen + 1)
             while not self.q.empty():
                 try:
-                    _, _, _, p, _ = self.q.get_nowait()
+                    _, _, _, p, _, _ = self.q.get_nowait()
                     os.remove(p)
                 except (queue.Empty, OSError):
                     pass
@@ -139,14 +140,16 @@ class Speaker:
 
     def _player(self):
         while True:
-            gen, sid, text, path, track = self.q.get()
+            gen, sid, text, path, track, at = self.q.get()
             try:
                 if gen < self.min_gen:
                     continue
                 start = time.time() + 0.06
+                if at and at - start < 30:              # further away is a clock mistake, not a plan
+                    start = max(start, at)
                 ui({"type": "speak", "start": start * 1000 + say.latency_ms(), "hop": say.HOP * 1000,
                     "frames": track, "text": text})
-                while time.time() < start:
+                while time.time() < start and gen >= self.min_gen:
                     time.sleep(0.002)
                 with self.lock:
                     if gen < self.min_gen:
@@ -355,6 +358,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # boot: which boot of the Station this is and how long ago (the brain greets once per
             # boot, in her current voice); ui: the TV page is up (the greeting waits for the face)
             return self._json(200, {"ok": True, "speaking": SPEAKER.busy(), **_boot()})
+        if path == "/time":
+            return self._json(200, {"now": time.time()})
         if path == "/volume":
             return self._json(200, {"pct": volume_get()})
         if path == "/events":
@@ -390,7 +395,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             b = json.loads(body or b"{}")
             if u.path == "/speech":
                 ok = SPEAKER.put(int(b["gen"]), str(b["id"]), b.get("text", ""), base64.b64decode(b["wav"]),
-                                 b.get("frames") or [])
+                                 b.get("frames") or [], b.get("at"))
                 return self._json(200, {"queued": ok})
             if u.path == "/speech/stop":
                 SPEAKER.stop(b.get("gen"))

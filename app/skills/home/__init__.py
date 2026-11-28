@@ -12,6 +12,7 @@ import urllib.request
 import memory
 import photolib
 import voices
+from core import speakers
 from core.skills import Skill, Tool
 from core.util import log, secrets
 
@@ -96,20 +97,33 @@ def say_home(args, person):
     an answer at home is understood as an answer to this."""
     import dialog                       # the voice channel lives in the brain process
     text = args["text"].strip()
-    dialog.VOICE.say(text)
+    where = (args.get("where") or "").strip()
+    dest = speakers.resolve(where)
+    if dest is None:
+        return f"Динамика «{where}» нет. Есть: {', '.join(speakers.names())}; сразу на всех - «все»."
+    main, rooms = dest
+    away = [s["name"] for s in rooms if not speakers.online(s)]
+    if away and not main:
+        return f"Не сказала: динамик «{away[0]}» не отвечает."
+    place = "на всех динамиках" if main and rooms else f"на динамике «{rooms[0]['name']}»" if rooms else "дома"
+    if away:
+        place += f" (кроме «{'», «'.join(away)}»: не отвечает)"
+    dialog.VOICE.say(text, to=where)
     dialog.history.append({"role": "assistant", "content":
-                           f"[сказала вслух дома по просьбе {person.name or 'кого-то'} "
+                           f"[сказала вслух {place} по просьбе {person.name or 'кого-то'} "
                            f"({'из Телеграма' if person.channel != 'voice' else 'голосом'})] {text}"})
+    dialog.save_history()
+    log(f"said at home for {person.name} ({place}): {text!r}")
+    if not main:
+        return f"Сказала {place}. Ответа оттуда я не услышу: микрофона там нет."
     dialog.state["last_spoke"] = time.time()
     dialog.state["talker"] = None       # whoever answers at home is the one she waits for
-    dialog.save_history()
-    log(f"said at home for {person.name}: {text!r}")
     if person.channel != "voice":
         # she waits for the answer at home and passes it back herself
         dialog.relay_start(person)
-        return (f"Сказала вслух дома. Что ответят у колонки в ближайшие {dialog.RELAY_WAIT // 60} мин, "
+        return (f"Сказала вслух {place}. Что ответят у колонки в ближайшие {dialog.RELAY_WAIT // 60} мин, "
                 f"я перешлю {person.name} в Телеграм сама (это делает система).")
-    return "Сказала вслух дома."
+    return f"Сказала вслух {place}."
 
 
 def notify(person, text):
@@ -202,9 +216,10 @@ SKILL = Skill(
     ), Tool(
         name="say_at_home",
         description=("Say something aloud at home through the Station - call someone, pass a message («Маша, "
-                     "тебе звонит Иван, перезвони ему»). Say it yourself, fitting the moment, briefly."),
+                     "тебе звонит Иван, перезвони ему»). Say it yourself, fitting the moment, briefly. "
+                     "where: a room with its own speaker («кухня») or «все» - every speaker; none - the Station."),
         schema={"type": "object", "additionalProperties": False, "required": ["text"],
-                "properties": {"text": {"type": "string"}}},
+                "properties": {"text": {"type": "string"}, "where": {"type": "string"}}},
         handler=say_home,
         # children too: calling someone at home is not money or acting in the house
         needs="known",

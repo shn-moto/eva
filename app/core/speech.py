@@ -11,7 +11,7 @@ import threading
 import time
 
 import say
-from core import body
+from core import body, speakers
 from core.util import log
 
 NOT_SPOKEN = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
@@ -84,18 +84,24 @@ class Voice:
     def speaking(self):
         return self.play is not None or bool(self.pending) or not self.text_q.empty()             or time.time() < self.busy_until
 
-    def say(self, sentence, gen=None):
+    def say(self, sentence, gen=None, to=None):
         """Queue a sentence of reply `gen`; a reply that was stopped meanwhile
-        (its gen is old) is dropped, its tail never reaches the speaker."""
+        (its gen is old) is dropped, its tail never reaches the speaker.
+        `to`: a room or «все» (core/speakers.py), None = the Station."""
         if gen is not None and gen != self.gen:
             return False
         sentence = NOT_SPOKEN.sub("", sentence).strip()     # emoji: nothing to say aloud
         if not re.search(r"\w", say.untag(sentence)):
             return False
+        dest = speakers.resolve(to) or (True, [])           # a room gone since: the Station, never silence
+        if not dest[0]:
+            # another room only: nothing sounds where the ear is - no echo to match, she is not "speaking" there
+            self.text_q.put((self.gen, sentence, dest))
+            return True
         self.busy_until = time.time() + 2
         # her echo is matched by the words she says, not by the emotion tags she performs
         self.recent = [(t, s) for t, s in self.recent if time.time() - t < 60] + [(time.time(), say.untag(sentence))]
-        self.text_q.put((self.gen, sentence))
+        self.text_q.put((self.gen, sentence, dest))
         return True
 
     def heard_while_talking(self, speech_start, end):
@@ -124,6 +130,7 @@ class Voice:
                 self.text_q.get_nowait()
             self.pending.clear()
             new = self.gen
+        speakers.stop(new)
         body.post("/speech/stop", {"gen": new}, timeout=2)
         self.play = None
         self.busy_until = 0
@@ -136,7 +143,7 @@ class Voice:
         self.synth_thread = threading.get_ident()
         while True:
             self.synth_at, self.synth_step = time.time(), "idle"
-            gen, s = self.text_q.get()
+            gen, s, (main, rooms) = self.text_q.get()
             self.synth_at, self.synth_step = time.time(), f"tts {s[:40]!r}"
             if gen != self.gen:
                 log(f"speech: dropped (reply {gen}, now {self.gen}): {s!r}")
@@ -149,6 +156,16 @@ class Voice:
             if gen != self.gen:
                 continue
             sid = str(next(_ids))
+            at = {}
+            try:
+                if main and rooms:
+                    at = speakers.plan(wav, rooms)
+                if rooms:
+                    speakers.speech(gen, sid, wav, rooms, at)
+            except Exception as e:              # the extra rooms never cost the Station its sentence
+                log("speakers:", e)
+            if not main:
+                continue
             self.pending.add(sid)
             try:
                 frames = say.visemes(wav)          # the lips, from the sound itself
@@ -156,7 +173,7 @@ class Voice:
                 log("visemes:", e)
                 frames = []
             self.synth_step = f"to the body {s[:40]!r}"
-            r = body.speech(gen, sid, s, wav, frames)
+            r = body.speech(gen, sid, s, wav, frames, at.get(body.URL))
             if not (r or {}).get("queued"):
                 self.pending.discard(sid)
                 log(f"the body did not take the sentence (gen {gen}): {s!r} -> {r}")

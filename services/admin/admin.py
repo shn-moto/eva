@@ -24,6 +24,7 @@ public address is refused - this is the family's voices.
     STT_LOG_DIR        the STT log (<day>/<time>.wav + .json), dropped after STT_LOG_DAYS
     KEEP_DIR           sound kept for good (same layout)
 """
+import asyncio
 import datetime
 import difflib
 import ipaddress
@@ -1470,6 +1471,90 @@ def eyes_img(path: str):
     if not os.path.exists(p):
         raise HTTPException(404, "gone")
     return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
+# ---- «Динамики»: the extra speakers (app/core/speakers.py reads /brain/speakers.json) ----
+SPK = os.path.join(BRAIN, "speakers.json")
+
+
+def _spk_call(url, obj=None, timeout=3):
+    import urllib.request
+    data = None if obj is None else json.dumps(obj).encode()
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read() or b"{}")
+
+
+@app.get("/api/speakers")
+def speakers_get():
+    c = _jload(SPK, {})
+    return {"main": c.get("main") or "Станция", "speakers": c.get("speakers", [])}
+
+
+@app.post("/api/speakers")
+async def speakers_post(request: Request):
+    b = await request.json()
+    out, seen, said = [], set(), set()
+    main = str(b.get("main") or "Станция").strip()[:40]
+    said.add(main.lower())
+    for x in b.get("speakers", []):
+        sid, name = str(x.get("id", "")).strip().lower(), str(x.get("name", "")).strip()[:40]
+        url = str(x.get("url", "")).strip().rstrip("/")
+        if url and "://" not in url:
+            url = "http://" + url
+        if re.fullmatch(r"http://[\w.-]+", url):
+            url += ":8086"
+        if not CAM_ID.match(sid) or sid in seen:
+            raise HTTPException(400, f"id динамика: латиница/цифры/-_, без повторов: «{sid}»")
+        if not name or name.lower() in said:
+            raise HTTPException(400, f"динамик {sid}: имя нужно, без повторов: «{name}»")
+        if not re.fullmatch(r"http://[\w.-]+:\d+", url):
+            raise HTTPException(400, f"«{name}»: адрес — IP или http://адрес:порт")
+        seen.add(sid)
+        said.add(name.lower())
+        out.append({"id": sid, "name": name, "url": url, "on": bool(x.get("on", True)),
+                    "volume": min(100, max(0, int(float(x.get("volume", 80))))),
+                    "delay_ms": min(1000, max(-500, int(float(x.get("delay_ms") or 0))))})
+    _jsave(SPK, {"main": main, "speakers": out})
+    return speakers_get()
+
+
+@app.get("/api/speakers/live")
+def speakers_live():
+    """Each saved speaker's health: green / yellow (short of power, a play error) / red (away) / off."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(s):
+        if not s.get("on", True):
+            return s["id"], {"level": "off", "why": "выключен"}
+        try:
+            h = _spk_call(s["url"] + "/health")
+        except Exception as e:
+            return s["id"], {"level": "red", "why": f"не отвечает: {e}"}
+        if h.get("error"):
+            return s["id"], {"level": "yellow", "why": "не проиграл: " + h["error"]}
+        if h.get("power") == "low":
+            return s["id"], {"level": "yellow", "why": "распберри не хватает питания — звук может трещать"}
+        return s["id"], {"level": "green", "why": "говорит" if h.get("speaking") else "готов"}
+    sp = speakers_get()["speakers"]
+    if not sp:
+        return {}
+    with ThreadPoolExecutor(8) as ex:
+        return dict(ex.map(one, sp))
+
+
+@app.post("/api/speakers/test")
+async def speakers_test(request: Request):
+    """Two tones on a saved speaker, at the page's level."""
+    b = await request.json()
+    s = next((s for s in speakers_get()["speakers"] if s["id"] == b.get("id")), None)
+    if not s:
+        raise HTTPException(404, "сначала сохрани динамик")
+    try:
+        return await asyncio.to_thread(_spk_call, s["url"] + "/test",
+                                       {"gain": min(100, max(0, float(b.get("volume", s["volume"])))) / 100})
+    except Exception as e:
+        raise HTTPException(502, f"динамик не отвечает: {e}")
 
 
 # ---- camera scenarios (app/core/watchers.py reads /brain/watchers.json) ----

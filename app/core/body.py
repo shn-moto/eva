@@ -61,11 +61,12 @@ def ui(event):
 threading.Thread(target=_ui_sender, daemon=True).start()
 
 
-def speech(gen, sid, text, wav_path, frames):
-    """A sentence to play: the sound and its lips (visemes), both made here."""
+def speech(gen, sid, text, wav_path, frames, at=None):
+    """A sentence to play: the sound and its lips (visemes), both made here. `at`: not before this
+    moment of the Station's clock (several speakers together, core/speakers.py)."""
     with open(wav_path, "rb") as f:
         data = f.read()
-    return post("/speech", {"gen": gen, "id": sid, "text": text, "frames": frames,
+    return post("/speech", {"gen": gen, "id": sid, "text": text, "frames": frames, "at": at,
                             "wav": base64.b64encode(data).decode()}, timeout=10)
 
 
