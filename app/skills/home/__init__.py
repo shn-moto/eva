@@ -113,7 +113,7 @@ def say_home(args, person):
         away.insert(0, speakers.names()[0])
     if len(away) == len(rooms) + bool(main):
         return f"Не сказала: не отвечает «{'», «'.join(away)}»."
-    place = "на всех динамиках" if main and rooms else f"на динамике «{rooms[0]['name']}»" if rooms else "дома"
+    place = "на всех динамиках" if main and rooms else f"на динамике «{rooms[0]['name']}»" if rooms         else f"на динамике «{speakers.names()[0]}»" if speakers.conf()[1] else "дома"
     if away:
         place += f" (кроме «{'», «'.join(away)}»: не отвечает)"
     dialog.VOICE.say(text, to=where)
@@ -123,7 +123,7 @@ def say_home(args, person):
     dialog.save_history()
     log(f"said at home for {person.name} ({place}): {text!r}")
     if not main:
-        return f"Сказала {place}. Ответа оттуда я не услышу: микрофона там нет."
+        return f"Сказала {place}." + (" Ответа оттуда я не услышу: микрофона там нет." if args.get("relay", True) else "")
     dialog.state["last_spoke"] = time.time()
     dialog.state["talker"] = None       # whoever answers at home is the one she waits for
     if person.channel != "voice" and args.get("relay", True):
