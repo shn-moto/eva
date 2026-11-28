@@ -48,12 +48,19 @@ def record(port, label, seconds, out):
 
 
 def score(p):
-    """How much the channel's shape varies inside each second."""
+    """The channel shape's bend (the board's measure: a fast average against a slow one), the peak of each
+    second. The spread of single frames drowned a man crossing the line at -82 dBm: it is the receiver's noise
+    (2026-11-28), the averages see him."""
     d = np.load(p)
     a = d["amp"][:, USE]
     a = a / np.maximum(a.mean(1, keepdims=True), 1)
-    sec = ((d["us"] - d["us"][0]) % 2 ** 32) // 1_000_000
-    return np.array([a[sec == k].std(0).mean() for k in np.unique(sec) if (sec == k).sum() > 20]), d["rssi"]
+    fast, slow, bend = a[0].copy(), a[0].copy(), []
+    for x in a:
+        fast += .2 * (x - fast)
+        slow += .01 * (x - slow)
+        bend.append(abs(fast - slow).mean())
+    bend, sec = np.array(bend), ((d["us"] - d["us"][0]) % 2 ** 32) // 1_000_000
+    return np.array([bend[sec == k].max() for k in np.unique(sec) if k >= 4 and (sec == k).sum() > 20]), d["rssi"]
 
 
 def compare(out):
