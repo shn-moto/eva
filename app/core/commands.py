@@ -30,7 +30,29 @@ from core.util import log
 FILE = os.environ.get("EVA_COMMANDS", "/var/lib/eva/commands.json")
 ASK_FOR = 300                 # s she waits for the text after a menu command
 MAX_TEXT = 500                # a longer text aloud is a mistake (and paid speech synthesis)
-_pending = {}                 # chat key -> (command, until)
+PENDING = os.environ.get("EVA_COMMANDS_PENDING", "/var/lib/eva/commands-pending.json")
+
+
+def _pending_load():
+    """chat key -> [command, until]: kept over a restart of the brain - a deploy between «Сказать в детской»
+    and its text sent the text to Claude (2026-11-28 20:07)."""
+    try:
+        with open(PENDING, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _pending_save():
+    try:
+        with open(PENDING + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(_pending, f, ensure_ascii=False)
+        os.replace(PENDING + ".tmp", PENDING)
+    except OSError as e:
+        log("commands:", e)
+
+
+_pending = _pending_load()
 _ask = {"say": "Что сказать?", "telegram": "Что написать?", "where": "Кого найти?"}
 
 
@@ -191,6 +213,8 @@ def handle(text, person, key):
     """A short command -> {"reply", "ask"?}; None - not a command, Claude's business."""
     text = text.strip()
     waiting, until = _pending.pop(key, (None, 0))
+    if waiting:
+        _pending_save()
     p = _parse(text)
     if p is None:
         if not waiting or time.time() > until or text.startswith("/") or "[прислан файл:" in text:
@@ -207,7 +231,8 @@ def handle(text, person, key):
     else:
         c, arg = p[1], p[2]
         if not arg and not _fixed(c):
-            _pending[key] = (c, time.time() + ASK_FOR)
+            _pending[key] = [c, time.time() + ASK_FOR]
+            _pending_save()
             q = _ask[c["action"]]
             return {"reply": f"{c.get('title') or q}: {q[0].lower() + q[1:]} («отмена» — не надо)", "ask": q}
     try:

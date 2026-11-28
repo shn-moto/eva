@@ -6,6 +6,18 @@ import threading
 import time
 import uuid
 
+# IPv4 first, IPv6 after it: on the home line one IPv6 connection in eight got no answer at all, and
+# Python tries the addresses one by one with the whole timeout each - the Telegram bot stood still for
+# 60 s at a time, its messages came a minute late (2026-11-28; a browser races both, urllib does not)
+_getaddrinfo = socket.getaddrinfo
+
+
+def _ipv4_first(*a, **k):
+    return sorted(_getaddrinfo(*a, **k), key=lambda r: r[0] != socket.AF_INET)
+
+
+socket.getaddrinfo = _ipv4_first
+
 SECRETS = os.environ.get("EVA_SECRETS", "/etc/eva/secrets.env")
 RU_DAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 RU_MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
