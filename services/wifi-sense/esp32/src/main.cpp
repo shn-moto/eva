@@ -28,7 +28,7 @@ struct Relay { uint8_t rx; Rec rec; };                          // another node'
 
 struct Link {                                                   // [receiver][transmitter]
   float fast[NC], slow[NC];
-  float quiet, motion;
+  float quiet, motion, level;                                   // level: the smoothed rssi, for the screen
   uint32_t seen, last;
   int rate, count;
   int8_t rssi;
@@ -89,6 +89,7 @@ static void measure(int rx, const Rec &r) {
     if (!l) return;
   }
   l->rssi = r.rssi;
+  l->level = l->seen ? l->level + 0.03f * (r.rssi - l->level) : r.rssi;
   l->last = millis();
   l->count++;
   float mean = 0, d = 0;
@@ -208,6 +209,16 @@ static void screen(void *) {
 static MCUFRIEND_kbv tft;
 static U8G2_FOR_ADAFRUIT_GFX font;
 
+// A row is drawn in memory and pushed to the screen in one go, only when it changed: wiping it on the screen
+// first and drawing the letters there showed as a running band over all the rows (2026-11-28).
+static GFXcanvas16 *canvas;
+
+static void push(int y, int h) {
+  tft.setAddrWindow(0, y, tft.width() - 1, y + h - 1);
+  tft.pushColors(canvas->getBuffer(), (int16_t)(tft.width() * h), true);
+  tft.setAddrWindow(0, 0, tft.width() - 1, tft.height() - 1);
+}
+
 static void screen(void *) {
   uint16_t id = tft.readID();
   if (id == 0xD3D3 || id == 0xFFFF || id == 0) id = 0x9341;
@@ -215,26 +226,28 @@ static void screen(void *) {
   tft.begin(id);
   tft.setRotation(1);
   tft.fillScreen(0x0000);
-  font.begin(tft);
+  const int W = tft.width(), TOP = 30, ROW = 19, HEAD = 26, ROWS = (tft.height() - TOP) / ROW, X0 = 172;
+  canvas = new GFXcanvas16(W, HEAD);
+  if (!canvas || !canvas->getBuffer()) {
+    Serial.println("# no memory for the screen");
+    vTaskDelete(NULL);
+  }
+  font.begin(*canvas);
   font.setFontMode(1);
-  const int W = tft.width(), TOP = 30, ROW = 19, ROWS = (tft.height() - TOP) / ROW, X0 = 172;
-  static char was[16][48], head[48];                            // what each row shows now
-  static int bar[16], hue[16];
-  for (int k = 0; k < 16; k++) bar[k] = -1;
-  // a field is wiped before its new text: the font fills only its glyphs' boxes, the old digits stayed under
-  // the new ones («829» for «82», «НЕ СЛЫШУ» under the links, 2026-11-28)
+  static char was[16][56], head[56];                            // what each row shows now
   for (;;) {
-    char b[48];
+    char b[56], key[56];
     bool bad = v_sent < RATE / 2;
     if (bad) snprintf(b, sizeof(b), "УЗЕЛ %d  к%d  НЕ ПЕРЕДАЮ", node, channel);
-    else snprintf(b, sizeof(b), "УЗЕЛ %d  к%d  %d/с  слышу %d", node, channel, v_sent, v_heard);
+    else snprintf(b, sizeof(b), "УЗЕЛ %d  к%d  %d/с", node, channel, v_sent);
     if (strcmp(b, head)) {
       strcpy(head, b);
-      tft.fillRect(0, 0, W, 26, bad ? 0xF800 : 0x0339);
+      canvas->fillScreen(bad ? 0xF800 : 0x0339);
       font.setFont(u8g2_font_10x20_t_cyrillic);
       font.setForegroundColor(0xFFFF);
       font.setCursor(6, 20);
       font.print(b);
+      push(0, HEAD);
     }
     font.setFont(u8g2_font_9x15_t_cyrillic);
     int row = 0;
@@ -242,39 +255,39 @@ static void screen(void *) {
       for (int tx = 1; tx < NODES && row < ROWS && row < 16; tx++) {       // the links alive now
         Link *l = links[rx][tx];
         if (!alive(l)) continue;
-        int y = TOP + row * ROW, on = l->motion > 3;
-        snprintf(b, sizeof(b), "%d>%d %4d %3d/с", tx, rx, l->rssi, l->rate);
-        if (strcmp(b, was[row])) {
-          strcpy(was[row], b);
-          tft.fillRect(0, y, X0 - 2, ROW, 0x0000);
+        bool on = l->motion > 3;
+        int full = W - X0 - 6, w = (int)(full * constrain((l->motion - 1) / 5, 0.0f, 1.0f)) / 4 * 4;
+        snprintf(b, sizeof(b), "%d>%d %4d %3d/с", tx, rx, (int)lroundf(l->level), l->rate);
+        snprintf(key, sizeof(key), "%s|%d|%d", b, w, on);
+        if (strcmp(key, was[row])) {
+          strcpy(was[row], key);
+          canvas->fillRect(0, 0, W, ROW, 0x0000);
           font.setForegroundColor(0xFFFF);
-          font.setCursor(4, y + 14);
+          font.setCursor(4, 14);
           font.print(b);
-        }
-        int full = W - X0 - 6, w = (int)(full * constrain((l->motion - 1) / 5, 0.0f, 1.0f));
-        if (w != bar[row] || on != hue[row]) {
-          tft.fillRect(X0, y + 3, w, ROW - 6, on ? 0xFD20 : 0x07E0);
-          tft.fillRect(X0 + w, y + 3, full - w, ROW - 6, 0x2104);
-          bar[row] = w;
-          hue[row] = on;
+          canvas->fillRect(X0, 3, full, ROW - 6, 0x2104);
+          if (w > 0) canvas->fillRect(X0, 3, w, ROW - 6, on ? 0xFD20 : 0x07E0);
+          push(TOP + row * ROW, ROW);
         }
         row++;
       }
-    if (!row && strcmp(was[0], "-")) {
-      tft.fillRect(0, TOP, W, tft.height() - TOP, 0x0000);
-      for (int k = 0; k < 16; k++) { was[k][0] = 0; bar[k] = -1; }
-      strcpy(was[0], "-");
-      font.setForegroundColor(0xFD20);
-      font.setCursor(6, TOP + 20);
-      font.print("НЕ СЛЫШУ УЗЛОВ");
-    }
-    for (int k = row ? row : 1; k < ROWS && k < 16; k++)        // rows no longer used
-      if (was[k][0] || bar[k] >= 0) {
-        tft.fillRect(0, TOP + k * ROW, W, ROW, 0x0000);
-        was[k][0] = 0;
-        bar[k] = -1;
+    if (!row) {
+      if (strcmp(was[0], "-")) {
+        strcpy(was[0], "-");
+        canvas->fillRect(0, 0, W, ROW, 0x0000);
+        font.setForegroundColor(0xFD20);
+        font.setCursor(6, 14);
+        font.print("НЕ СЛЫШУ УЗЛОВ");
+        push(TOP, ROW);
       }
-    vTaskDelay(pdMS_TO_TICKS(250));
+      row = 1;
+    }
+    for (int k = row; k < ROWS && k < 16; k++)                  // rows no longer used
+      if (was[k][0]) {
+        was[k][0] = 0;
+        tft.fillRect(0, TOP + k * ROW, W, ROW, 0x0000);
+      }
+    vTaskDelay(pdMS_TO_TICKS(200));
   }
 }
 #endif
