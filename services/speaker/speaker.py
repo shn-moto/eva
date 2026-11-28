@@ -2,7 +2,8 @@
 """An extra speaker of Eva's (a Raspberry Pi, any Linux with aplay): plays what the brain sends, nothing
 else - no mic, no screen, no state. The brain's side: app/core/speakers.py; installed by deploy/speaker.sh.
 
-    POST /speech {"gen", "id", "wav" (base64), "at"?, "gain"?}   queued; `at` = this device's clock
+    POST /speech {"gen", "id", "wav" (base64), "at"?, "gain"?, "lead_ms"?}   queued; `at` = this device's clock
+                                 lead_ms: a wake-up before the words, when the speaker was quiet
     POST /speech/stop {"gen"}    cut now; sentences of older replies go
     POST /test {"gain"?}         two tones
     GET  /time                   {"now"}: the clock offset is measured on it
@@ -28,6 +29,7 @@ import wave
 PORT = int(os.environ.get("SPEAKER_PORT", "8086"))
 DEV = os.environ.get("SPEAKER_DEV", "default")
 MAX_WAIT = 30.0               # s: a start time further away is a clock mistake, not a plan
+AWAKE = 3.0                   # s after a sentence the amplifier is still awake
 MAX_BODY = 30 * 1024 * 1024
 
 
@@ -35,14 +37,22 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-def scaled(wav, gain):
-    """The wav with its level changed (16-bit), and its length in seconds."""
+def scaled(wav, gain, lead=0.0):
+    """The wav with its level changed (16-bit), and its length in seconds. lead: that many seconds of a
+    40 Hz tone before it - below what a small speaker sounds, enough to wake its amplifier: a speaker that
+    mutes itself when quiet swallowed the first syllable («Ты где» -> «где», 2026-11-28)."""
     with wave.open(io.BytesIO(wav)) as w:
         ch, width, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
         data = w.readframes(w.getnframes())
     if width == 2 and gain < 0.999:
         s = array.array("h", data[:len(data) // 2 * 2])
         data = array.array("h", [int(v * gain) for v in s]).tobytes()
+    if lead and width == 2:
+        n, head = int(lead * rate), array.array("h")
+        for i in range(n):
+            edge = min(1.0, i / (0.05 * rate), (n - i) / (0.05 * rate))
+            head.extend([int(1500 * edge * math.sin(2 * math.pi * 40 * i / rate))] * ch)
+        data = head.tobytes() + data
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
         w.setnchannels(ch)
@@ -73,13 +83,15 @@ class Player:
         self.q = queue.Queue()
         self.lock = threading.Lock()
         self.min_gen, self.proc, self.busy_now, self.last_error = 0, None, False, None
+        self.quiet_since = 0.0
         threading.Thread(target=self._run, daemon=True).start()
 
-    def put(self, gen, wav, at, gain):
+    def put(self, gen, wav, at, gain, lead=0.0):
         if gen < self.min_gen:
             return False
-        data, dur = scaled(wav, gain)
-        self.q.put((gen, data, dur, at))
+        # made here, not when it plays: in pure Python on a Pi it takes time, and `at` is near by then
+        plain = scaled(wav, gain)
+        self.q.put((gen, plain, scaled(wav, gain, lead) if lead else plain, lead, at))
         return True
 
     def stop(self, gen):
@@ -93,8 +105,12 @@ class Player:
 
     def _run(self):
         while True:
-            gen, data, dur, at = self.q.get()
+            gen, plain, woken, lead, at = self.q.get()
             self.busy_now, path = True, None
+            if time.time() - self.quiet_since < AWAKE:
+                woken, lead = plain, 0.0
+            data, dur = woken
+            at = at - lead if at else None
             try:
                 with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
                     f.write(data)
@@ -121,7 +137,7 @@ class Player:
                 self.last_error = str(e)[:200]
                 log("play:", e)
             finally:
-                self.proc, self.busy_now = None, False
+                self.proc, self.busy_now, self.quiet_since = None, False, time.time()
                 if path:
                     try:
                         os.remove(path)
@@ -176,13 +192,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(413, {"error": "too big"})
             b = json.loads(self.rfile.read(n) or b"{}")
             gain = min(1.0, max(0.0, float(b.get("gain", 1.0))))
+            lead = min(3.0, max(0.0, float(b.get("lead_ms") or 0) / 1000))
             if self.path == "/speech":
-                return self._json(200, {"queued": PLAYER.put(int(b["gen"]), base64.b64decode(b["wav"]), b.get("at"), gain)})
+                return self._json(200, {"queued": PLAYER.put(int(b["gen"]), base64.b64decode(b["wav"]), b.get("at"), gain, lead)})
             if self.path == "/speech/stop":
                 PLAYER.stop(int(b["gen"]))
                 return self._json(200, {"ok": True})
             if self.path == "/test":
-                return self._json(200, {"queued": PLAYER.put(PLAYER.min_gen, tones(), None, gain)})
+                return self._json(200, {"queued": PLAYER.put(PLAYER.min_gen, tones(), None, gain, lead)})
         except (KeyError, ValueError, TypeError, EOFError, wave.Error) as e:
             return self._json(400, {"error": str(e)})
         self._json(404, {"error": "not found"})

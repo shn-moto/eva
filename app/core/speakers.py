@@ -4,7 +4,8 @@
 /var/lib/eva/speakers.json, edited on the admin page «Динамики»:
     {"main": "Станция",
      "speakers": [{"id": "kitchen", "name": "Кухня", "url": "http://<host>:8086", "on": true,
-                   "volume": 80, "delay_ms": 0}]}
+                   "volume": 80, "delay_ms": 0, "lead_ms": 800}]}
+lead_ms: the wake-up of a speaker that mutes itself when quiet (the first syllable was cut, 2026-11-28).
 delay_ms: how much later this speaker sounds than the Station (its own latency) - it starts that much earlier.
 
 Together: every device gets the same start moment in its own clock; the offsets are measured here over
@@ -23,7 +24,7 @@ from core.util import log
 
 FILE = os.environ.get("EVA_SPEAKERS", "/var/lib/eva/speakers.json")
 ALL = {"all", "все", "всё", "всех", "везде", "всюду", "весь дом", "все динамики", "на всех"}
-LEAD = 0.7                    # s before a start together: the sound must reach every device (Wi-Fi) first
+LEAD = 1.0                    # s before a start together: the sound must reach every device (Wi-Fi) first
 OFFSET_TTL = 120
 _offsets = {}                 # url -> (its clock - ours, s; measured at)
 _used = set()                 # urls given a sentence: stop() reaches only these
@@ -65,6 +66,11 @@ def resolve(where):
     if _said(main, w):
         return True, []
     return None
+
+
+def lead_ms(s):
+    v = s.get("lead_ms")
+    return float(800 if v is None else v)
 
 
 def _call(url, obj=None, timeout=4):
@@ -109,7 +115,7 @@ def plan(wav, targets):
     urls = [body.URL] + [s["url"] for s in targets]
     off = {u: _offset(u) for u in urls}
     with _lock:
-        at = max(time.time() + LEAD, _next_at[0])
+        at = max(time.time() + LEAD + max(lead_ms(s) for s in targets) / 1000, _next_at[0])
         _next_at[0] = at + dur + 0.15
     lag = {s["url"]: float(s.get("delay_ms") or 0) / 1000 for s in targets}
     return {u: at + o - lag.get(u, 0.0) for u, o in off.items() if o is not None}
@@ -123,6 +129,7 @@ def speech(gen, sid, wav, targets, at=None):
     def send(s):
         try:
             r = _call(s["url"] + "/speech", {"gen": gen, "id": sid, "wav": data, "at": (at or {}).get(s["url"]),
+                                             "lead_ms": lead_ms(s),
                                              "gain": min(1.0, max(0.0, float(s.get("volume", 80)) / 100))}, 10)
             log(f"speaker {s['id']}: " + ("queued" if r.get("queued") else f"not taken: {r}"))
         except (OSError, ValueError) as e:
