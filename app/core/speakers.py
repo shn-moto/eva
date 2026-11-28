@@ -5,7 +5,7 @@
     {"main": "Станция",
      "speakers": [{"id": "kitchen", "name": "Кухня", "url": "http://<host>:8086", "on": true,
                    "volume": 80, "delay_ms": 0, "lead_ms": 700}]}
-lead_ms: a chime before the words, the wake-up of a speaker that mutes itself when quiet (the first syllable was cut, 2026-11-28).
+lead_ms: «knock-knock» before the words, the wake-up of a speaker that mutes itself when quiet (the first syllable was cut, 2026-11-28).
 delay_ms: how much later this speaker sounds than the Station (its own latency) - it starts that much earlier.
 
 Together: every device gets the same start moment in its own clock; the offsets are measured here over

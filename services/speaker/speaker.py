@@ -38,10 +38,10 @@ def log(*a):
 
 
 def scaled(wav, gain, lead=0.0):
-    """The wav with its level changed (16-bit), and its length in seconds. lead: a soft two-note chime
+    """The wav with its level changed (16-bit), and its length in seconds. lead: «knock-knock»
     of that many seconds before it: a speaker that mutes itself when quiet opens only on a sound it can
     hear and swallows its first 0.1-0.2 s («Ты где» -> «где»; 2.5 s of an inaudible 40 Hz tone did not
-    wake it, 2026-11-28) - now it swallows the chime's beginning."""
+    wake it, 2026-11-28) - now it swallows the first of three knocks."""
     with wave.open(io.BytesIO(wav)) as w:
         ch, width, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
         data = w.readframes(w.getnframes())
@@ -51,9 +51,12 @@ def scaled(wav, gain, lead=0.0):
     if lead and width == 2:
         n, head = int(lead * rate), array.array("h")
         for i in range(n):
-            hz, k = (784, i) if i < n // 2 else (1047, i - n // 2)         # each note rings off
-            v = 8000 * max(0.4, gain) * min(1.0, k / (0.005 * rate)) * math.exp(-3.0 * k / (n / 2))                 * min(1.0, (n - i) / (0.02 * rate))
-            head.extend([int(v * math.sin(2 * math.pi * hz * k / rate))] * ch)
+            t = (i % max(1, n // 3)) / float(rate)                 # three knocks, evenly: a wooden body, a click on top
+            v = 15000 * max(0.4, gain) * min(1.0, t / 0.002) * min(1.0, (n - i) / (0.02 * rate))
+            s = (0.6 * math.exp(-t / 0.045) * math.sin(2 * math.pi * 260 * t)
+                 + 0.3 * math.exp(-t / 0.025) * math.sin(2 * math.pi * 610 * t)
+                 + 0.2 * math.exp(-t / 0.006) * math.sin(2 * math.pi * 1900 * t))
+            head.extend([int(v * s)] * ch)
         data = head.tobytes() + data
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
