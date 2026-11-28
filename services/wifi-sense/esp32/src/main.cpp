@@ -257,8 +257,8 @@ static void screen(void *) {
       for (int tx = 1; tx < NODES && row < ROWS && row < 16; tx++) {       // the links alive now
         Link *l = links[rx][tx];
         if (!alive(l)) continue;
-        // a router's few frames a second say nothing of motion (a full bar of their own noise): no bar
-        bool enough = l->rate >= RATE / 2, on = enough && l->motion > 3;
+        // a router's few frames a second show motion too (seen by the user: the bars are not always there)
+        bool enough = l->rate >= 3, on = enough && l->motion > 3;
         int full = W - X0 - 6, w = !enough ? -1 : (int)(full * constrain((l->motion - 1) / 5, 0.0f, 1.0f)) / 4 * 4;
         snprintf(b, sizeof(b), "%d>%d %4d %3d/с", tx, rx, (int)lroundf(l->level), l->rate);
         snprintf(key, sizeof(key), "%s|%d|%d", b, w, on);
