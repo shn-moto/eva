@@ -1,10 +1,12 @@
-"""Record the receiver board's CSI for some seconds under a label, and compare the labels.
+"""Record the net's CSI (esp32/src/main.cpp, any node on USB) for some seconds under a label; compare the labels.
 
     python csi_record.py rec <port> <label> <seconds> [dir]     one recording -> <dir>/<label>-<time>.npz
-    python csi_record.py cmp [dir]                              how far apart the labels are
+    python csi_record.py cmp [dir]                              each link: how much its shape bends per label
+    python csi_record.py live <port>                            the links as they are: rate, level
 
 Needs pyserial and numpy. The recordings are of the home's people: the default dir is the private profile's.
-Only the board's own transmitter is in them (src/main.cpp)."""
+Only the net's own nodes and the home's routers are in them."""
+import collections
 import glob
 import os
 import sys
@@ -12,73 +14,107 @@ import time
 
 import numpy as np
 
-DIR = os.path.join(os.path.dirname(__file__), "..", "..", "eva", "wifi-sense")
-USE = [k for k in range(2, 64) if not 26 < k < 38]      # the legacy training field without the guard carriers
+DIR = os.path.join(os.path.dirname(__file__), "..", "..", "eva", "wifi-sense", "net")
+NC = 51
+
+
+def lines(port, seconds):
+    """(time here, link "tx>rx", rssi, amplitudes) as they come; a port that drops is opened again."""
+    import serial
+    s, t0, buf = None, time.time(), b""
+    while time.time() - t0 < seconds:
+        try:
+            if s is None:                        # the lines are not touched: a CH9102 drops the port on it
+                s = serial.Serial(port, 921600, timeout=.2)
+                buf = b""
+                s.reset_input_buffer()
+            buf += s.read(8192)
+        except (serial.SerialException, OSError):
+            if s:
+                s.close()
+            s = None
+            time.sleep(1)
+            continue
+        *ls, buf = buf.split(b"\n")
+        for l in ls:
+            f = l.decode("ascii", "replace").strip().split(",")
+            if f[0] != "L" or len(f) != 6 or len(f[5]) != 2 * NC:
+                continue                         # a line cut by the serial buffer
+            try:
+                rx, tx, rssi = int(f[2]), int(f[3]), int(f[4])
+                a = np.frombuffer(bytes.fromhex(f[5]), np.uint8)
+            except ValueError:
+                continue
+            if 1 <= rx <= 5 and 1 <= tx <= 9 and -110 < rssi < 0:
+                yield time.time() - t0, f"{tx}>{rx}", rssi, a
 
 
 def record(port, label, seconds, out):
-    import serial
-    s = serial.Serial(port, 921600, timeout=.2)
-    s.dtr = s.rts = False
-    time.sleep(1.5)
-    s.reset_input_buffer()
-    t0, buf, us, rssi, rows, note = time.time(), b"", [], [], [], []
-    while time.time() - t0 < seconds:
-        buf += s.read(8192)
-        *lines, buf = buf.split(b"\n")
-        for l in lines:
-            f = l.decode("ascii", "replace").strip().split(",")
-            if f[0] == "S":
-                note.append(f)
-            if f[0] != "CSI" or len(f) != 9 or len(f[8]) < 256:
-                continue
-            try:
-                x = np.frombuffer(bytes.fromhex(f[8][:256]), np.int8).astype(np.float32).reshape(-1, 2)
-            except ValueError:
-                continue                                  # a line cut by the serial buffer
-            us.append(int(f[1]))
-            rssi.append(int(f[2]))
-            rows.append(np.hypot(x[:, 0], x[:, 1]))
-    if not rows:
-        sys.exit(f"no CSI: {note[-1:] or 'the board is silent'}")
+    got = collections.defaultdict(lambda: ([], [], []))
+    for t, k, r, a in lines(port, seconds):
+        for lst, v in zip(got[k], (t, r, a)):
+            lst.append(v)
+    if not got:
+        sys.exit("no measurements: is the port a node, are the others on?")
     os.makedirs(out, exist_ok=True)
     p = os.path.join(out, f"{label}-{time.strftime('%H%M%S')}.npz")
-    np.savez_compressed(p, amp=np.array(rows), us=np.array(us), rssi=np.array(rssi))
-    print(f"{p}: {len(rows)} frames, {len(rows) / seconds:.0f}/s, rssi {np.mean(rssi):.0f} dBm")
+    d = {}
+    for k, (t, r, a) in got.items():
+        d.update({f"{k}/t": np.array(t), f"{k}/rssi": np.array(r), f"{k}/amp": np.array(a)})
+    np.savez_compressed(p, **d)
+    print(f"{p}: " + ", ".join(f"{k} {len(got[k][0]) / seconds:.0f}/s {np.median(got[k][1]):.0f}" for k in sorted(got)))
 
 
-def score(p):
-    """The channel shape's bend (the board's measure: a fast average against a slow one), the peak of each
-    second. The spread of single frames drowned a man crossing the line at -82 dBm: it is the receiver's noise
-    (2026-11-28), the averages see him."""
-    d = np.load(p)
-    a = d["amp"][:, USE]
+def bend(t, amp):
+    """The shape's bend (a fast average against a slow one, the level removed): the peak of each second."""
+    a = amp.astype(np.float32)
     a = a / np.maximum(a.mean(1, keepdims=True), 1)
-    fast, slow, bend = a[0].copy(), a[0].copy(), []
+    fast, slow, out = a[0].copy(), a[0].copy(), []
     for x in a:
-        fast += .2 * (x - fast)
-        slow += .01 * (x - slow)
-        bend.append(abs(fast - slow).mean())
-    bend, sec = np.array(bend), ((d["us"] - d["us"][0]) % 2 ** 32) // 1_000_000
-    return np.array([bend[sec == k].max() for k in np.unique(sec) if k >= 4 and (sec == k).sum() > 20]), d["rssi"]
+        fast += .3 * (x - fast)
+        slow += .02 * (x - slow)
+        out.append(abs(fast - slow).mean())
+    out, sec = np.array(out), np.array(t).astype(int)
+    return np.array([out[sec == k].max() for k in np.unique(sec) if k >= 4 and (sec == k).sum() > 5])
 
 
 def compare(out):
-    got = {}
+    got = collections.defaultdict(dict)
     for p in sorted(glob.glob(os.path.join(out, "*.npz"))):
-        sc, rssi = score(p)
-        got.setdefault(os.path.basename(p).rsplit("-", 1)[0], []).append((sc, rssi))
-    print(f"{'label':14}{'seconds':>8}{'median':>9}{'10%':>8}{'90%':>8}{'rssi':>7}{'rssi sd':>9}")
-    for k, v in got.items():
-        sc, rs = np.concatenate([x[0] for x in v]), np.concatenate([x[1] for x in v])
-        print(f"{k:14}{len(sc):8d}{np.median(sc):9.4f}{np.percentile(sc, 10):8.4f}{np.percentile(sc, 90):8.4f}"
-              f"{rs.mean():7.0f}{rs.std():9.1f}")
+        label, d = os.path.basename(p).rsplit("-", 1)[0], np.load(p)
+        for k in {n.split("/")[0] for n in d.files}:
+            if len(d[f"{k}/t"]) > 60:
+                got[k].setdefault(label, []).append((bend(d[f"{k}/t"], d[f"{k}/amp"]), d[f"{k}/rssi"]))
+    labels = sorted({l for v in got.values() for l in v})
+    print(f"{'link':8}" + "".join(f"{l[:14]:>22}" for l in labels) + "   (median bend, 90 %, dBm)")
+    for k in sorted(got):
+        row = f"{k:8}"
+        for l in labels:
+            if l not in got[k]:
+                row += f"{'-':>22}"
+                continue
+            b = np.concatenate([x[0] for x in got[k][l]])
+            r = np.concatenate([x[1] for x in got[k][l]])
+            row += f"{np.median(b):9.3f}{np.percentile(b, 90):7.3f}{np.median(r):6.0f}" if len(b) else f"{'-':>22}"
+        print(row)
+
+
+def live(port):
+    n, r = collections.Counter(), {}
+    for t, k, rssi, a in lines(port, 10):
+        n[k] += 1
+        r[k] = rssi
+    for k in sorted(n):
+        print(f"{k:6}{n[k] / 10:6.0f}/s{r[k]:6d} dBm")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 5 and sys.argv[1] == "rec":
-        record(sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5] if len(sys.argv) > 5 else DIR)
-    elif len(sys.argv) >= 2 and sys.argv[1] == "cmp":
-        compare(sys.argv[2] if len(sys.argv) > 2 else DIR)
+    a = sys.argv
+    if len(a) >= 5 and a[1] == "rec":
+        record(a[2], a[3], float(a[4]), a[5] if len(a) > 5 else DIR)
+    elif len(a) >= 2 and a[1] == "cmp":
+        compare(a[2] if len(a) > 2 else DIR)
+    elif len(a) == 3 and a[1] == "live":
+        live(a[2])
     else:
         sys.exit(__doc__)
