@@ -4,8 +4,8 @@
 /var/lib/eva/speakers.json, edited on the admin page «Динамики»:
     {"main": "Станция",
      "speakers": [{"id": "kitchen", "name": "Кухня", "url": "http://<host>:8086", "on": true,
-                   "volume": 80, "delay_ms": 0, "lead_ms": 800}]}
-lead_ms: the wake-up of a speaker that mutes itself when quiet (the first syllable was cut, 2026-11-28).
+                   "volume": 80, "delay_ms": 0, "lead_ms": 700}]}
+lead_ms: a chime before the words, the wake-up of a speaker that mutes itself when quiet (the first syllable was cut, 2026-11-28).
 delay_ms: how much later this speaker sounds than the Station (its own latency) - it starts that much earlier.
 
 Together: every device gets the same start moment in its own clock; the offsets are measured here over
@@ -70,7 +70,7 @@ def resolve(where):
 
 def lead_ms(s):
     v = s.get("lead_ms")
-    return float(800 if v is None else v)
+    return float(700 if v is None else v)
 
 
 def _call(url, obj=None, timeout=4):

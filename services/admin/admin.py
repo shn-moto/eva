@@ -1514,7 +1514,7 @@ async def speakers_post(request: Request):
         said.add(name.lower())
         out.append({"id": sid, "name": name, "url": url, "on": bool(x.get("on", True)),
                     "volume": min(100, max(0, int(float(x.get("volume", 80))))),
-                    "lead_ms": min(3000, max(0, int(float(800 if x.get("lead_ms") is None else x["lead_ms"])))),
+                    "lead_ms": min(3000, max(0, int(float(700 if x.get("lead_ms") is None else x["lead_ms"])))),
                     "delay_ms": min(1000, max(-500, int(float(x.get("delay_ms") or 0))))})
     _jsave(SPK, {"main": main, "speakers": out})
     return speakers_get()
@@ -1554,7 +1554,7 @@ async def speakers_test(request: Request):
     try:
         return await asyncio.to_thread(_spk_call, s["url"] + "/test",
                                        {"gain": min(100, max(0, float(b.get("volume", s["volume"])))) / 100,
-                                        "lead_ms": b.get("lead_ms", s.get("lead_ms", 800))})
+                                        "lead_ms": b.get("lead_ms", s.get("lead_ms", 700))})
     except Exception as e:
         raise HTTPException(502, f"динамик не отвечает: {e}")
 

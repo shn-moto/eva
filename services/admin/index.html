@@ -2064,8 +2064,8 @@ function spRender() {
       <span>Название</span><input type="text" data-k="name" value="${esc(s.name)}" placeholder="Кухня">
       <span>Адрес</span><input type="text" data-k="url" value="${esc(s.url)}" placeholder="IP распберри">
       <span>Громкость</span><span style="display:flex;gap:8px;align-items:center"><input type="range" data-k="volume" min="0" max="100" value="${s.volume}" style="flex:1"><b class="v">${s.volume}</b>%</span>
-      <span>Разгон, мс</span><input type="number" data-k="lead_ms" min="0" max="3000" step="100" value="${s.lead_ms ?? 800}">
-      <span class="full help">Почти неслышный сигнал перед фразой, чтобы колонка проснулась. Срезает первый слог — прибавь.</span>
+      <span>Сигнал перед фразой, мс</span><input type="number" data-k="lead_ms" min="0" max="3000" step="100" value="${s.lead_ms ?? 700}">
+      <span class="full help">Короткий «динь»: колонка просыпается на нём, а не на первом слоге. 0 — без сигнала.</span>
       <span>Опережение, мс</span><input type="number" data-k="delay_ms" min="-500" max="1000" step="10" value="${s.delay_ms || 0}">
       <span class="full help">Если на «всех» этот динамик отстаёт от колонки — прибавь, если спешит — убавь.</span>
       <label class="tog"><input type="checkbox" data-k="on"${s.on ? " checked" : ""}> включён</label>
@@ -2101,7 +2101,7 @@ $("#sp-open").onclick = async () => { $("#sp").hidden = false; await spLoad(); s
 $("#sp-close").onclick = () => { $("#sp").hidden = true; clearTimeout(SP.timer); };
 $("#sp-add").onclick = () => {
   let n = SP.items.length + 1; while (SP.items.some(s => s.id === "sp" + n)) n++;
-  SP.items.push({ id: "sp" + n, name: "", url: "", on: true, volume: 80, lead_ms: 800, delay_ms: 0 }); spRender();
+  SP.items.push({ id: "sp" + n, name: "", url: "", on: true, volume: 80, lead_ms: 700, delay_ms: 0 }); spRender();
 };
 $("#sp-save").onclick = async () => {
   try {

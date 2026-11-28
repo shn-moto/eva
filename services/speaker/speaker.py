@@ -38,9 +38,10 @@ def log(*a):
 
 
 def scaled(wav, gain, lead=0.0):
-    """The wav with its level changed (16-bit), and its length in seconds. lead: that many seconds of a
-    40 Hz tone before it - below what a small speaker sounds, enough to wake its amplifier: a speaker that
-    mutes itself when quiet swallowed the first syllable («Ты где» -> «где», 2026-11-28)."""
+    """The wav with its level changed (16-bit), and its length in seconds. lead: a soft two-note chime
+    of that many seconds before it: a speaker that mutes itself when quiet opens only on a sound it can
+    hear and swallows its first 0.1-0.2 s («Ты где» -> «где»; 2.5 s of an inaudible 40 Hz tone did not
+    wake it, 2026-11-28) - now it swallows the chime's beginning."""
     with wave.open(io.BytesIO(wav)) as w:
         ch, width, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
         data = w.readframes(w.getnframes())
@@ -50,8 +51,9 @@ def scaled(wav, gain, lead=0.0):
     if lead and width == 2:
         n, head = int(lead * rate), array.array("h")
         for i in range(n):
-            edge = min(1.0, i / (0.05 * rate), (n - i) / (0.05 * rate))
-            head.extend([int(1500 * edge * math.sin(2 * math.pi * 40 * i / rate))] * ch)
+            hz, k = (784, i) if i < n // 2 else (1047, i - n // 2)         # each note rings off
+            v = 8000 * max(0.4, gain) * min(1.0, k / (0.005 * rate)) * math.exp(-3.0 * k / (n / 2))                 * min(1.0, (n - i) / (0.02 * rate))
+            head.extend([int(v * math.sin(2 * math.pi * hz * k / rate))] * ch)
         data = head.tobytes() + data
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
