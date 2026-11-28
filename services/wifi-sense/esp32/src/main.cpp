@@ -216,48 +216,64 @@ static void screen(void *) {
   tft.setRotation(1);
   tft.fillScreen(0x0000);
   font.begin(tft);
-  font.setFontMode(0);                                          // the background is drawn: no flicker
-  font.setFont(u8g2_font_10x20_t_cyrillic);
-  char b[64];
-  const int W = tft.width();
-  bool empty = false;
-  int rows = 0;
+  font.setFontMode(1);
+  const int W = tft.width(), TOP = 30, ROW = 19, ROWS = (tft.height() - TOP) / ROW, X0 = 172;
+  static char was[16][48], head[48];                            // what each row shows now
+  static int bar[16], hue[16];
+  for (int k = 0; k < 16; k++) bar[k] = -1;
+  // a field is wiped before its new text: the font fills only its glyphs' boxes, the old digits stayed under
+  // the new ones («829» for «82», «НЕ СЛЫШУ» under the links, 2026-11-28)
   for (;;) {
-    tft.fillRect(0, 0, W, 2, 0x055F);
-    font.setForegroundColor(0xFFFF);
-    font.setBackgroundColor(v_sent < RATE / 2 ? 0xF800 : 0x0339);
-    font.setCursor(4, 22);
-    snprintf(b, sizeof(b), v_sent < RATE / 2 ? " УЗЕЛ %d  к%d  НЕ ПЕРЕДАЮ    " : " УЗЕЛ %d  к%d  %d/с  слышу %d ",
-             node, channel, v_sent, v_heard);
-    font.print(b);
-    font.setBackgroundColor(0x0000);
+    char b[48];
+    bool bad = v_sent < RATE / 2;
+    if (bad) snprintf(b, sizeof(b), "УЗЕЛ %d  к%d  НЕ ПЕРЕДАЮ", node, channel);
+    else snprintf(b, sizeof(b), "УЗЕЛ %d  к%d  %d/с  слышу %d", node, channel, v_sent, v_heard);
+    if (strcmp(b, head)) {
+      strcpy(head, b);
+      tft.fillRect(0, 0, W, 26, bad ? 0xF800 : 0x0339);
+      font.setFont(u8g2_font_10x20_t_cyrillic);
+      font.setForegroundColor(0xFFFF);
+      font.setCursor(6, 20);
+      font.print(b);
+    }
+    font.setFont(u8g2_font_9x15_t_cyrillic);
     int row = 0;
-    for (int rx = 1; rx < NODES; rx++)
-      for (int tx = 1; tx < NODES; tx++) {                      // every link of the net this node knows of
+    for (int rx = 1; rx < EXT; rx++)
+      for (int tx = 1; tx < NODES && row < ROWS && row < 16; tx++) {       // the links alive now
         Link *l = links[rx][tx];
-        if (!l) continue;
-        int y = 50 + row * 24;
-        if (y > tft.height() - 8) break;
+        if (!alive(l)) continue;
+        int y = TOP + row * ROW, on = l->motion > 3;
+        snprintf(b, sizeof(b), "%d>%d %4d %3d/с", tx, rx, l->rssi, l->rate);
+        if (strcmp(b, was[row])) {
+          strcpy(was[row], b);
+          tft.fillRect(0, y, X0 - 2, ROW, 0x0000);
+          font.setForegroundColor(0xFFFF);
+          font.setCursor(4, y + 14);
+          font.print(b);
+        }
+        int full = W - X0 - 6, w = (int)(full * constrain((l->motion - 1) / 5, 0.0f, 1.0f));
+        if (w != bar[row] || on != hue[row]) {
+          tft.fillRect(X0, y + 3, w, ROW - 6, on ? 0xFD20 : 0x07E0);
+          tft.fillRect(X0 + w, y + 3, full - w, ROW - 6, 0x2104);
+          bar[row] = w;
+          hue[row] = on;
+        }
         row++;
-        bool on = alive(l);
-        font.setForegroundColor(on ? (l->motion > 3 ? 0xFFE0 : 0xFFFF) : 0x7BEF);
-        font.setCursor(4, y);
-        if (on) snprintf(b, sizeof(b), "%d>%d %4d %3d/с ", tx, rx, l->rssi, l->rate);
-        else snprintf(b, sizeof(b), "%d>%d  нет связи ", tx, rx);
-        font.print(b);
-        int x0 = 172, full = W - x0 - 6;
-        int w = on ? (int)(full * constrain((l->motion - 1) / 5, 0.0f, 1.0f)) : 0;
-        tft.fillRect(x0, y - 14, w, 14, l->motion > 3 ? 0xFD20 : 0x07E0);
-        tft.fillRect(x0 + w, y - 14, full - w, 14, 0x2104);
       }
-    if (row < rows || (!row && !empty)) tft.fillRect(0, 30 + row * 24, W, tft.height() - 30 - row * 24, 0x0000);
-    rows = row;
-    empty = !row;
-    if (!row) {
+    if (!row && strcmp(was[0], "-")) {
+      tft.fillRect(0, TOP, W, tft.height() - TOP, 0x0000);
+      for (int k = 0; k < 16; k++) { was[k][0] = 0; bar[k] = -1; }
+      strcpy(was[0], "-");
       font.setForegroundColor(0xFD20);
-      font.setCursor(4, 60);
+      font.setCursor(6, TOP + 20);
       font.print("НЕ СЛЫШУ УЗЛОВ");
     }
+    for (int k = row ? row : 1; k < ROWS && k < 16; k++)        // rows no longer used
+      if (was[k][0] || bar[k] >= 0) {
+        tft.fillRect(0, TOP + k * ROW, W, ROW, 0x0000);
+        was[k][0] = 0;
+        bar[k] = -1;
+      }
     vTaskDelay(pdMS_TO_TICKS(250));
   }
 }
