@@ -18,6 +18,20 @@ DIR = os.path.join(os.path.dirname(__file__), "..", "..", "eva", "wifi-sense", "
 NC = 51
 
 
+def open_port(port):
+    """A CP2102 board (a Heltec) is restarted by the lines an ordinary open raises - each measurement blanked its
+    screen and lost the net's averages (2026-11-28): they are set low before the open. A CH9102 drops off USB
+    when they are touched: left alone there."""
+    import serial
+    from serial.tools import list_ports
+    s = serial.Serial()
+    s.port, s.baudrate, s.timeout = port, 921600, .2
+    if next((p.vid for p in list_ports.comports() if p.device == port), None) != 0x1A86:
+        s.dtr = s.rts = False
+    s.open()
+    return s
+
+
 TROUBLE = []                                     # [(s, what)]: the port dropped, the board on USB restarted
 
 
@@ -27,8 +41,8 @@ def lines(port, seconds):
     s, t0, buf, up = None, time.time(), b"", 0
     while time.time() - t0 < seconds:
         try:
-            if s is None:                        # the lines are not touched: a CH9102 drops the port on it
-                s = serial.Serial(port, 921600, timeout=.2)
+            if s is None:
+                s = open_port(port)
                 buf = b""
                 s.reset_input_buffer()
             buf += s.read(8192)
