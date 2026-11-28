@@ -242,10 +242,12 @@ static void screen(void *) {
     else snprintf(b, sizeof(b), "УЗЕЛ %d  к%d  %d/с", node, channel, v_sent);
     if (strcmp(b, head)) {
       strcpy(head, b);
-      canvas->fillScreen(bad ? 0xF800 : 0x0339);
-      font.setFont(u8g2_font_10x20_t_cyrillic);
-      font.setForegroundColor(0xFFFF);
-      font.setCursor(6, 20);
+      // black, not a mid blue: this panel draws a mid blue in stripes; one font for the whole screen
+      canvas->fillScreen(bad ? 0xF800 : 0x0000);
+      canvas->fillRect(0, HEAD - 3, W, 2, bad ? 0xFFFF : 0x07FF);
+      font.setFont(u8g2_font_9x15_t_cyrillic);
+      font.setForegroundColor(bad ? 0xFFFF : 0x07FF);
+      font.setCursor(4, 16);
       font.print(b);
       push(0, HEAD);
     }
@@ -255,17 +257,18 @@ static void screen(void *) {
       for (int tx = 1; tx < NODES && row < ROWS && row < 16; tx++) {       // the links alive now
         Link *l = links[rx][tx];
         if (!alive(l)) continue;
-        bool on = l->motion > 3;
-        int full = W - X0 - 6, w = (int)(full * constrain((l->motion - 1) / 5, 0.0f, 1.0f)) / 4 * 4;
+        // a router's few frames a second say nothing of motion (a full bar of their own noise): no bar
+        bool enough = l->rate >= RATE / 2, on = enough && l->motion > 3;
+        int full = W - X0 - 6, w = !enough ? -1 : (int)(full * constrain((l->motion - 1) / 5, 0.0f, 1.0f)) / 4 * 4;
         snprintf(b, sizeof(b), "%d>%d %4d %3d/с", tx, rx, (int)lroundf(l->level), l->rate);
         snprintf(key, sizeof(key), "%s|%d|%d", b, w, on);
         if (strcmp(key, was[row])) {
           strcpy(was[row], key);
           canvas->fillRect(0, 0, W, ROW, 0x0000);
-          font.setForegroundColor(0xFFFF);
+          font.setForegroundColor(enough ? 0xFFFF : 0x8410);
           font.setCursor(4, 14);
           font.print(b);
-          canvas->fillRect(X0, 3, full, ROW - 6, 0x2104);
+          if (enough) canvas->fillRect(X0, 3, full, ROW - 6, 0x2104);
           if (w > 0) canvas->fillRect(X0, 3, w, ROW - 6, on ? 0xFD20 : 0x07E0);
           push(TOP + row * ROW, ROW);
         }
