@@ -180,6 +180,17 @@ at effort medium, the voice at low. Tools added for this:
 Cameras: none yet - the prompt says so; a camera skill (look, find a person,
 speak through it) slots in as one more skill.
 
+## Eyes, rooms, short commands (2026-11-27/28)
+
+- **Eyes**: `services/eyes` sees and names by itself and keeps the journal (`eye_events`, `eye_faces`); the brain
+  reads it: the skill `eyes` (state + journal, a frame) asks at the call what the cameras can see now, and
+  `core/watchers.py` runs the scenarios over its `/events` with the listeners' actions.
+- **Rooms**: `Voice.say(text, to=room)`; `core/speakers.py` resolves a room, plans one start moment over the
+  devices' clocks and sends the sentence; the Station stays the only ear. A sentence in another room is not
+  "speaking" for the dialog: nothing sounds where the ear is.
+- **Short commands**: the chat channel asks `core/commands.py` before Claude; a command done leaves its tool call
+  and result in the chat's history, as every action without Claude does.
+
 ## Data and charts (2026-11-20)
 
 Step 4, reading part. Both apps already compute their numbers, so Eva reads

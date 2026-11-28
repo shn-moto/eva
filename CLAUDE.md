@@ -102,6 +102,20 @@ After a deploy, check (commands in `CLAUDE.local.md`): the containers are up at 
 the brain's log has `hub ear: connected` and no traceback; then the feature itself in the
 service log or `eva_log`. Say plainly what could not be checked live (e.g. no speech yet).
 
+## Traps of 2026-11-28 (each cost an evening)
+
+- **IPv6 loses connections** at home (3 of 25 to Telegram): urllib waits its whole timeout on the dead
+  address. `core/util.py` puts IPv4 first for every brain process; a new service that calls out needs the same.
+- **A new admin route**: check its path is free (`/api/speakers` was the voices' list - the first one wins,
+  silently); a helper put between `@app.get` and its function takes the decorator.
+- **Files edited on the admin page** are saved with a `rev` check where a stale page can overwrite
+  (`eyes.json`); the same page saves again only after the new rev.
+- **A deploy of the brain cuts a dialog in Telegram**: `/health` busy does not see a menu command waiting
+  for its text (kept on disk since). Do not deploy while the user is trying the feature out.
+- **Extra speakers**: one that mutes itself when quiet wakes only on an audible sound (`lead_ms`, knock-knock);
+  each has its own clock - the offset is measured, never assumed. Synced music needs Snapcast (not done).
+- **Memory of the hub**: cap every cache (`--cache-ram`), one thread per model, `MALLOC_ARENA_MAX=2`.
+
 ## Checking without the hub
 
 - Python: `python -m py_compile <files>`; logic of a module: a scratch script that imports it
