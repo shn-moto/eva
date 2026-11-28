@@ -1980,10 +1980,10 @@ function ewGrab() {
   });
   x.who = x.who || "any";
 }
-// ---- «Динамики» (admin.py /api/speakers -> app/core/speakers.py) ----
+// ---- «Динамики» (admin.py /api/outputs -> app/core/speakers.py) ----
 const SP = { main: "Станция", items: [], live: {}, timer: 0 };
 async function spLoad() {
-  const r = await api("/api/speakers").catch(() => null);
+  const r = await api("/api/outputs").catch(() => null);
   if (r) { SP.main = r.main; SP.items = r.speakers.map(s => ({ ...s, saved: true })); }
 }
 function spkOpts(cur) {
@@ -2013,7 +2013,7 @@ function spRender() {
     el.querySelector('[data-a="del"]').onclick = () => {
       if (confirm(`Убрать «${s.name || s.id}»? (сохранится по «Сохранить»)`)) { SP.items.splice(SP.items.indexOf(s), 1); spRender(); } };
     el.querySelector('[data-a="test"]').onclick = async () => {
-      try { await api("/api/speakers/test", { id: s.id, volume: s.volume }); toast("Два гудка отправлены"); } catch (e) { toast(e.message); } };
+      try { await api("/api/outputs/test", { id: s.id, volume: s.volume }); toast("Два гудка отправлены"); } catch (e) { toast(e.message); } };
   });
   spPaint();
 }
@@ -2026,7 +2026,7 @@ function spPaint() {
 async function spPoll() {
   clearTimeout(SP.timer);
   if ($("#sp").hidden) return;
-  SP.live = await api("/api/speakers/live").catch(() => SP.live); spPaint();
+  SP.live = await api("/api/outputs/live").catch(() => SP.live); spPaint();
   SP.timer = setTimeout(spPoll, 4000);
 }
 $("#sp-open").onclick = async () => { $("#sp").hidden = false; await spLoad(); spRender(); spPoll(); };
@@ -2037,7 +2037,7 @@ $("#sp-add").onclick = () => {
 };
 $("#sp-save").onclick = async () => {
   try {
-    const r = await api("/api/speakers", { main: SP.main, speakers: SP.items });
+    const r = await api("/api/outputs", { main: SP.main, speakers: SP.items });
     SP.main = r.main; SP.items = r.speakers.map(s => ({ ...s, saved: true })); spRender(); spPoll(); toast("Сохранено — Ева подхватит сразу");
   } catch (e) { toast(e.message); }
 };

@@ -1485,13 +1485,13 @@ def _spk_call(url, obj=None, timeout=3):
         return json.loads(r.read() or b"{}")
 
 
-@app.get("/api/speakers")
+@app.get("/api/outputs")
 def speakers_get():
     c = _jload(SPK, {})
     return {"main": c.get("main") or "Станция", "speakers": c.get("speakers", [])}
 
 
-@app.post("/api/speakers")
+@app.post("/api/outputs")
 async def speakers_post(request: Request):
     b = await request.json()
     out, seen, said = [], set(), set()
@@ -1519,7 +1519,7 @@ async def speakers_post(request: Request):
     return speakers_get()
 
 
-@app.get("/api/speakers/live")
+@app.get("/api/outputs/live")
 def speakers_live():
     """Each saved speaker's health: green / yellow (short of power, a play error) / red (away) / off."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1543,7 +1543,7 @@ def speakers_live():
         return dict(ex.map(one, sp))
 
 
-@app.post("/api/speakers/test")
+@app.post("/api/outputs/test")
 async def speakers_test(request: Request):
     """Two tones on a saved speaker, at the page's level."""
     b = await request.json()
