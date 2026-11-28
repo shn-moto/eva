@@ -18,10 +18,13 @@ DIR = os.path.join(os.path.dirname(__file__), "..", "..", "eva", "wifi-sense", "
 NC = 51
 
 
+TROUBLE = []                                     # [(s, what)]: the port dropped, the board on USB restarted
+
+
 def lines(port, seconds):
     """(time here, link "tx>rx", rssi, amplitudes) as they come; a port that drops is opened again."""
     import serial
-    s, t0, buf = None, time.time(), b""
+    s, t0, buf, up = None, time.time(), b"", 0
     while time.time() - t0 < seconds:
         try:
             if s is None:                        # the lines are not touched: a CH9102 drops the port on it
@@ -32,6 +35,7 @@ def lines(port, seconds):
         except (serial.SerialException, OSError):
             if s:
                 s.close()
+                TROUBLE.append((round(time.time() - t0), "the port dropped"))
             s = None
             time.sleep(1)
             continue
@@ -41,10 +45,13 @@ def lines(port, seconds):
             if f[0] != "L" or len(f) != 6 or len(f[5]) != 2 * NC:
                 continue                         # a line cut by the serial buffer
             try:
-                rx, tx, rssi = int(f[2]), int(f[3]), int(f[4])
+                ms, rx, tx, rssi = int(f[1]), int(f[2]), int(f[3]), int(f[4])
                 a = np.frombuffer(bytes.fromhex(f[5]), np.uint8)
             except ValueError:
                 continue
+            if ms < up - 1000:
+                TROUBLE.append((round(time.time() - t0), "the board restarted"))
+            up = ms
             if 1 <= rx <= 5 and 1 <= tx <= 9 and -110 < rssi < 0:
                 yield time.time() - t0, f"{tx}>{rx}", rssi, a
 
@@ -62,6 +69,11 @@ def record(port, label, seconds, out):
     for k, (t, r, a) in got.items():
         d.update({f"{k}/t": np.array(t), f"{k}/rssi": np.array(r), f"{k}/amp": np.array(a)})
     np.savez_compressed(p, **d)
+    if TROUBLE:
+        print("TROUBLE:", TROUBLE)
+    gaps = [k for k in range(int(seconds)) if not any(((np.array(v[0]) >= k) & (np.array(v[0]) < k + 1)).any() for v in got.values())]
+    if gaps:
+        print(f"no data in {len(gaps)} of {int(seconds)} s: {gaps}")
     print(f"{p}: " + ", ".join(f"{k} {len(got[k][0]) / seconds:.0f}/s {np.median(got[k][1]):.0f}" for k in sorted(got)))
 
 
