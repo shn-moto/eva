@@ -6,14 +6,16 @@ of now - the link next to him bends, the others do not - and it does not drift w
 
     move(t, shapes, lo, hi)   the link's motion in a window: log(slow change / frame to frame noise); ~0 = quiet
     Rooms.learn(recordings)   recordings made AT a place (40 s of walking about it), empty ones = the quiet
-    Rooms.step(features, now) -> {"place", "p": {place: 0..1}, "moving", "since"}: the belief, kept while nothing
-                              moves: a man who sits still has not left the room he was last seen moving in."""
+    Rooms.step(features, now) -> {place: {"act", "moving", "ago"}}: EVERY place on its own, several at once -
+                              people walk all over the home, one «where is the person» is a wrong question
+                              (2026-11-29). A place's share in what moves: the links' motions taken apart into the
+                              places' own patterns, none negative (act 1 = as when it was recorded)."""
 import numpy as np
 
 W = 3.0                       # s of a window
 QUIET = .35                   # a window whose strongest links move less than this tells nothing
 FLOOR = .22                   # the spread of a quiet link's number, at least
-TAU = 4.0                     # s: how fast the belief follows
+ON, OFF = .5, .25              # a place's share in its recorded motion: moving above, quiet below
 
 
 def move(t, a, lo, hi):
@@ -37,7 +39,7 @@ def strength(f):
 class Rooms:
     def __init__(self, links, base, spread, places, means):
         self.links, self.base, self.spread, self.places, self.means = links, base, spread, places, means
-        self.logp, self.at, self.place, self.since, self.moved = None, None, None, None, None
+        self.act, self.on, self.last, self.at = np.zeros(len(places)), np.zeros(len(places), bool), [None] * len(places), None
 
     @classmethod
     def learn(cls, recs, step=.5):
@@ -66,8 +68,16 @@ class Rooms:
             raise ValueError("в записях мест не видно движения")
         half = np.array([r[2] for r in rows])
 
+        rec = np.array([r[0] for r in rows])
+
         def fit(use):
-            return np.array([np.nanmean(np.where(np.isfinite(X), X, base)[use & act & (P == p)], 0) if (use & act & (P == p)).any() else base for p in places])
+            """A place's pattern: the median of its moving windows; with several recordings the least of them, link
+            by link - a neighbour who walked during one of them is not in the other."""
+            out = []
+            for p in places:
+                per = [np.nanmedian(np.where(np.isfinite(X), X, base)[m], 0) for n in set(rec[P == p]) if (m := use & act & (P == p) & (rec == n)).sum() >= 3]
+                out.append(np.min(per, 0) if per else base)
+            return np.array(out)
         # each place learnt on its first half, asked on the second
         right = {}
         M = fit(half < .5)
@@ -75,36 +85,37 @@ class Rooms:
             q = X[(half > .58) & act & (P == p)]
             if len(q):
                 r = cls(links, base, spread, places, M)
-                right[p] = round(float(np.mean([places[int(np.argmax(r.score(f)))] == p for f in q])), 2)
+                right[p] = round(float(np.mean([int(np.argmax(r.shares(f))) == places.index(p) for f in q])), 2)
         rep = {"places": {p: int((act & (P == p)).sum()) for p in places}, "right": right, "links": len(links), "windows": len(X),
                "weak": sorted({str(r) for r in P if r} - set(places))}
         return cls(links, base, spread, places, fit(half <= 1)), rep
 
-    def score(self, f):
-        """The log likelihood of each place; only links that were measured count."""
+    def shares(self, f):
+        """The places' shares in the motion f: non-negative least squares over the measured links, a sparse one
+        (a little of every place is dearer than one place whole)."""
         got = np.isfinite(f)
-        z = (f[got] - self.means[:, got]) / (1.6 * self.spread[got])
-        return -.5 * (z ** 2).clip(0, 9).sum(1) / max(1, got.sum()) * min(got.sum(), 6)
+        A = np.maximum((self.means - self.base)[:, got], 0) / self.spread[got]
+        A = np.where(A < .8, 0, A)                # a link that hardly answers to a place says nothing of it
+        y = np.maximum(f[got] - self.base[got], 0) / self.spread[got]
+        n = len(self.places)
+        G, h, x = A @ A.T, A @ y - .6, np.zeros(n)
+        for _ in range(60):
+            for k in range(n):
+                if G[k, k] > 1e-6:
+                    x[k] = max(0.0, (h[k] - G[k] @ x + G[k, k] * x[k]) / G[k, k])
+        return np.minimum(x, 2.0)
 
     def step(self, f, now):
-        n = len(self.places)
-        if self.logp is None:
-            self.logp, self.at = np.full(n, -np.log(n)), now
-        dt, self.at = max(0.0, now - self.at), now
-        s = strength(f)
-        moving = s > QUIET
-        if moving:
-            # the belief leaks towards «anywhere» with time and takes the new word
-            k = np.exp(-dt / TAU)
-            self.logp = k * self.logp + min(1.0, dt / 1.0) * self.score(f)
-            self.logp -= np.log(np.exp(self.logp - self.logp.max()).sum()) + self.logp.max()
-            self.moved = now
-        p = np.exp(self.logp)
-        best = int(np.argmax(p))
-        if moving and p[best] > .6 and self.places[best] != self.place:
-            self.place, self.since = self.places[best], now
-        return {"place": self.place, "p": {q: round(float(v), 2) for q, v in zip(self.places, p)}, "moving": bool(moving),
-                "strength": round(s, 2), "since": self.since, "moved": self.moved}
+        dt = .5 if self.at is None else min(2.0, max(.05, now - self.at))
+        self.at = now
+        self.act += min(1.0, dt / 1.2) * (self.shares(f) - self.act)
+        out = {}
+        for k, p in enumerate(self.places):
+            self.on[k] = self.act[k] > (OFF if self.on[k] else ON)
+            if self.on[k]:
+                self.last[k] = now
+            out[p] = {"act": round(float(self.act[k]), 2), "moving": bool(self.on[k]), "ago": None if self.last[k] is None else round(now - self.last[k], 1)}
+        return out
 
     def dump(self):
         return {"links": self.links, "base": self.base.tolist(), "spread": self.spread.tolist(), "places": self.places, "means": self.means.tolist()}
