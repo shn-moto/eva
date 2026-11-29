@@ -7,7 +7,8 @@
 // Commands, a line each:   N <1..5>  this node's number (kept)      C <1..13>  the channel (kept)
 //                          T <6..9> <aa:bb:cc:dd:ee:ff> | T <6..9> -   a home transmitter to measure (kept)
 // Output:   L,<ms>,<receiver>,<transmitter>,<rssi>,<hex of 51 amplitudes>    a measurement of a link
-//           S,<node>,<channel>,<sent/s>,<heard/s>,<dropped/s>,<send errors>  once a second
+//           S,<node>,<channel>,<sent/s>,<heard/s>,<dropped/s>,<send errors>,<version>  once a second
+//           H,<node>,<its frames so far>,<got/s>   another node as heard: the counter falls when it restarted
 // A Heltec: hold PRG 2 s - the next number. LoRa is never switched on: it must not transmit without its antenna.
 #include <Arduino.h>
 #include <Preferences.h>
@@ -19,6 +20,8 @@
 static const int RATE = 40, NODES = 10, EXT = 6, NC = 51;      // nodes 1..5, home transmitters 6..9; carriers used
 static const uint8_t PREFIX[5] = {0x1a, 0x00, 0x00, 0xE5, 0xA0};  // locally administered; the last byte = number
 static const uint8_t ALL[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+static const int VERSION = 4;
+static volatile uint32_t h_seq[NODES], h_got[NODES];
 static const uint32_t MAGIC = 0x53E5A002;
 
 struct __attribute__((packed)) Rec { uint8_t tx; int8_t rssi; uint8_t amp[NC]; };
@@ -71,6 +74,8 @@ static void on_frame(const uint8_t *mac, const uint8_t *data, int len) {
   if (memcmp(mac, PREFIX, 5) != 0 || len < 10) return;
   const Frame *f = (const Frame *)data;
   if (f->magic != MAGIC || f->n > 4 || len < 10 + (int)f->n * (int)sizeof(Rec) || f->node < 1 || f->node >= EXT) return;
+  h_seq[f->node] = f->seq;
+  h_got[f->node]++;
   static Relay y;
   for (int k = 0; k < f->n; k++) {
     y.rx = f->node;
@@ -393,13 +398,15 @@ void loop() {
     f.seq = ++seq;
     f.node = node;
     f.n = 0;
-    static int from = 0;                                        // in turn: with >4 links the last never starve
-    for (int k = 1; k < NODES && f.n < 4; k++) {
-      int t = (from + k) % NODES;
+    // in turn, every transmitter, the last sent one too: it was left out of the round (k < NODES), and with four
+    // fresh at once its link was gone for good (3>1 and 6>3 missing a whole morning, 2026-11-29)
+    static int from = 0;
+    for (int k = 1, start = from; k <= NODES && f.n < 4; k++) {
+      int t = (start + k) % NODES;
       if (t && is_fresh[t]) {
         f.rec[f.n++] = fresh[t];
         is_fresh[t] = false;
-        if (f.n == 4) { from = t; break; }
+        from = t;
       }
     }
     if (esp_now_send(ALL, (uint8_t *)&f, 10 + f.n * sizeof(Rec)) == ESP_OK) n_sent++; else n_fail++;
@@ -416,7 +423,13 @@ void loop() {
     for (int a = 1; a < NODES; a++)
       for (int b = 1; b < NODES; b++)
         if (links[a][b]) { links[a][b]->rate = links[a][b]->count; links[a][b]->count = 0; }
-    Serial.printf("S,%d,%d,%d,%d,%d,%u\n", node, channel, v_sent, v_heard, v_drop, (unsigned)n_fail);
+    Serial.printf("S,%d,%d,%d,%d,%d,%u,v%d\n", node, channel, v_sent, v_heard, v_drop, (unsigned)n_fail, VERSION);
+    static uint32_t g0[NODES];
+    for (int k = 1; k < EXT; k++)
+      if (h_got[k] != g0[k]) {
+        Serial.printf("H,%d,%u,%u\n", k, (unsigned)h_seq[k], (unsigned)(h_got[k] - g0[k]));
+        g0[k] = h_got[k];
+      }
   }
   delay(1);
 }
