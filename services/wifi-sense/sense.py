@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Wi-Fi sensing on the hub: the net's measurements in (a node on USB, esp32/src/main.cpp), recordings out; a
-camera of the eyes as the teacher (where the person is) while a recording asks for it.
+"""Wi-Fi sensing on the hub: the nodes' measurements in (UDP :8916 from the ESP32 nodes, esp32/src/main.cpp, stations of
+the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a recording asks for it.
 
-    GET  /health                        port, frames a second, the links alive, the recording going on
+    GET  /health                        frames a second, the nodes, the recording going on
+    GET  /node/hello, /node/firmware/<board>.bin     for the nodes: their number and settings, the new firmware
+    GET  /nodes; POST /nodes {"mac", "name"}          the nodes as they are; a name
     GET  /links                         every link: rate, level, motion now (the bend against its quiet floor)
     POST /record {"label", "seconds", "delay"?, "teach"?, "camera"?, "place"?}   -> DATA/<label>-<time>.npz
                                         (+ poses with teach; place: the person stays at that spot of the plan)
@@ -15,8 +17,11 @@ camera of the eyes as the teacher (where the person is) while a recording asks f
 A recording: "<tx>><rx>/t", "/rssi", "/amp" (as csi_record.py), and with teach "pose/t", "pose/kp" (people x 17 x
 (x, y, score), in parts of the frame). Times are this machine's clock. No frame of the camera is ever stored.
 
-DATA/sense.json (not in git: the home's addresses):  {"ping": ["<ip behind a router>", ...], "ping_rate": 25}
-- a router's frames carry the channel only when it sends something: devices behind it are pinged all the time.
+DATA/sense.json (not in git: the home's addresses):  {"ping": ["<ip behind a router>", ...], "ping_rate": 25,
+    "transmitters": {"6": {"mac": "aa:bb:...", "name": "router"}, ...}, "fw": 5}
+- a router's frames carry the channel only when it sends something: devices behind it, and every node itself, are
+pinged all the time. Numbers 1-5 and 10-31 are the nodes' (nodes.json, by MAC, in the order they came), 6-9 the
+home's routers. DATA/fw/<board>.bin + sense.json "fw": the firmware the nodes update themselves to.
 The poses: RTMPose (Apache 2.0) by rtmlib, its weights are fetched once into DATA/models."""
 import asyncio
 import collections
@@ -24,6 +29,8 @@ import glob
 import json
 import os
 import re
+import socket
+import struct
 import subprocess
 import threading
 import time
@@ -32,14 +39,13 @@ import urllib.request
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 
-import csi_record as csi
 import position
 
 DATA = os.environ.get("SENSE_DATA", "/data")
 EYES = os.environ.get("EYES_URL", "http://127.0.0.1:8913")
 app = FastAPI()
 LOCK = threading.Lock()
-STATE = {"port": None, "error": None, "frames": 0, "rate": 0, "since": time.time()}
+STATE = {"error": None, "frames": 0, "rate": 0, "since": time.time()}
 LINKS = {}                                        # "tx>rx" -> live state
 REC = {"on": False}
 
@@ -52,12 +58,24 @@ def conf():
         return {}
 
 
-def find_port():
-    p = os.environ.get("SENSE_PORT")
-    if p:
-        return p
-    got = sorted(glob.glob("/dev/serial/by-id/*1a86*") + glob.glob("/dev/serial/by-id/*Silicon_Labs*"))
-    return got[0] if got else None
+NODES = {}                                        # id -> what the node said of itself, "seen"
+NFILE = os.path.join(DATA, "nodes.json")          # mac -> {"id", "name", "board"}
+HEAD = struct.Struct("<4sBBBBII")
+REC_N = 57
+
+
+def nodes_file():
+    try:
+        with open(NFILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def nodes_save(d):
+    with open(NFILE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(NFILE + ".tmp", NFILE)
 
 
 class Live:
@@ -102,32 +120,47 @@ class Live:
                 "motion": round(self.motion, 2), "age": round(now - self.times[-1], 1) if self.times else None}
 
 
-def reader():
-    """The node on USB, for ever: the port found again whenever it goes."""
+def receiver():
+    """The nodes' datagrams, for ever. The moment of a measurement: the arrival less its age in the packet."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+    sock.bind(("0.0.0.0", 8916))
     last, n0 = time.time(), 0
     while True:
-        port = find_port()
-        STATE["port"] = port
-        if not port:
-            STATE["error"] = "no node on USB"
-            time.sleep(3)
-            continue
         try:
-            for _, k, rssi, a in csi.lines(port, 3600):
-                t = time.time()
-                STATE["error"] = None
-                STATE["frames"] += 1
-                with LOCK:
-                    LINKS.setdefault(k, Live()).add(t, rssi, a)
-                    if REC["on"]:
-                        for lst, v in zip(REC["data"].setdefault(k, ([], [], [])), (t, rssi, a)):
-                            lst.append(v)
-                if t - last >= 2:
-                    STATE["rate"] = round((STATE["frames"] - n0) / (t - last))
-                    last, n0 = t, STATE["frames"]
-        except Exception as e:
-            STATE["error"] = str(e)[:200]
-            time.sleep(2)
+            data, addr = sock.recvfrom(2048)
+        except OSError as e:
+            STATE["error"] = str(e)
+            time.sleep(1)
+            continue
+        if data[:4] == b"EVA?":                   # a node looks for the hub
+            sock.sendto(b"EVA!", addr)
+            continue
+        if len(data) < HEAD.size or data[:4] != b"EVS5":
+            continue
+        _, nid, ver, count, _, seq, us = HEAD.unpack_from(data)
+        if len(data) < HEAD.size + count * REC_N:
+            continue
+        now = time.time()
+        a = np.frombuffer(data, np.uint8, count * REC_N, HEAD.size).reshape(count, REC_N)
+        age = (us - a[:, 2:6].copy().view("<u4")[:, 0].astype(np.int64)) % (1 << 32)
+        with LOCK:
+            n = NODES.setdefault(nid, {})
+            if n.get("seq") is not None and seq > n["seq"]:
+                n["lost"] = n.get("lost", 0) + (seq - n["seq"] - 1)
+            n.update(seq=seq, seen=now, ver=ver, ip=addr[0])
+            for k in range(count):
+                t, key = now - float(age[k]) / 1e6, f"{int(a[k, 0])}>{nid}"
+                rssi, amp = int(a[k, 1].view(np.int8)), a[k, 6:].copy()
+                LINKS.setdefault(key, Live()).add(t, rssi, amp)
+                if REC["on"]:
+                    for lst, v in zip(REC["data"].setdefault(key, ([], [], [])), (t, rssi, amp)):
+                        lst.append(v)
+        STATE["frames"] += count
+        if now - last >= 2:
+            STATE.update(rate=round((STATE["frames"] - n0) / (now - last)), error=None)
+            last, n0 = now, STATE["frames"]
 
 
 def pinger():
@@ -135,7 +168,9 @@ def pinger():
     procs, what = [], None
     while True:
         c = conf()
-        want = (tuple(c.get("ping", [])), float(c.get("ping_rate", 25)))
+        with LOCK:
+            mine = sorted(n["ip"] for n in NODES.values() if time.time() - n.get("seen", 0) < 60 and n.get("ip"))
+        want = (tuple(c.get("ping", []) + mine), float(c.get("ping_rate", 25)))
         dead = any(p.poll() is not None for p in procs)
         if want != what or dead:
             for p in procs:
@@ -205,6 +240,7 @@ def run(label, seconds, delay, do_teach, camera, place=None):
         d = REC["data"]
         REC.update(on=False, data={}, cancel=False)
     out = {}
+    out["v"] = np.array(5)
     for k, (t, r, a) in d.items():
         out.update({f"{k}/t": np.array(t), f"{k}/rssi": np.array(r), f"{k}/amp": np.array(a)})
     if place:
@@ -226,7 +262,7 @@ def run(label, seconds, delay, do_teach, camera, place=None):
 def health():
     with LOCK:
         rec = {k: v for k, v in REC.items() if k not in ("data",)}
-    return {"ok": STATE["error"] is None and STATE["rate"] > 0, **STATE, "ping": conf().get("ping", []), "recording": rec}
+    return {"ok": True, **STATE, "nodes": len(NODES), "ping": conf().get("ping", []), "recording": rec}
 
 
 @app.get("/links")
@@ -234,6 +270,68 @@ def links():
     now = time.time()
     with LOCK:
         return {k: LINKS[k].view(now) for k in sorted(LINKS)}
+
+
+# ---- the nodes ----
+FREE = list(range(1, 6)) + list(range(10, 32))
+
+
+@app.get("/node/hello")
+def node_hello(request: Request):
+    """A node's word of itself every 30 s -> its number, name, what to measure, the newest firmware."""
+    q = request.query_params
+    mac = q.get("mac", "").lower()
+    if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+        raise HTTPException(400, "mac")
+    c = conf()
+    with LOCK:
+        d = nodes_file()
+        if mac not in d:
+            used = {v["id"] for v in d.values()}
+            d[mac] = {"id": next(i for i in FREE if i not in used), "name": "", "board": q.get("board", "")}
+            nodes_save(d)
+        me = d[mac]
+        n = NODES.setdefault(me["id"], {})
+        n.update({k: q.get(k) for k in ("board", "ip", "bssid", "ch", "rssi", "up", "heard", "lost_tx", "drop")}, hello=time.time())
+    tx = [[v["id"], m] for m, v in d.items() if v["id"] != me["id"]]
+    tx += [[int(i), t["mac"].lower()] for i, t in c.get("transmitters", {}).items()]
+    return {"id": me["id"], "name": me["name"], "tx": tx, "fw": int(c.get("fw", 0))}
+
+
+@app.get("/node/firmware/{board}.bin")
+def node_firmware(board: str):
+    from fastapi.responses import FileResponse
+    p = os.path.join(DATA, "fw", f"{board}.bin")
+    if not re.fullmatch(r"[a-z]{2,12}", board) or not os.path.exists(p):
+        raise HTTPException(404, "no firmware")
+    return FileResponse(p, media_type="application/octet-stream")
+
+
+@app.get("/nodes")
+def nodes_get():
+    d, now = nodes_file(), time.time()
+    names = {t["mac"].lower(): t.get("name", i) for i, t in conf().get("transmitters", {}).items()}
+    with LOCK:
+        out = []
+        for mac, v in d.items():
+            n = NODES.get(v["id"], {})
+            lk = {k: x for k, x in LINKS.items() if k.endswith(f">{v['id']}") and x.times and now - x.times[-1] < 3}
+            out.append({"mac": mac, **v, "ver": n.get("ver"), "ip": n.get("ip"), "wifi": names.get((n.get("bssid") or "").lower(), n.get("bssid")),
+                        "rssi": n.get("rssi"), "up": n.get("up"), "lost": n.get("lost", 0), "age": round(now - n["seen"], 1) if n.get("seen") else None,
+                        "links": {k.split(">")[0]: round(x.rssi) for k, x in sorted(lk.items())}})
+    return sorted(out, key=lambda x: x["id"])
+
+
+@app.post("/nodes")
+async def nodes_post(request: Request):
+    b = await request.json()
+    with LOCK:
+        d = nodes_file()
+        if b.get("mac") not in d:
+            raise HTTPException(404, "no such node")
+        d[b["mac"]]["name"] = str(b.get("name", ""))[:16]
+        nodes_save(d)
+    return {"ok": True}
 
 
 @app.post("/record")
@@ -381,5 +479,5 @@ try:
 except Exception:
     pass
 
-threading.Thread(target=reader, daemon=True).start()
+threading.Thread(target=receiver, daemon=True).start()
 threading.Thread(target=pinger, daemon=True).start()

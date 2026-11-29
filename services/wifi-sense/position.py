@@ -185,8 +185,16 @@ def load(path):
 def usable(data):
     """The recordings a model is learnt on: with poses, or labelled empty* (nobody there)."""
     poses = set(recordings_with_pose(data))
-    return [f for f in (os.path.basename(p) for p in sorted(glob.glob(os.path.join(data, "*.npz"))))
-            if f.startswith(("empty", "at_")) or f in poses]
+    out = []
+    for p in sorted(glob.glob(os.path.join(data, "*.npz"))):
+        f = os.path.basename(p)
+        if not (f.startswith(("empty", "at_")) or f in poses):
+            continue
+        with np.load(p) as d:
+            # v5: the nodes' numbers are the hub's; an older recording names other links
+            if "v" in d.files and int(d["v"]) >= 5:
+                out.append(f)
+    return out
 
 
 def recordings_with_pose(data):
