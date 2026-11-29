@@ -14,7 +14,7 @@ import numpy as np
 
 W = 3.0                       # s of a window
 FAST = 1.5                    # s: the beginning of a motion is looked for in a shorter one too
-BURST, FLASH = 2.0, .4        # a link's bend against its quiet floor over FLASH s: one wave of a hand is this (the circle
+BURST, FLASH = 2.2, .4        # a link's bend against its quiet floor over FLASH s: one wave of a hand is this (the circle
                               # on the page); its place lights up by it alone, no window to wait for (2026-11-29)
 QUIET = .35                   # a window whose strongest links move less than this tells nothing
 FLOOR = .22                   # the spread of a quiet link's number, at least
@@ -22,6 +22,7 @@ ON, SIGMA = .5, 2.5           # a place's share in its recorded motion that is m
                               # answer so loudly that SIGMA of their noise is less (a fidget of a sitting man)
 FALL = 2.0                    # s: a figure comes at once (the user, 2026-11-29) and the share falls slowly
 FADE = 45.0                   # s: the figure fades away after the last motion, to nothing (the user, 2026-11-29)
+NEAR = 10.0                   # s: a place that moved so lately may be what a neighbour's link answers to
 LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT of a place's last motion = he went
                               #    over there: the place he left fades in STAY
 
@@ -60,6 +61,14 @@ class Bend:
         return self.ratio
 
 
+def flashes(t, a, step=.2):
+    """The link's bend ratio over FLASH s, all along a recording (its first seconds, the floor unknown yet, left out)."""
+    q = Bend()
+    r = np.array([q.add(x) for x in a])
+    out = [r[(t > c - FLASH) & (t <= c)] for c in np.arange(t[0] + 8, t[-1], step)]
+    return np.array([x.mean() for x in out if len(x) >= 3])
+
+
 def strength(f):
     """How much moves at all: the mean of the two strongest links."""
     v = np.sort(f[np.isfinite(f)])
@@ -67,7 +76,7 @@ def strength(f):
 
 
 class Rooms:
-    def __init__(self, links, base, spread, places, means):
+    def __init__(self, links, base, spread, places, means, level=None, leak=None):
         self.links, self.base, self.spread, self.places, self.means = links, base, spread, places, means
         self.act, self.on, self.last, self.at = np.zeros(len(places)), np.zeros(len(places), bool), [None] * len(places), None
         self.fade, self.level = [FADE] * len(places), np.zeros(len(places))
@@ -76,6 +85,10 @@ class Rooms:
         # the links a place is told by: the loudest and those near it
         A = np.maximum(means - base, 0) / spread
         self.own = [np.where(v >= max(.8, .5 * v.max()))[0] for v in A]
+        # a burst of a link is one above its level; above its leak while the place it leaks from is alive: a figure stood
+        # in an empty room as long as somebody sat in the next one (2026-11-29)
+        self.ceil = np.full(len(links), BURST) if level is None else np.array(level)
+        self.leak = np.full((len(places), len(links)), BURST) if leak is None else np.array(leak)
 
     @classmethod
     def learn(cls, recs, step=.5):
@@ -133,7 +146,21 @@ class Rooms:
                 right[p] = round(float(np.mean([int(np.argmax(r.shares(f))) == places.index(p) for f in q])), 2)
         rep = {"places": {p: int((act & (P == p)).sum()) for p in places}, "right": right, "links": len(links), "windows": len(X),
                "weak": sorted({str(r) for r in P if r} - set(places))}
-        return cls(links, base, spread, places, fit(half <= 1)), rep
+        r = cls(links, base, spread, places, fit(half <= 1))
+        for i, k in enumerate(links):
+            by = {}
+            for pl, L in recs:
+                if k in L and len(L[k][0]) >= 250 and len(q := flashes(*L[k])) > 20:
+                    by.setdefault(pl, []).append(q)
+            for n, p in enumerate(places):
+                if p in by:
+                    r.leak[n, i] = max(BURST, min(np.percentile(q, 97) for q in by[p]))
+            strange = [np.percentile(q, 99) for pl, v in by.items() for q in v if not any(pl == p and i in r.own[n] for n, p in enumerate(places))]
+            if strange:
+                r.ceil[i] = max(BURST, min(strange))
+        rep["burst"] = {p: {links[i]: {"": round(float(r.ceil[i]), 1), **{q: round(float(r.leak[n, i]), 1) for n, q in enumerate(places) if q != p}}
+                            for i in r.own[k]} for k, p in enumerate(places)}
+        return r, rep
 
     def shares(self, f):
         """The places' shares in the motion f: non-negative least squares over the measured links, a sparse one
@@ -156,10 +183,10 @@ class Rooms:
         self.at = now
         got = self.shares(f) if quick is None else np.maximum(self.shares(f), self.shares(quick))
         self.act += np.minimum(1.0, dt / np.where(got > self.act, 1e-3, FALL)) * (got - self.act)
-        burst = np.array([max([flash[i] for i in o], default=0.0) if flash is not None else 0.0 for o in self.own])
+        lively = [n for n in range(len(self.places)) if self.last[n] is not None and now - self.last[n] < NEAR]
         out, was = {}, [v > 0 for v in self.level]
         for k, p in enumerate(self.places):
-            hit = burst[k] > BURST and burst[k] >= burst.max()      # the walls let a neighbour's through, weaker
+            hit = flash is not None and any(flash[i] > max([self.ceil[i]] + [self.leak[n, i] for n in lively if n != k]) for i in self.own[k])
             self.on[k] = hit or self.act[k] > self.need[k] * (.5 if self.on[k] else 1)
             if self.on[k]:
                 self.last[k], self.fade[k] = now, FADE
@@ -175,8 +202,8 @@ class Rooms:
         return out
 
     def dump(self):
-        return {"links": self.links, "base": self.base.tolist(), "spread": self.spread.tolist(), "places": self.places, "means": self.means.tolist()}
+        return {"links": self.links, "base": self.base.tolist(), "spread": self.spread.tolist(), "places": self.places, "means": self.means.tolist(), "level": self.ceil.tolist(), "leak": self.leak.tolist()}
 
     @classmethod
     def restore(cls, d):
-        return cls(d["links"], np.array(d["base"]), np.array(d["spread"]), d["places"], np.array(d["means"]))
+        return cls(d["links"], np.array(d["base"]), np.array(d["spread"]), d["places"], np.array(d["means"]), d.get("level"), d.get("leak"))
