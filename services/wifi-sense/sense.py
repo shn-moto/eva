@@ -556,7 +556,7 @@ def teach_get():
             try:
                 with np.load(os.path.join(DATA, f)) as z:
                     one = "path" in z.files and len(z["path"]) == 1
-                    near = {k.split("/")[0].split(">")[1] for k in z.files if k.endswith("/t") and len(z[k]) > 60}
+                    near = {k.split("/")[0].split(">")[1] for k in z.files if k.endswith("/t") and len(z[k]) > 200}
                     POINTS[f] = {"file": f, "without": [v["name"] for v in nodes_file().values() if str(v["id"]) not in near], "place": str(z["place"]), "x": float(z["path"][0][1]), "y": float(z["path"][0][2]),
                                  "got": round(float(z["got"]), 1) if "got" in z.files else 0, "t": float(z["path"][0][0])} if one else None
             except Exception:
@@ -740,7 +740,7 @@ async def train_post(request: Request):
             skipped = []
             for f in files:
                 links, t, kp, place = position.load_recording(os.path.join(DATA, f))
-                if f.startswith(("pt_", "pm_")) and {str(v["id"]) for v in nodes_file().values()} - {k.split(">")[1] for k in links}:
+                if f.startswith(("pt_", "pm_")) and {str(v["id"]) for v in nodes_file().values()} - {k.split(">")[1] for k, v in links.items() if len(v[0]) > 200}:
                     skipped.append(f)              # a node was off then: half of the lines, and others' walking for the rest
                     continue
                 if os.path.basename(f).startswith(("mix_", "pm_")):     # others walked elsewhere: only the place's own node is clean
@@ -758,7 +758,7 @@ async def train_post(request: Request):
             with open(ROOMS + ".tmp", "w", encoding="utf-8") as fo:
                 json.dump({"model": m.dump(), "report": rep}, fo, ensure_ascii=False)
             os.replace(ROOMS + ".tmp", ROOMS)
-            POS.update(rooms=m, room_report=rep)
+            POS.update(rooms=m, room_report=rep, error=None)
         except Exception as e:
             POS["error"] = str(e)[:200]
         POS["busy"] = False
