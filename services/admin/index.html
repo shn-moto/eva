@@ -2045,6 +2045,7 @@ function wsXY(x, y) { return [x * WSW, y * wsH()]; }
 function wsPlan(H) {                   // the clean plan out of the home's model
   const h = WS.home, kx = WSW / h.size[0], ky = H / h.size[1], path = (q, f = "") => [q.o, ...(q.h || [])].map(r => "M" + r.map(c => (c[0] * kx).toFixed(1) + " " + (c[1] * ky).toFixed(1)).join("L") + "Z").join("");
   return `${h.outline.map(q => `<path d="${path({ o: q.o })}" fill="#f3efe8"/>`).join("")}
+    ${(h.builtins || []).map(b => `<path d="${path({ o: b.poly })}" fill="#dcc39f" stroke="#b08a5a" stroke-width="2"/>`).join("")}
     ${h.walls.map(q => `<path d="${path(q)}" fill="#333b45" fill-rule="evenodd"/>`).join("")}
     ${h.windows.map(q => `<path d="${path(q)}" fill="#9fcdec"/>`).join("")}
     ${h.doors.filter(d => d.leaf).map(d => `<line x1="${d.a[0] * kx}" y1="${d.a[1] * ky}" x2="${d.b[0] * kx}" y2="${d.b[1] * ky}" stroke="#b08a5a" stroke-width="4"/>`).join("")}
@@ -2101,6 +2102,7 @@ async function ws3d() {
   h.outline.forEach(q => flat(q.o, null, -.12, -.005, M("#c9c3b8")));
   h.rooms.forEach((r, i) => flat(r.poly, null, -.004, .004, M(tint[i % tint.length])));
   h.walls.forEach(q => flat(q.o, q.h, 0, CUT, [M("#4a535f"), M("#f6f3ee")]));
+  (h.builtins || []).forEach(b => flat(b.poly, null, 0, CUT - .02, [M("#c9a677"), M("#e0c8a4")]));
   h.windows.forEach(q => { flat(q.o, null, 0, .85, [M("#4a535f"), M("#f6f3ee")]); flat(q.o, null, .85, CUT, M("#8ec5ec", { transparent: true, opacity: .55 })); });
   const label = (t, size, col) => { const c = document.createElement("canvas"), x = c.getContext("2d"), f = `600 ${48}px system-ui, sans-serif`; x.font = f; c.width = x.measureText(t).width + 24; c.height = 64; x.font = f; x.textBaseline = "middle"; x.lineWidth = 10; x.lineJoin = "round"; x.strokeStyle = "rgba(255,255,255,.92)"; x.strokeText(t, 12, 34); x.fillStyle = col; x.fillText(t, 12, 34);
     const tx = new T.CanvasTexture(c); tx.colorSpace = T.SRGBColorSpace; const s = new T.Sprite(new T.SpriteMaterial({ map: tx, depthTest: false, transparent: true, toneMapped: false })); s.scale.set(size * c.width / 64, size, 1); s.renderOrder = 9; return s; };
