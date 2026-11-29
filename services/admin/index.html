@@ -56,6 +56,7 @@ section:last-child { border-right: 0; }
 #days .n b { color: var(--keep); font-weight: 600; }
 #days .month { padding: 12px 14px 4px; color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
 /* phrases */
+label.tog[hidden] { display: none; }
 label.tog { display: inline-flex; align-items: center; gap: 6px; color: var(--mute); font-size: 13px; cursor: pointer; user-select: none; }
 .row { display: grid; grid-template-columns: 70px 140px 1fr auto; gap: 10px; align-items: start; padding: 6px 14px;
        border-bottom: 1px solid var(--line); cursor: default; }
@@ -2138,7 +2139,7 @@ async function ws3d() {
   WS.t3 = { stop() { run = false; R.dispose(); box.innerHTML = ""; }, paint(r, g, glow, sure) {
     for (const [id, b] of Object.entries(boards)) b.to = id[0] === "n" ? Math.max(0, Math.min(1, ((glow[id.slice(1)] || 0) - 1.8) / 4)) : 0;
     for (const [n, v] of Object.entries(r.room || {})) { const sp = WS.plan.spots.find(q => q.name === n); if (!sp) continue; const f = men[n] = men[n] || figure(), q = at(sp.x, sp.y); f.g.position.set(q[0], 0, q[1]);
-      f.to = v.moving ? 1 : 0; f.mark = v.ago == null || v.ago > 600 ? 0 : .5 * (1 - v.ago / 600); }
+      f.to = v.moving ? 1 : v.here ? .55 : 0; f.mark = v.ago == null || v.ago > 600 ? 0 : .5 * (1 - v.ago / 600); }
     real.visible = !!r.truth; if (r.truth) { const q = at(r.truth.x, r.truth.y); real.position.x = q[0]; real.position.z = q[1]; }
     lines.clear(); if ($("#ws-lines").checked) { const seen = {}; for (const [k, v] of Object.entries(r.links || {})) { const [a, b] = k.split(">"), id = [a, b].sort().join("-"); if (!seen[id] || seen[id].m < v.motion) seen[id] = { a, b, m: v.motion }; }
       const it = n => WS.plan.items.find(i => i.id === "n" + n || i.id === "t" + n);
@@ -2162,15 +2163,15 @@ function wsPaint(r) {
   if (svg) $("#ws-halo").innerHTML = Object.entries(glow).map(([b, m]) => { const B = p.items.find(i => i.id === "n" + b); if (!B) return ""; const [x, y] = wsXY(B.x, B.y), q = Math.max(0, Math.min(1, (m - 1.8) / 4));
     return q > 0 ? `<circle cx="${x}" cy="${y}" r="${30 + 70 * q}" fill="#d9822b" opacity="${(.12 + .28 * q).toFixed(2)}"/>` : ""; }).join("");
   if (WS.t3) WS.t3.paint(r, null, glow, 1);
-  if (svg) $("#ws-dot").innerHTML = Object.entries(Q).map(([n, v]) => { const sp = p.spots.find(q => q.name === n); if (!sp || (!v.moving && (v.ago == null || v.ago > 600))) return "";
-    const [x, y] = wsXY(sp.x, sp.y); if (!v.moving) return `<ellipse cx="${x}" cy="${y}" rx="34" ry="20" fill="none" stroke="var(--accent)" stroke-width="5" opacity="${(.6 * (1 - v.ago / 600)).toFixed(2)}"/>`;
-    return `<g transform="translate(${x},${y})"><ellipse cx="0" cy="4" rx="44" ry="26" fill="var(--accent)" opacity=".18"/>
+  if (svg) $("#ws-dot").innerHTML = Object.entries(Q).map(([n, v]) => { const sp = p.spots.find(q => q.name === n); if (!sp || (!v.here && (v.ago == null || v.ago > 600))) return "";
+    const [x, y] = wsXY(sp.x, sp.y); if (!v.here) return `<ellipse cx="${x}" cy="${y}" rx="34" ry="20" fill="none" stroke="var(--accent)" stroke-width="5" opacity="${(.6 * (1 - v.ago / 600)).toFixed(2)}"/>`;
+    return `<g opacity="${v.moving ? 1 : .55}" transform="translate(${x},${y})"><ellipse cx="0" cy="4" rx="44" ry="26" fill="var(--accent)" opacity=".18"/>
     <path d="M-22 2 q0 -22 22 -22 q22 0 22 22 l0 7 q-22 10 -44 0 Z" fill="var(--accent)" stroke="#fff" stroke-width="4"/><circle cx="0" cy="-36" r="14" fill="var(--accent)" stroke="#fff" stroke-width="4"/></g>`; }).join("");
   const R = r.rooms, dur = a => a < 90 ? Math.round(a) + " с" : Math.round(a / 60) + " мин";
-  const now = Object.entries(Q).filter(([, v]) => v.moving).map(([n]) => n);
+  const now = Object.entries(Q).filter(([, v]) => v.here).map(([n]) => n);
   $("#ws-side").innerHTML = `<div class="big">${!R ? "места не выучены" : now.length ? esc(now.join(", ")) : "тихо"}</div>
-    <div class="help">${!R ? "выбери место и нажми «Я тут, запомни»" : now.length ? "движется сейчас" : "никто нигде не шевелится"}</div>
-    ${R ? Object.entries(Q).map(([n, v]) => `<div class="kv"><span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${v.moving ? "#2f6fd0" : "#c9ced6"}"></i> ${esc(n)}</span><b>${v.moving ? "движение" : v.ago == null ? "—" : dur(v.ago) + " назад"}</b></div>`).join("") : ""}
+    <div class="help">${!R ? "выбери место и нажми «Я тут, запомни»" : now.length ? "кто-то есть" : "никто нигде не шевелится"}</div>
+    ${R ? Object.entries(Q).map(([n, v]) => `<div class="kv"><span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${v.moving ? "#2f6fd0" : v.here ? "#9dbcec" : "#c9ced6"}"></i> ${esc(n)}</span><b>${v.moving ? "движение" : v.here ? "тихо " + dur(v.ago) : v.ago == null ? "—" : dur(v.ago) + " назад"}</b></div>`).join("") : ""}
     <div class="kv"><span>живых линий</span><b>${Object.keys(L).length}</b></div>
     ${R ? `<div class="kv"><span>выучено</span><b>${esc(R.made)}</b></div>${Object.entries(R.right || {}).map(([n, v]) => `<div class="kv" title="вторая половина своей записи"><span>проверка: ${esc(n)}</span><b>${Math.round(v * 100)} %</b></div>`).join("")}
       ${R.weak && R.weak.length ? `<div class="help" style="color:var(--danger)">движения почти не видно: ${esc(R.weak.join(", "))}</div>` : ""}` : ""}
@@ -2231,10 +2232,13 @@ function wsNodesPaint() {
     const ok = n.age != null && n.age < 5;
     return `<div class="kv" data-mac="${esc(n.mac)}" title="${esc(n.mac)} · ${esc(n.board || "")} v${n.ver ?? "?"} · ${esc(n.ip || "")}&#10;слышит: ${esc(Object.entries(n.links).map(([k, v]) => k + " (" + v + ")").join(", "))}&#10;нажми — назвать" style="cursor:pointer">
       <span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${ok ? "#3fa35a" : "#c0392b"}"></i> ${n.id} ${esc(n.name || "без имени")}</span>
-      <b>${`<button class="btn sm" data-wifi="${esc(n.mac)}" title="Сеть этого датчика">Wi-Fi</button> `}${ok ? esc((n.wifi || "?") + " " + (n.rssi ?? "")) + " · " + Object.keys(n.links).length : n.age == null ? "не выходил" : "молчит " + Math.round(n.age) + " с"}</b></div>`;
+      <b>${`<button class="btn sm" data-wifi="${esc(n.mac)}" title="Сеть этого датчика">Wi-Fi</button> <button class="btn sm" data-moved="${esc(n.mac)}" title="Датчик переставили: его линии из прежних записей мест больше не в счёт">переставлен</button> `}${ok ? esc((n.wifi || "?") + " " + (n.rssi ?? "")) + " · " + Object.keys(n.links).length : n.age == null ? "не выходил" : "молчит " + Math.round(n.age) + " с"}</b></div>`;
   }).join("") : '<div class="help">узлов ещё нет</div>');
   el.querySelectorAll("[data-wifi]").forEach(b => b.onclick = async e => {
     e.stopPropagation(); wnOpen(b.dataset.wifi); });
+  el.querySelectorAll("[data-moved]").forEach(b => b.onclick = async e => {
+    e.stopPropagation(); if (!confirm("Датчик переставили? Его линии из прежних записей перестанут учитываться, места рядом надо записать заново.")) return;
+    try { await api("/api/sense/nodes", { mac: b.dataset.moved, moved: true }); await api("/api/sense/train", {}); } catch (e) { toast(e.message); } });
   el.querySelectorAll("[data-mac]").forEach(d => d.onclick = async () => {
     const cur = WS.nodes.find(n => n.mac === d.dataset.mac), v = prompt("Название узла (комната, место):", cur.name || "");
     if (v === null) return; try { await api("/api/sense/nodes", { mac: cur.mac, name: v }); WS.nodes = await api("/api/sense/nodes"); } catch (e) { toast(e.message); } });

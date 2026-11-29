@@ -6,7 +6,7 @@ of now - the link next to him bends, the others do not - and it does not drift w
 
     move(t, shapes, lo, hi)   the link's motion in a window: log(slow change / frame to frame noise); ~0 = quiet
     Rooms.learn(recordings)   recordings made AT a place (40 s of walking about it), empty ones = the quiet
-    Rooms.step(features, now) -> {place: {"act", "moving", "ago"}}: EVERY place on its own, several at once -
+    Rooms.step(features, now) -> {place: {"act", "moving", "here", "ago"}}: EVERY place on its own, several at once -
                               people walk all over the home, one «where is the person» is a wrong question
                               (2026-11-29). A place's share in what moves: the links' motions taken apart into the
                               places' own patterns, none negative (act 1 = as when it was recorded)."""
@@ -16,6 +16,10 @@ W = 3.0                       # s of a window
 QUIET = .35                   # a window whose strongest links move less than this tells nothing
 FLOOR = .22                   # the spread of a quiet link's number, at least
 ON, OFF = .5, .25              # a place's share in its recorded motion: moving above, quiet below
+RISE, FALL = 1.2, 5.0         # s: the share follows a beginning fast, an end slowly
+HOLD = 180.0                  # s: somebody is taken to be there after the last motion - sitting people are not seen
+LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT of a place's last motion = he went
+                              #    over there: the place he left is held only STAY (figures vanished, 2026-11-29)
 
 
 def move(t, a, lo, hi):
@@ -33,13 +37,14 @@ def move(t, a, lo, hi):
 def strength(f):
     """How much moves at all: the mean of the two strongest links."""
     v = np.sort(f[np.isfinite(f)])
-    return float(v[-2:].mean()) if len(v) >= 2 else 0.0
+    return float(v[-2:].mean()) if len(v) else 0.0
 
 
 class Rooms:
     def __init__(self, links, base, spread, places, means):
         self.links, self.base, self.spread, self.places, self.means = links, base, spread, places, means
         self.act, self.on, self.last, self.at = np.zeros(len(places)), np.zeros(len(places), bool), [None] * len(places), None
+        self.hold = [0.0] * len(places)               # till when somebody is taken to be there
 
     @classmethod
     def learn(cls, recs, step=.5):
@@ -54,15 +59,24 @@ class Rooms:
                 f = np.array([move(*L[k], c, c + W) if k in L else np.nan for k in links])
                 rows.append((n, place, (c - a) / max(b - a, 1), f))
         X = np.array([r[3] for r in rows])
-        ok = np.isfinite(X).mean(0) > .5
+        # a link heard through one recording is enough: a node that moved has only the newer ones
+        src = np.array([r[0] for r in rows])
+        ok = np.max([np.isfinite(X[src == n]).mean(0) for n in set(src)], 0) > .5
         links, X = [k for k, o in zip(links, ok) if o], X[:, ok]
         if not links:
             raise ValueError("ни одной живой линии в записях")
         act = np.array([strength(f) > QUIET for f in X])
         P = np.array([r[1] or "" for r in rows])
         quiet = X[~act] if (~act).sum() > 10 else np.sort(X, 0)[:max(5, len(X) // 5)]
-        base = np.nanmedian(quiet, 0)
-        spread = np.maximum(np.nanstd(quiet, 0), FLOOR)
+        base, spread = [], []
+        for k in range(X.shape[1]):
+            v = quiet[:, k][np.isfinite(quiet[:, k])]
+            if len(v) < 5:
+                v = np.sort(X[:, k][np.isfinite(X[:, k])])
+                v = v[:max(5, len(v) // 5)]
+            base.append(np.median(v))
+            spread.append(max(v.std(), FLOOR))
+        base, spread = np.array(base), np.array(spread)
         places = [str(p) for p in dict.fromkeys(P) if p and (act & (P == p)).sum() >= 4]
         if not places:
             raise ValueError("в записях мест не видно движения")
@@ -108,13 +122,20 @@ class Rooms:
     def step(self, f, now):
         dt = .5 if self.at is None else min(2.0, max(.05, now - self.at))
         self.at = now
-        self.act += min(1.0, dt / 1.2) * (self.shares(f) - self.act)
-        out = {}
+        got = self.shares(f)
+        self.act += np.minimum(1.0, dt / np.where(got > self.act, RISE, FALL)) * (got - self.act)
+        out, was = {}, [bool(o) or now < h for o, h in zip(self.on, self.hold)]
         for k, p in enumerate(self.places):
             self.on[k] = self.act[k] > (OFF if self.on[k] else ON)
             if self.on[k]:
-                self.last[k] = now
-            out[p] = {"act": round(float(self.act[k]), 2), "moving": bool(self.on[k]), "ago": None if self.last[k] is None else round(now - self.last[k], 1)}
+                self.last[k], self.hold[k] = now, now + HOLD
+                if not was[k]:                     # it was empty: somebody came, perhaps from a place just gone quiet
+                    q = [i for i in range(len(self.places)) if i != k and not self.on[i] and self.last[i] and now - self.last[i] < LEFT + FALL]
+                    if q:
+                        i = max(q, key=lambda i: self.last[i])
+                        self.hold[i] = min(self.hold[i], self.last[i] + STAY)
+        for k, p in enumerate(self.places):
+            out[p] = {"act": round(float(self.act[k]), 2), "moving": bool(self.on[k]), "here": bool(self.on[k]) or now < self.hold[k], "ago": None if self.last[k] is None else round(now - self.last[k], 1)}
         return out
 
     def dump(self):

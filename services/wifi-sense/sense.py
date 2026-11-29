@@ -398,6 +398,9 @@ async def nodes_post(request: Request):
         if "name" in b:
             d[b["mac"]]["name"] = str(b["name"])[:16]
             nodes_save(d)
+        if b.get("moved"):                         # put elsewhere: its links of the recordings before are of another place
+            d[b["mac"]]["moved"] = min(time.time(), float(b["moved"])) if b["moved"] is not True else time.time()
+            nodes_save(d)
     if b.get("ssid"):
         if b["ssid"] not in networks():
             raise HTTPException(400, "такой сети нет в списке")
@@ -527,10 +530,14 @@ async def train_post(request: Request):
     def work():
         try:
             recs = []
+            moved = {str(v["id"]): v["moved"] for v in nodes_file().values() if v.get("moved")}
             for f in files:
                 links, t, kp, place = position.load_recording(os.path.join(DATA, f))
+                if os.path.basename(f).startswith("mix_"):     # others walked elsewhere: only the place's own node is clean
+                    own = [str(v["id"]) for v in nodes_file().values() if v["name"] == place]
+                    links = {k: v for k, v in links.items() if k.split(">")[1] in own}
                 if kp is None:
-                    recs.append((place, links))
+                    recs.append((place, {k: v for k, v in links.items() if all(v[0][0] > moved.get(n, 0) for n in k.split(">"))}))
             m, rep = rooms.Rooms.learn(recs)
             rep["made"] = time.strftime("%Y-%m-%d %H:%M")
             with open(ROOMS + ".tmp", "w", encoding="utf-8") as fo:
