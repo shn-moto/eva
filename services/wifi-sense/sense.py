@@ -6,7 +6,10 @@ camera of the eyes as the teacher (where the person is) while a recording asks f
     GET  /links                         every link: rate, level, motion now (the bend against its quiet floor)
     POST /record {"label", "seconds", "delay"?, "teach"?, "camera"?}   -> DATA/<label>-<time>.npz (+ pose)
     POST /stop                          ends the recording, what was got is kept
-    GET  /recordings                    the files
+    GET  /recordings                    the files (+ which have poses)
+    GET/POST /plan                      the room's plan (position.py; POST with the rev it was read at)
+    POST /train {"files"?}              learn the positions from recordings with poses (all of them)
+    GET  /position?truth=1              where the person is now; truth: the camera's word next to it
 
 A recording: "<tx>><rx>/t", "/rssi", "/amp" (as csi_record.py), and with teach "pose/t", "pose/kp" (people x 17 x
 (x, y, score), in parts of the frame). Times are this machine's clock. No frame of the camera is ever stored.
@@ -29,6 +32,7 @@ import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 
 import csi_record as csi
+import position
 
 DATA = os.environ.get("SENSE_DATA", "/data")
 EYES = os.environ.get("EYES_URL", "http://127.0.0.1:8913")
@@ -62,6 +66,7 @@ class Live:
         self.fast = self.slow = None
         self.seen, self.quiet, self.bend, self.motion = 0, 0.0, 0.0, 0.0
         self.times, self.rssi = collections.deque(maxlen=200), -127.0
+        self.raw = collections.deque(maxlen=120)      # (t, the normalised shape), for the position
 
     def add(self, t, rssi, a):
         a = a.astype(np.float32)
@@ -71,6 +76,7 @@ class Live:
         if m < 1:
             return
         x = a / m
+        self.raw.append((t, x))
         if self.fast is None:
             self.fast, self.slow = x.copy(), x.copy()
         self.fast += .3 * (x - self.fast)
@@ -83,6 +89,11 @@ class Live:
             return
         self.quiet = self.quiet + .03 * (d - self.quiet) if d < self.quiet else self.quiet * 1.0001
         self.motion += .15 * (d / max(self.quiet, 1e-4) - self.motion)
+
+    def shape(self, now):
+        """The mean shape of the last second, None - too few frames."""
+        x = [v for t, v in self.raw if now - t < position.W]
+        return np.mean(x, 0) if len(x) >= position.MIN_FRAMES else None
 
     def view(self, now):
         n = sum(1 for t in self.times if now - t < 2)
@@ -244,8 +255,128 @@ def stop_rec():
 
 @app.get("/recordings")
 def recordings():
-    return sorted(os.path.basename(p) for p in glob.glob(os.path.join(DATA, "*.npz")))
+    poses = set(position.recordings_with_pose(DATA))
+    return [{"file": f, "poses": f in poses} for f in sorted(os.path.basename(p) for p in glob.glob(os.path.join(DATA, "*.npz"))) if f != "model.npz"]
 
+
+# ---- the position (position.py) ----
+PLAN = os.path.join(DATA, "plan.json")
+MODEL = os.path.join(DATA, "model.npz")
+POS = {"model": None, "report": None, "error": None, "busy": False}
+TRUTH = {"asked": 0.0, "at": 0.0, "f": None, "running": False}
+
+
+def plan():
+    try:
+        with open(PLAN, encoding="utf-8") as f:
+            p = json.load(f)
+        return dict(p, rev=str(os.stat(PLAN).st_mtime_ns))
+    except (OSError, ValueError):
+        return {"room": [], "items": [], "spots": [], "aspect": 2.0, "rev": "0"}
+
+
+def truth_worker():
+    """The camera's word while the page asks for it: poses of the newest frames, nothing stored."""
+    import cv2
+    model = body()
+    last = b""
+    while time.time() - TRUTH["asked"] < 10:
+        t0 = time.time()
+        try:
+            with urllib.request.urlopen(f"{EYES}/frame/{plan().get('camera', 'cam2')}.jpg?boxes=0", timeout=3) as r:
+                jpg = r.read()
+            if jpg != last:
+                last = jpg
+                img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+                h, w = img.shape[:2]
+                kp, sc = model(img)
+                f = position.pose_features(np.concatenate([kp / np.array([w, h]), sc[..., None]], -1)) if len(kp) else None
+                TRUTH.update(at=time.time(), f=f, error=None)
+        except Exception as e:
+            TRUTH["error"] = str(e)[:150]
+        time.sleep(max(0, .25 - (time.time() - t0)))
+    TRUTH.update(running=False, f=None)
+
+
+@app.get("/plan")
+def plan_get():
+    return plan()
+
+
+@app.post("/plan")
+async def plan_post(request: Request):
+    b = await request.json()
+    cur = plan()
+    if b.get("rev") != cur["rev"]:
+        raise HTTPException(409, "план изменился после открытия страницы")
+    try:
+        num = lambda v: min(1.3, max(-.3, float(v)))
+        out = {"aspect": min(6, max(.3, float(b.get("aspect", 2)))), "camera": str(b.get("camera") or "cam2"),
+               "room": [[num(x), num(y)] for x, y in b["room"]][:20],
+               "items": [{"id": str(i["id"])[:20], "name": str(i["name"])[:30], "kind": str(i["kind"])[:10],
+                          "x": num(i["x"]), "y": num(i["y"])} for i in b["items"]][:40],
+               "spots": [{"name": str(s["name"])[:30], "x": num(s["x"]), "y": num(s["y"]),
+                          "f": [float(v) for v in s["f"]][:3]} for s in b["spots"]][:40]}
+    except (KeyError, TypeError, ValueError) as e:
+        raise HTTPException(400, f"план: {e}")
+    with open(PLAN + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
+    os.replace(PLAN + ".tmp", PLAN)
+    return plan()
+
+
+@app.post("/train")
+async def train_post(request: Request):
+    b = await request.json()
+    if POS["busy"]:
+        raise HTTPException(409, "обучение уже идёт")
+    files = b.get("files") or [f for f in position.usable(DATA) if not f.startswith("probe")]
+    if any("/" in f or not f.endswith(".npz") for f in files):
+        raise HTTPException(400, "files")
+    POS.update(busy=True, error=None)
+
+    def work():
+        try:
+            m, rep = position.train([os.path.join(DATA, f) for f in files], plan()["spots"])
+            position.save(m, rep, MODEL)
+            POS.update(model=m, report=rep)
+        except Exception as e:
+            POS["error"] = str(e)[:200]
+        POS["busy"] = False
+    threading.Thread(target=work, daemon=True).start()
+    return {"started": True, "files": files}
+
+
+@app.get("/position")
+def position_get(truth: int = 0):
+    now = time.time()
+    with LOCK:
+        shapes = {k: v.shape(now) for k, v in LINKS.items()}
+        links = {k: {"motion": round(v.motion, 1), "rate": v.view(now)["rate"]} for k, v in LINKS.items() if v.times and now - v.times[-1] < 3}
+    out = {"t": now, "links": links, "model": POS["report"], "busy": POS["busy"], "error": POS["error"] or STATE["error"]}
+    if POS["model"]:
+        g = POS["model"].guess({k: v for k, v in shapes.items() if v is not None})
+        out["guess"] = g
+    good = [v["motion"] for v in links.values() if v["rate"] >= 8]
+    out["moving"] = round(float(np.mean(sorted(good)[-5:])), 1) if good else None
+    if truth:
+        TRUTH["asked"] = now
+        if not TRUTH["running"]:
+            TRUTH["running"] = True
+            threading.Thread(target=truth_worker, daemon=True).start()
+        if TRUTH["f"] is not None and now - TRUTH["at"] < 2:
+            p = position.to_plan(TRUTH["f"], plan()["spots"])
+            out["truth"] = None if p is None else {"x": round(float(p[0]), 3), "y": round(float(p[1]), 3)}
+        else:
+            out["truth"] = None
+        out["truth_error"] = TRUTH.get("error")
+    return out
+
+
+try:
+    POS["model"], POS["report"] = position.load(MODEL)
+except Exception:
+    pass
 
 threading.Thread(target=reader, daemon=True).start()
 threading.Thread(target=pinger, daemon=True).start()

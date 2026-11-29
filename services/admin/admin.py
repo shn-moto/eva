@@ -1559,6 +1559,32 @@ async def speakers_test(request: Request):
         raise HTTPException(502, f"динамик не отвечает: {e}")
 
 
+# ---- «Датчики»: Wi-Fi sensing (services/wifi-sense/sense.py), as it is ----
+SENSE_URL = os.environ.get("SENSE_URL", "http://host.docker.internal:8915")
+
+
+@app.api_route("/api/sense/{path:path}", methods=["GET", "POST"])
+async def sense_proxy(path: str, request: Request):
+    import urllib.error
+    import urllib.request
+    from fastapi.responses import Response
+    if path not in ("health", "links", "plan", "train", "position", "recordings"):
+        raise HTTPException(404, "not found")
+    data = await request.body() if request.method == "POST" else None
+    url = f"{SENSE_URL}/{path}" + (f"?{request.url.query}" if request.url.query else "")
+
+    def call():
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.read()
+    try:
+        return Response(await asyncio.to_thread(call), media_type="application/json", headers={"Cache-Control": "no-store"})
+    except urllib.error.HTTPError as e:
+        return Response(e.read(), status_code=e.code, media_type="application/json")
+    except Exception as e:
+        return JSONResponse({"detail": f"датчики не отвечают: {e}"}, status_code=502)
+
+
 # ---- «Команды»: the short commands of Telegram (app/core/commands.py reads /brain/commands.json) ----
 CMDS = os.path.join(BRAIN, "commands.json")
 

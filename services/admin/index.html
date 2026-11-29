@@ -289,6 +289,17 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 .dd .menu .q { display: flex; gap: 10px; padding: 4px 12px 6px; border-bottom: 1px solid var(--line); margin-bottom: 3px; }
 .dd .menu .q a { color: var(--accent); cursor: pointer; font-size: 12px; }
 .dd .menu .sw { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+/* wi-fi sensing */
+#ws-body { flex: 1; display: grid; grid-template-columns: 1fr 270px; min-height: 420px; }
+#ws-body > div { min-height: 0; min-width: 0; }
+#ws-map { padding: 14px; display: flex; align-items: center; justify-content: center; }
+#ws-map svg { width: 100%; height: 100%; max-height: 74vh; }
+#ws-side { border-left: 1px solid var(--line); padding: 12px 14px; font-size: 13px; overflow: auto; }
+#ws-side .big { font-size: 22px; font-weight: 600; margin: 2px 0 8px; }
+#ws-side .kv { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+#ws-side .kv b { font-variant-numeric: tabular-nums; font-weight: 600; }
+.ws-grab { cursor: grab; }
+@media (max-width: 800px) { #ws-body { grid-template-columns: 1fr; } #ws-side { border-left: 0; border-top: 1px solid var(--line); } }
 /* commands */
 #cm-list { overflow: auto; padding: 10px 14px; }
 #cm-list table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -379,6 +390,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <button id="ey-open" class="btn" title="Камеры: движение, лица, кто это — и журнал, сценарии">Глаза</button>
     <button id="cm-open" class="btn" title="Короткие команды Телеграма: @1 текст, @Имя? — без платного API">Команды</button>
     <button id="sp-open" class="btn" title="Дополнительные динамики: где Ева может сказать вслух">Динамики</button>
+    <button id="ws-open" class="btn" title="Wi-Fi датчики: где человек в комнате">Датчики</button>
     <button id="rc-open" class="btn" title="Медиатека: папки с видео и музыкой на хабе, телевизор для фильмов">Ресурсы</button>
     <span class="sep" title="дальше — ухо"></span>
     <button id="pl-open" class="btn" title="Отмеченные места: откуда звук слушать, а откуда нет">Места</button>
@@ -452,6 +464,18 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <div id="ey-cams"></div>
     <div id="ey-log" hidden></div>
     <div id="ey-w" hidden><div id="ew-list"></div><div id="ew-edit"></div></div>
+  </div>
+</div>
+<div id="ws" class="modal" hidden>
+  <div class="rs-box" style="width:min(1250px,100%)">
+    <div class="bar"><span class="title">Датчики</span><span class="sub" id="ws-sub">Wi-Fi: где человек в комнате</span>
+      <span style="flex:1"></span>
+      <label class="tog" title="Второй кружок — где человека видит камера; кадры не сохраняются"><input type="checkbox" id="ws-truth"> сверять с камерой</label>
+      <label class="tog" title="Перетаскивать платы, мебель и опорные места"><input type="checkbox" id="ws-edit"> править план</label>
+      <button class="btn" id="ws-train" title="Выучить заново на записях с камерой">Обучить</button>
+      <button class="btn primary" id="ws-save">Сохранить план</button>
+      <button class="btn" id="ws-close">Закрыть</button></div>
+    <div id="ws-body"><div id="ws-map"></div><div id="ws-side"></div></div>
   </div>
 </div>
 <div id="cm" class="modal" hidden>
@@ -1998,6 +2022,86 @@ function ewGrab() {
   });
   x.who = x.who || "any";
 }
+// ---- «Датчики» (admin.py /api/sense/* -> services/wifi-sense/sense.py) ----
+const WS = { plan: null, trail: [], timer: 0, drag: null, pos: null, errs: [] };
+const WSK = { node: "#4d8fd6", router: "#c98a2b", camera: "#9b6bc4", hub: "#5f8f63", thing: "#8a8a8a" };
+const WSW = 1000;
+function wsH() { return Math.round(WSW / (WS.plan.aspect || 2)); }
+function wsXY(x, y) { return [x * WSW, y * wsH()]; }
+function wsRender() {
+  const p = WS.plan, H = wsH(), edit = $("#ws-edit").checked;
+  const pt = (x, y) => wsXY(x, y).map(v => v.toFixed(1)).join(",");
+  const byNum = n => p.items.find(i => i.id === "n" + n) || p.items.find(i => i.id === "t" + n);
+  $("#ws-map").innerHTML = `<svg viewBox="-70 -50 ${WSW + 140} ${H + 110}" preserveAspectRatio="xMidYMid meet">
+    <polygon points="${p.room.map(q => pt(q[0], q[1])).join(" ")}" fill="var(--panel)" stroke="var(--ink)" stroke-width="5" stroke-linejoin="round"/>
+    <g id="ws-links"></g><g id="ws-trail"></g>
+    <g>${p.items.map((i, n) => { const [x, y] = wsXY(i.x, i.y); return `<g class="${edit ? "ws-grab" : ""}" data-i="${n}" transform="translate(${x},${y})">
+      ${i.kind === "router" ? `<rect x="-11" y="-11" width="22" height="22" rx="4" fill="${WSK.router}"/>` : i.kind === "camera" ? `<path d="M0 -13 L12 10 L-12 10 Z" fill="${WSK.camera}"/>`
+        : `<circle r="${i.kind === "thing" ? 7 : 11}" fill="${WSK[i.kind] || WSK.thing}"/>`}
+      <text y="-18" text-anchor="middle" font-size="20" fill="var(--mute)">${esc(i.name)}</text></g>`; }).join("")}</g>
+    <g>${p.spots.map((s, n) => { const [x, y] = wsXY(s.x, s.y); return `<g class="${edit ? "ws-grab" : ""}" data-s="${n}" transform="translate(${x},${y})" opacity="${edit ? 1 : .45}">
+      <rect x="-9" y="-9" width="18" height="18" transform="rotate(45)" fill="none" stroke="var(--accent)" stroke-width="3"/><text y="32" text-anchor="middle" font-size="18" fill="var(--accent)">${esc(s.name)}</text></g>`; }).join("")}</g>
+    <g id="ws-truth-g"></g><g id="ws-dot"></g></svg>`;
+  if (edit) document.querySelectorAll("#ws-map .ws-grab").forEach(g => g.onpointerdown = e => {
+    e.preventDefault(); WS.drag = g; g.setPointerCapture(e.pointerId);
+    g.onpointermove = ev => {
+      const svg = $("#ws-map svg"), q = svg.createSVGPoint(); q.x = ev.clientX; q.y = ev.clientY;
+      const c = q.matrixTransform(svg.getScreenCTM().inverse()), o = g.dataset.s != null ? p.spots[+g.dataset.s] : p.items[+g.dataset.i];
+      o.x = c.x / WSW; o.y = c.y / wsH(); g.setAttribute("transform", `translate(${c.x},${c.y})`);
+    };
+    g.onpointerup = () => { g.onpointermove = g.onpointerup = null; WS.drag = null; };
+  });
+  WS.num = byNum;
+}
+function wsPaint(r) {
+  const p = WS.plan, G = r.guess, L = r.links || {}, g = G && G.x != null && G.here > .5 ? G : null;
+  // the links: the pair's two directions as one line, brighter when the channel bends
+  const seen = {};
+  for (const [k, v] of Object.entries(L)) { const [a, b] = k.split(">"), id = [a, b].sort().join("-"); if (!seen[id] || seen[id].motion < v.motion) seen[id] = { a, b, motion: v.motion, rate: v.rate }; }
+  $("#ws-links").innerHTML = Object.values(seen).map(l => { const A = WS.num(l.a), B = WS.num(l.b); if (!A || !B) return "";
+    const [x1, y1] = wsXY(A.x, A.y), [x2, y2] = wsXY(B.x, B.y), m = Math.max(0, Math.min(1, (l.motion - 1.2) / 5));
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${m > .35 ? "#d9822b" : "var(--accent)"}" stroke-opacity="${(.12 + .6 * m).toFixed(2)}" stroke-width="${(1.5 + 7 * m).toFixed(1)}"/>`; }).join("");
+  if (g) { WS.trail.push([g.x, g.y, r.t]); WS.trail = WS.trail.filter(q => r.t - q[2] < 12); }
+  $("#ws-trail").innerHTML = WS.trail.map(q => { const [x, y] = wsXY(q[0], q[1]), a = 1 - (r.t - q[2]) / 12; return `<circle cx="${x}" cy="${y}" r="${4 + 4 * a}" fill="var(--accent)" opacity="${(.35 * a).toFixed(2)}"/>`; }).join("");
+  const far = G ? G.far : null, sure = g && far < 2.3 ? 1 : g && far < 4 ? .6 : .3;
+  if (!g) WS.pos = null;
+  // one dot for one person: smoothed, fading when the channel is unlike anything learnt
+  if (g) { WS.pos = WS.pos ? [WS.pos[0] + .5 * (g.x - WS.pos[0]), WS.pos[1] + .5 * (g.y - WS.pos[1])] : [g.x, g.y]; }
+  $("#ws-dot").innerHTML = g && WS.pos ? (() => { const [x, y] = wsXY(WS.pos[0], WS.pos[1]); return `<circle cx="${x}" cy="${y}" r="44" fill="var(--accent)" opacity="${.12 * sure}"/><circle cx="${x}" cy="${y}" r="20" fill="var(--accent)" opacity="${sure}" stroke="var(--panel)" stroke-width="4"/>`; })() : "";
+  if (r.truth) { const [x, y] = wsXY(r.truth.x, r.truth.y); $("#ws-truth-g").innerHTML = `<circle cx="${x}" cy="${y}" r="25" fill="none" stroke="#3fa35a" stroke-width="5"/>`;
+    if (g) { WS.errs.push(Math.hypot((WS.pos[0] - r.truth.x) * (p.aspect || 2), WS.pos[1] - r.truth.y)); WS.errs = WS.errs.slice(-150); } }
+  else $("#ws-truth-g").innerHTML = "";
+  const med = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : null, e = med(WS.errs);
+  const near = WS.pos && p.spots.length ? p.spots.reduce((b, s) => { const d = Math.hypot((s.x - WS.pos[0]) * (p.aspect || 2), s.y - WS.pos[1]); return !b || d < b.d ? { d, n: s.name } : b; }, null) : null;
+  $("#ws-side").innerHTML = `<div class="big">${!r.model ? "ещё не обучена" : !G ? "мало данных" : far >= 4 ? "не узнаю картину" : !g ? "никого" : esc(near ? near.n : "—")}</div>
+    <div class="help">${r.model && G ? (far < 2.3 ? "похоже на то, что она выучила" : far < 4 ? "похоже, но не очень" : "канал не похож на записи: мебель, дверь или другой день — обучи заново") : ""}</div>
+    <div class="kv"><span>человек в комнате</span><b>${G ? Math.round(G.here * 100) + " %" : "—"}</b></div>
+    <div class="kv"><span>движение</span><b>${r.moving == null ? "—" : r.moving > 2.5 ? "есть" : "тихо"} ${r.moving ?? ""}</b></div>
+    <div class="kv"><span>непохожесть на записи</span><b>${far == null ? "—" : "×" + far.toFixed(1)}</b></div>
+    <div class="kv"><span>живых линий</span><b>${Object.keys(L).length}</b></div>
+    ${$("#ws-truth").checked ? `<div class="kv"><span>ошибка к камере (медиана)</span><b>${e == null ? "—" : e.toFixed(2)}</b></div><div class="help">в долях высоты комнаты, за последнюю минуту${r.truth ? "" : " · камера человека не видит" + (r.truth_error ? ": " + esc(r.truth_error) : "")}</div>` : ""}
+    <div style="height:10px"></div>
+    ${r.model ? `<div class="kv"><span>обучена</span><b>${esc(r.model.made)}</b></div><div class="kv"><span>окон · линий</span><b>${r.model.windows} · ${r.model.links}</b></div>
+    <div class="kv"><span>ошибка на чужой записи</span><b>${r.model.error ?? "—"}</b></div><div class="kv"><span>у угадывания</span><b>${r.model.guess_error ?? "—"}</b></div>
+    <div class="kv"><span>человека видит</span><b>${r.model.seen != null ? Math.round(r.model.seen * 100) + " %" : "—"}</b></div>` : ""}
+    ${r.busy ? '<div class="help">обучаюсь…</div>' : ""}${r.error ? `<div class="help" style="color:var(--danger)">${esc(r.error)}</div>` : ""}`;
+}
+async function wsPoll() {
+  clearTimeout(WS.timer);
+  if ($("#ws").hidden) return;
+  try { const r = await api("/api/sense/position" + ($("#ws-truth").checked ? "?truth=1" : "")); if (!WS.drag) wsPaint(r); }
+  catch (e) { $("#ws-side").innerHTML = `<div class="help" style="color:var(--danger)">${esc(e.message)}</div>`; }
+  WS.timer = setTimeout(wsPoll, 350);
+}
+$("#ws-open").onclick = async () => {
+  $("#ws").hidden = false;
+  try { WS.plan = await api("/api/sense/plan"); WS.trail = []; WS.errs = []; WS.pos = null; wsRender(); wsPoll(); } catch (e) { toast(e.message); }
+};
+$("#ws-close").onclick = () => { $("#ws").hidden = true; clearTimeout(WS.timer); };
+$("#ws-edit").onchange = () => { if (WS.plan) wsRender(); };
+$("#ws-truth").onchange = () => { WS.errs = []; };
+$("#ws-save").onclick = async () => { try { WS.plan = await api("/api/sense/plan", WS.plan); wsRender(); toast("План сохранён — нажми «Обучить», чтобы карта пересчиталась"); } catch (e) { toast(e.message); } };
+$("#ws-train").onclick = async () => { try { const r = await api("/api/sense/train", {}); toast(`Обучаю на записях: ${r.files.length}`); } catch (e) { toast(e.message); } };
 // ---- «Команды» (admin.py /api/commands -> app/core/commands.py) ----
 const CM = { items: [], places: [] };
 const CACT = { say: "сказать вслух", telegram: "в Телеграм", where: "где человек" };
