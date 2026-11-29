@@ -163,8 +163,14 @@ def look():
         hit = next((ip for ip, m in got.items() if m in macs), None) or next((ip for ip in ips if got.get(ip) in SHARED), None)
         if not hit:                                # awake, its ARP lost on the way
             hit = next((ip for ip in ips if (ip not in got or got[ip] in SHARED) and awake(ip)), None)
+        new = None
+        if not hit:                                # introduced behind the repeater, now on the router itself: its own MAC
+            hit = next((ip for ip in ips if ip in got and got[ip] not in mine and got[ip] not in SHARED and awake(ip)), None)
+            new = got[hit] if hit else None
         with LOCK:
             p = P[n]
+            if new:
+                p["macs"] = (p["macs"] + [new])[-8:]
             if hit:
                 seen(n, hit, now)
             elif p["home"] and now - p["last"] > GONE:
