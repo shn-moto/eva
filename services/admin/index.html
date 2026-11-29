@@ -2134,12 +2134,12 @@ async function ws3d() {
     const w = box.clientWidth, hh = box.clientHeight; if (!w || !hh) return; if (el.width !== Math.round(w * R.getPixelRatio()) || el.height !== Math.round(hh * R.getPixelRatio())) { R.setSize(w, hh, false); cam.aspect = w / hh; cam.updateProjectionMatrix(); }
     cam.position.set(V.x + V.r * Math.cos(V.el) * Math.sin(V.az), V.r * Math.sin(V.el), V.z + V.r * Math.cos(V.el) * Math.cos(V.az)); cam.lookAt(V.x, 0, V.z);
     for (const b of Object.values(boards)) { b.now += .12 * (b.to - b.now); b.halo.material.opacity = .42 * b.now; const k = .35 + 1.1 * b.now; b.halo.scale.set(k, k, k); b.ball.material.emissiveIntensity = .25 + .9 * b.now; }
-    for (const f of Object.values(men)) { f.now += (f.to > f.now ? .5 : .03) * (f.to - f.now); f.mat.opacity = f.now; f.body.forEach(m => m.visible = f.now > .03); f.ring.material.opacity = Math.max(f.now * .6, f.mark); f.ring.scale.setScalar(f.to > .5 ? 1 + .12 * Math.sin(performance.now() / 350) : 1); }
+    for (const f of Object.values(men)) { f.now += (f.to > f.now ? .6 : .1) * (f.to - f.now); f.mat.opacity = f.now; f.body.forEach(m => m.visible = f.now > .03); f.ring.material.opacity = f.now * .6; f.ring.scale.setScalar(f.to > .98 ? 1 + .12 * Math.sin(performance.now() / 350) : 1); }
     R.render(S, cam); };
   WS.t3 = { stop() { run = false; R.dispose(); box.innerHTML = ""; }, paint(r, g, glow, sure) {
     for (const [id, b] of Object.entries(boards)) b.to = id[0] === "n" ? Math.max(0, Math.min(1, ((glow[id.slice(1)] || 0) - 1.8) / 4)) : 0;
     for (const [n, v] of Object.entries(r.room || {})) { const sp = WS.plan.spots.find(q => q.name === n); if (!sp) continue; const f = men[n] = men[n] || figure(), q = at(sp.x, sp.y); f.g.position.set(q[0], 0, q[1]);
-      f.to = v.moving ? 1 : v.here ? .55 : 0; f.mark = v.ago == null || v.ago > 600 ? 0 : .5 * (1 - v.ago / 600); }
+      f.to = v.level || 0; }
     real.visible = !!r.truth; if (r.truth) { const q = at(r.truth.x, r.truth.y); real.position.x = q[0]; real.position.z = q[1]; }
     lines.clear(); if ($("#ws-lines").checked) { const seen = {}; for (const [k, v] of Object.entries(r.links || {})) { const [a, b] = k.split(">"), id = [a, b].sort().join("-"); if (!seen[id] || seen[id].m < v.motion) seen[id] = { a, b, m: v.motion }; }
       const it = n => WS.plan.items.find(i => i.id === "n" + n || i.id === "t" + n);
@@ -2163,9 +2163,9 @@ function wsPaint(r) {
   if (svg) $("#ws-halo").innerHTML = Object.entries(glow).map(([b, m]) => { const B = p.items.find(i => i.id === "n" + b); if (!B) return ""; const [x, y] = wsXY(B.x, B.y), q = Math.max(0, Math.min(1, (m - 1.8) / 4));
     return q > 0 ? `<circle cx="${x}" cy="${y}" r="${30 + 70 * q}" fill="#d9822b" opacity="${(.12 + .28 * q).toFixed(2)}"/>` : ""; }).join("");
   if (WS.t3) WS.t3.paint(r, null, glow, 1);
-  if (svg) $("#ws-dot").innerHTML = Object.entries(Q).map(([n, v]) => { const sp = p.spots.find(q => q.name === n); if (!sp || (!v.here && (v.ago == null || v.ago > 600))) return "";
-    const [x, y] = wsXY(sp.x, sp.y); if (!v.here) return `<ellipse cx="${x}" cy="${y}" rx="34" ry="20" fill="none" stroke="var(--accent)" stroke-width="5" opacity="${(.6 * (1 - v.ago / 600)).toFixed(2)}"/>`;
-    return `<g opacity="${v.moving ? 1 : .55}" transform="translate(${x},${y})"><ellipse cx="0" cy="4" rx="44" ry="26" fill="var(--accent)" opacity=".18"/>
+  if (svg) $("#ws-dot").innerHTML = Object.entries(Q).map(([n, v]) => { const sp = p.spots.find(q => q.name === n); if (!sp || !v.level) return "";
+    const [x, y] = wsXY(sp.x, sp.y);
+    return `<g opacity="${v.level}" transform="translate(${x},${y})"><ellipse cx="0" cy="4" rx="44" ry="26" fill="var(--accent)" opacity=".18"/>
     <path d="M-22 2 q0 -22 22 -22 q22 0 22 22 l0 7 q-22 10 -44 0 Z" fill="var(--accent)" stroke="#fff" stroke-width="4"/><circle cx="0" cy="-36" r="14" fill="var(--accent)" stroke="#fff" stroke-width="4"/></g>`; }).join("");
   const R = r.rooms, dur = a => a < 90 ? Math.round(a) + " с" : Math.round(a / 60) + " мин";
   const now = Object.entries(Q).filter(([, v]) => v.here).map(([n]) => n);
@@ -2258,7 +2258,7 @@ async function wsPoll() {
   if ($("#ws").hidden) return;
   try { const r = await api("/api/sense/position" + ($("#ws-truth").checked ? "?truth=1" : "")); if (!WS.drag) { wsPaint(r); wsNodesPaint(); wsPhonesPaint(); } }
   catch (e) { $("#ws-side").innerHTML = `<div class="help" style="color:var(--danger)">${esc(e.message)}</div>`; }
-  WS.timer = setTimeout(wsPoll, 350);
+  WS.timer = setTimeout(wsPoll, 200);
 }
 $("#ws-open").onclick = async () => {
   $("#ws").hidden = false;

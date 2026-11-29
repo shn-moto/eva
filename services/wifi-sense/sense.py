@@ -88,8 +88,8 @@ class Live:
     """One link now: the bend of its channel's shape against the quietest it has been (the boards' measure)."""
 
     def __init__(self):
-        self.fast = self.slow = None
-        self.seen, self.quiet, self.bend, self.motion = 0, 0.0, 0.0, 0.0
+        self.b, self.motion, self.ratios = rooms.Bend(), 0.0, collections.deque(maxlen=60)
+        self.seen = 0
         self.times, self.rssi = collections.deque(maxlen=200), -127.0
         self.raw = collections.deque(maxlen=200)      # (t, the normalised shape), for the position
 
@@ -102,18 +102,15 @@ class Live:
             return
         x = a / m
         self.raw.append((t, x))
-        if self.fast is None:
-            self.fast, self.slow = x.copy(), x.copy()
-        self.fast += .3 * (x - self.fast)
-        self.slow += .02 * (x - self.slow)
-        d = float(np.abs(self.fast - self.slow).mean())
-        self.bend = d
+        r = self.b.add(x)
         self.seen += 1
-        if self.seen < 150:
-            self.quiet = d
-            return
-        self.quiet = self.quiet + .03 * (d - self.quiet) if d < self.quiet else self.quiet * 1.0001
-        self.motion += .15 * (d / max(self.quiet, 1e-4) - self.motion)
+        if self.seen >= 150:
+            self.ratios.append((t, r))
+            self.motion += .15 * (r - self.motion)
+
+    def flash(self, now):
+        x = [r for t, r in self.ratios if now - t < rooms.FLASH]
+        return float(np.mean(x)) if len(x) >= 3 else 0.0
 
     def motion_now(self, now, w=rooms.W):
         x = [(t, v) for t, v in self.raw if now - t < w]
@@ -126,7 +123,7 @@ class Live:
 
     def view(self, now):
         n = sum(1 for t in self.times if now - t < 2)
-        return {"rate": round(n / 2, 1), "rssi": round(float(self.rssi)), "bend": round(self.bend, 4),
+        return {"rate": round(n / 2, 1), "rssi": round(float(self.rssi)), "bend": round(self.b.bend, 4),
                 "motion": round(self.motion, 2), "age": round(now - self.times[-1], 1) if self.times else None}
 
 
@@ -604,7 +601,7 @@ def position_get(truth: int = 0):
 def room_watch():
     """The belief of where somebody is, kept all the time, not only while the page is open."""
     while True:
-        time.sleep(.2)
+        time.sleep(.1)
         m = POS["rooms"]
         if not m:
             continue
@@ -613,7 +610,8 @@ def room_watch():
             with LOCK:
                 f = np.array([LINKS[k].motion_now(now) if k in LINKS else np.nan for k in m.links])
                 q = np.array([LINKS[k].motion_now(now, rooms.FAST) if k in LINKS else np.nan for k in m.links])
-            POS["room"] = m.step(f, now, q)
+                fl = [LINKS[k].flash(now) if k in LINKS else 0.0 for k in m.links]
+            POS["room"] = m.step(f, now, q, fl)
         except Exception as e:
             POS["error"] = str(e)[:150]
 

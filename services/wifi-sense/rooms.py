@@ -6,7 +6,7 @@ of now - the link next to him bends, the others do not - and it does not drift w
 
     move(t, shapes, lo, hi)   the link's motion in a window: log(slow change / frame to frame noise); ~0 = quiet
     Rooms.learn(recordings)   recordings made AT a place (40 s of walking about it), empty ones = the quiet
-    Rooms.step(features, now) -> {place: {"act", "moving", "here", "ago"}}: EVERY place on its own, several at once -
+    Rooms.step(features, now) -> {place: {"moving", "level" 1 .. 0, "ago"}}: EVERY place on its own, several at once -
                               people walk all over the home, one «where is the person» is a wrong question
                               (2026-11-29). A place's share in what moves: the links' motions taken apart into the
                               places' own patterns, none negative (act 1 = as when it was recorded)."""
@@ -14,15 +14,16 @@ import numpy as np
 
 W = 3.0                       # s of a window
 FAST = 1.5                    # s: the beginning of a motion is looked for in a shorter one too
+BURST, FLASH = 2.0, .4        # a link's bend against its quiet floor over FLASH s: one wave of a hand is this (the circle
+                              # on the page); its place lights up by it alone, no window to wait for (2026-11-29)
 QUIET = .35                   # a window whose strongest links move less than this tells nothing
 FLOOR = .22                   # the spread of a quiet link's number, at least
 ON, SIGMA = .5, 2.5           # a place's share in its recorded motion that is motion: ON, or less where its own links
                               # answer so loudly that SIGMA of their noise is less (a fidget of a sitting man)
-FALL = 5.0                    # s: a figure comes at once (the user, 2026-11-29) and the share falls slowly
-HOLD, FIRST = 180.0, 90.0     # s: somebody is taken to be there after the last motion - sitting people are not seen;
-                              # FIRST after a single twitch, up to HOLD the longer he moved
+FALL = 2.0                    # s: a figure comes at once (the user, 2026-11-29) and the share falls slowly
+FADE = 45.0                   # s: the figure fades away after the last motion, to nothing (the user, 2026-11-29)
 LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT of a place's last motion = he went
-                              #    over there: the place he left is held only STAY (figures vanished, 2026-11-29)
+                              #    over there: the place he left fades in STAY
 
 
 def move(t, a, lo, hi):
@@ -37,6 +38,28 @@ def move(t, a, lo, hi):
     return float(np.log(max(g.std(0).mean(), 1e-6) / max(noise, 1e-6)))
 
 
+class Bend:
+    """One link's bend now against its quiet floor, frame by frame (the boards' measure)."""
+
+    def __init__(self):
+        self.fast = self.slow = None
+        self.seen, self.quiet, self.bend, self.ratio = 0, 0.0, 0.0, 1.0
+
+    def add(self, x):
+        if self.fast is None:
+            self.fast, self.slow = x.copy(), x.copy()
+        self.fast += .3 * (x - self.fast)
+        self.slow += .02 * (x - self.slow)
+        d = self.bend = float(np.abs(self.fast - self.slow).mean())
+        self.seen += 1
+        if self.seen < 150:
+            self.quiet = d
+        else:
+            self.quiet = self.quiet + .03 * (d - self.quiet) if d < self.quiet else self.quiet * 1.0001
+            self.ratio = d / max(self.quiet, 1e-4)
+        return self.ratio
+
+
 def strength(f):
     """How much moves at all: the mean of the two strongest links."""
     v = np.sort(f[np.isfinite(f)])
@@ -47,10 +70,12 @@ class Rooms:
     def __init__(self, links, base, spread, places, means):
         self.links, self.base, self.spread, self.places, self.means = links, base, spread, places, means
         self.act, self.on, self.last, self.at = np.zeros(len(places)), np.zeros(len(places), bool), [None] * len(places), None
-        self.hold = [0.0] * len(places)               # till when somebody is taken to be there
-        self.moved = [0.0] * len(places)              # s of motion since he came
+        self.fade, self.level = [FADE] * len(places), np.zeros(len(places))
         loud = np.linalg.norm(np.maximum(means - base, 0) / spread, axis=1)
-        self.level = np.clip(SIGMA / np.maximum(loud, 1e-6), .25, ON)
+        self.need = np.clip(SIGMA / np.maximum(loud, 1e-6), .25, ON)
+        # the links a place is told by: the loudest and those near it
+        A = np.maximum(means - base, 0) / spread
+        self.own = [np.where(v >= max(.8, .5 * v.max()))[0] for v in A]
 
     @classmethod
     def learn(cls, recs, step=.5):
@@ -125,25 +150,28 @@ class Rooms:
                     x[k] = max(0.0, (h[k] - G[k] @ x + G[k, k] * x[k]) / G[k, k])
         return np.minimum(x, 2.0)
 
-    def step(self, f, now, quick=None):
-        """f: the links' motions in W; quick: in FAST."""
+    def step(self, f, now, quick=None, flash=None):
+        """f: the links' motions in W; quick: in FAST; flash: their bend ratios over FLASH."""
         dt = .5 if self.at is None else min(2.0, max(.05, now - self.at))
         self.at = now
         got = self.shares(f) if quick is None else np.maximum(self.shares(f), self.shares(quick))
         self.act += np.minimum(1.0, dt / np.where(got > self.act, 1e-3, FALL)) * (got - self.act)
-        out, was = {}, [bool(o) or now < h for o, h in zip(self.on, self.hold)]
+        burst = np.array([max([flash[i] for i in o], default=0.0) if flash is not None else 0.0 for o in self.own])
+        out, was = {}, [v > 0 for v in self.level]
         for k, p in enumerate(self.places):
-            self.on[k] = self.act[k] > self.level[k] * (.5 if self.on[k] else 1)
+            hit = burst[k] > BURST and burst[k] >= burst.max()      # the walls let a neighbour's through, weaker
+            self.on[k] = hit or self.act[k] > self.need[k] * (.5 if self.on[k] else 1)
             if self.on[k]:
-                self.moved[k] = (self.moved[k] if was[k] else 0.0) + dt
-                self.last[k], self.hold[k] = now, now + min(HOLD, FIRST + 10 * max(0.0, self.moved[k] - FALL))
+                self.last[k], self.fade[k] = now, FADE
                 if not was[k]:                     # it was empty: somebody came, perhaps from a place just gone quiet
-                    q = [i for i in range(len(self.places)) if i != k and not self.on[i] and self.last[i] and now - self.last[i] < LEFT + FALL]
+                    q = [i for i in range(len(self.places)) if i != k and not self.on[i] and self.last[i] and now - self.last[i] < LEFT]
                     if q:
-                        i = max(q, key=lambda i: self.last[i])
-                        self.hold[i] = min(self.hold[i], self.last[i] + STAY)
+                        self.fade[max(q, key=lambda i: self.last[i])] = STAY
         for k, p in enumerate(self.places):
-            out[p] = {"act": round(float(self.act[k]), 2), "moving": bool(self.on[k]), "here": bool(self.on[k]) or now < self.hold[k], "ago": None if self.last[k] is None else round(now - self.last[k], 1)}
+            ago = None if self.last[k] is None else now - self.last[k]
+            self.level[k] = 0.0 if ago is None else max(0.0, 1 - ago / self.fade[k])
+            out[p] = {"act": round(float(self.act[k]), 2), "moving": bool(self.on[k]), "here": bool(self.level[k] > 0),
+                      "level": round(float(self.level[k]), 3), "ago": None if ago is None else round(ago, 1)}
         return out
 
     def dump(self):
