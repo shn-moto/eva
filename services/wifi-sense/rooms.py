@@ -117,7 +117,14 @@ def squash(Z):
     return (np.sign(Z) * np.log1p(np.abs(Z))).reshape(len(Z), -1)
 
 
-def mix(pools, places, n, rng, quiet):
+def asked(Z):
+    """What the network is asked: the numbers and which links are heard at all. A silent link is unknown, not quiet: a
+    node that was off while the bedroom was taught made «that node is off» the bedroom (2026-11-29)."""
+    heard = np.isfinite(Z).any(2)
+    return np.concatenate([squash(np.nan_to_num(Z)), heard.astype(float)], 1)
+
+
+def mix(pools, places, n, rng, quiet, ends):
     """Moments of the home made of the recordings' windows -> (inputs, which places move)."""
     shape = next(iter(pools.values())).shape[1:]
     X, Y = np.zeros((n,) + shape), np.zeros((n, len(places)))
@@ -130,13 +137,15 @@ def mix(pools, places, n, rng, quiet):
             if rng.random() < .3:                      # only just begun: the longer windows know little of it yet
                 z = z * np.array([1, rng.uniform(.2, 1), rng.uniform(0, .8)])
             Z = np.maximum(Z, z)
-            Y[i, k] = z.max() > QUIET
+            Y[i, k] = np.nanmax(z) > QUIET if np.isfinite(z).any() else 0
         Z = np.maximum(Z, rng.normal(0, 1.2, shape))
         if len(quiet):                             # the real quiet, not only the drawn one
             Z = np.maximum(Z, quiet[rng.integers(len(quiet))])
-        Z[rng.random(shape[0]) < .06] = 0              # a link that is silent now
+        Z[rng.random(shape[0]) < .06] = np.nan         # a link that is not heard now
+        if rng.random() < .35:                         # a whole node or router is not
+            Z[(ends == ends.ravel()[rng.integers(ends.size)]).any(1)] = np.nan
         X[i] = Z
-    return squash(X), Y
+    return asked(X), Y
 
 
 class Rooms:
@@ -150,12 +159,14 @@ class Rooms:
 
     def norm(self, X):
         Z = (X - self.base) / self.spread
-        return np.where(np.isfinite(Z), np.clip(Z, -2, 25), 0)
+        return np.where(np.isfinite(Z), np.clip(Z, -2, 25), np.nan)
 
     @classmethod
     def learn(cls, recs):
-        """recs: [(place or None, {link: (t, shapes)}, path?)] -> (Rooms, report); path: [(time, x, y)], each held till the next"""
+        """recs: [(place or None, {link: (t, shapes)}, path?, own?)] -> (Rooms, report); path: [(time, x, y)], each held till
+        the next; own: only the place's own links were left of it, the others say nothing of it"""
         paths = [r[2] if len(r) > 2 else None for r in recs]
+        own = [len(r) > 3 and bool(r[3]) for r in recs]
         recs = [r[:2] for r in recs]
         rng = np.random.default_rng(1)
         links = sorted(set().union(*[set(L) for _, L in recs]))
@@ -170,7 +181,9 @@ class Rooms:
             if len(v):
                 base[j], spread[j] = np.median(v), max(v.std(), .15)
         r = cls(links, base, spread, [], [])
-        rows = [(p, T, Z, np.sort(Z.max(2), 1)[:, -1] > ACTIVE) for p, T, Z in [(p, T, r.norm(X)) for p, T, X in R]]
+        rows = [(p, T, np.nan_to_num(r.norm(X)) if o else r.norm(X)) for (p, T, X), o in zip(R, [o for o, (_, L) in zip(own, recs) if L])]
+        rows = [(p, T, Z, np.nan_to_num(Z, nan=-9.0).max((1, 2)) > ACTIVE) for p, T, Z in rows]
+        ends = np.array([k.split(">") for k in links])
         count = {p: int(sum(m.sum() for q, _, _, m in rows if q == p)) for p in dict.fromkeys(p for p, *_ in rows if p)}
         places = [str(p) for p, n in count.items() if n >= 15]
         if not places:
@@ -178,7 +191,7 @@ class Rooms:
 
         def teach(part, nets):
             pools = {p: np.concatenate([Z[m & part(T)] for q, T, Z, m in rows if q == p]) for p in places}
-            return [net_make(*mix(pools, places, MIXED, rng, quiet), rng) for _ in range(nets)]
+            return [net_make(*mix(pools, places, MIXED, rng, quiet, ends), rng) for _ in range(nets)]
         quiet = np.concatenate([Z[~m] for _, _, Z, m in rows])
 
         # each place learnt on the first halves of its recordings, asked on the second ones: it and nobody else
@@ -186,7 +199,7 @@ class Rooms:
         for k, p in enumerate(places):
             Z = np.concatenate([Z[m & (T > .56 * T[-1])] for q, T, Z, m in rows if q == p])
             if len(Z):
-                y = np.mean([net_ask(n, squash(Z)) for n in half], 0) > .5
+                y = np.mean([net_ask(n, asked(Z)) for n in half], 0) > .5
                 right[p] = round(float((y[:, k] & (y.sum(1) == 1)).mean()), 2)
         r = cls(links, base, spread, places, teach(lambda T: T >= 0, NETS))
         for (p, L), path in zip(recs, paths):
@@ -204,7 +217,7 @@ class Rooms:
 
     def shares(self, f):
         """The network's word of each place. f: links x 3 (numbers())."""
-        x = squash(self.norm(np.asarray(f, float))[None])
+        x = asked(self.norm(np.asarray(f, float))[None])
         return np.mean([net_ask(n, x)[0] for n in self.nets], 0)
 
     def on_plan(self, home):
@@ -227,7 +240,9 @@ class Rooms:
             self.marks[p] = pts, which.reshape(-1)
         pts, which = self.marks[p]
         if moving or fresh:
-            d = ((Z - squash(self.norm(np.asarray(f, float))[None])) ** 2).sum(1)
+            d = (Z - squash(self.norm(np.asarray(f, float))[None])) ** 2
+            both = np.isfinite(d)                      # the links heard both then and now
+            d = np.where(both, d, 0).sum(1) * d.shape[1] / np.maximum(both.sum(1), 6)
             i = np.argpartition(d, min(NEIGHBOURS, len(d) - 1))[:NEIGHBOURS]
             w = np.bincount(which[i], 1 / (d[i] + 1), len(pts))
             w = w / w.sum()

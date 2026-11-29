@@ -501,9 +501,15 @@ def lively(now, by):
             f = [LINKS[k].numbers(now) if k in LINKS else [np.nan] * 3 for k in m.links]
         else:
             return any(v.ratios and now - v.ratios[-1][0] < .5 and v.ratios[-1][1] > 2.5 for k, v in LINKS.items() if not by or k in by)
-    z = m.norm(np.array(f, float)).max(1)
+    z = np.nan_to_num(m.norm(np.array(f, float)), nan=-9.0).max(1)
     use = [i for i, k in enumerate(m.links) if k in by]
-    return bool((z[use] if use else z).max() > rooms.ACTIVE)
+    return bool(np.nan_to_num(z[use] if use else z, nan=-9.0).max() > rooms.ACTIVE)
+
+
+def silent(now=None):
+    """The nodes not heard for seconds: a point taught without them knows half of the lines."""
+    now = now or time.time()
+    return [v["name"] or str(v["id"]) for v in nodes_file().values() if now - NODES.get(v["id"], {}).get("seen", 0) > 4]
 
 
 def teach_point(x, y, place, alone):
@@ -517,17 +523,20 @@ def teach_point(x, y, place, alone):
         th = threading.Thread(target=run, daemon=True, args=(label, LIMIT, 0, False, "", place, [[0, x, y]], 12))
         th.start()
         t0 = last = time.time()
-        got = 0.0
+        got, gone = 0.0, []
         while got < NEED and time.time() - t0 < LIMIT and not TEACH["cancel"]:
             time.sleep(.1)
             now = time.time()
             on = lively(now, by)
             got += (now - last) if on else 0
+            gone = silent(now)
+            if gone:
+                break
             last = now
             TEACH.update(phase="rec", got=round(min(1, got / NEED), 3), moving=on, left=round(LIMIT - (now - t0), 1))
         REC["got"] = got
-        REC["drop"] = TEACH["cancel"] or got < 3       # hardly moved: nothing to learn from
-        TEACH["result"] = "cancel" if TEACH["cancel"] else "weak" if got < 3 else "ok"
+        REC["drop"] = TEACH["cancel"] or bool(gone) or got < 3       # hardly moved: nothing to learn from
+        TEACH["result"] = "cancel" if TEACH["cancel"] else "silent" if gone else "weak" if got < 3 else "ok"
         REC["cancel"] = True
         th.join(20)
     else:
@@ -547,11 +556,12 @@ def teach_get():
             try:
                 with np.load(os.path.join(DATA, f)) as z:
                     one = "path" in z.files and len(z["path"]) == 1
-                    POINTS[f] = {"file": f, "place": str(z["place"]), "x": float(z["path"][0][1]), "y": float(z["path"][0][2]),
+                    near = {k.split("/")[0].split(">")[1] for k in z.files if k.endswith("/t") and len(z[k]) > 60}
+                    POINTS[f] = {"file": f, "without": [v["name"] for v in nodes_file().values() if str(v["id"]) not in near], "place": str(z["place"]), "x": float(z["path"][0][1]), "y": float(z["path"][0][2]),
                                  "got": round(float(z["got"]), 1) if "got" in z.files else 0, "t": float(z["path"][0][0])} if one else None
             except Exception:
                 continue                           # being written: two points vanished by this (2026-11-29)
-    return {**{k: v for k, v in TEACH.items() if k != "cancel"}, "need": NEED, "points": [POINTS[f] for f in names if POINTS.get(f)],
+    return {**{k: v for k, v in TEACH.items() if k != "cancel"}, "need": NEED, "silent": silent(), "points": [POINTS[f] for f in names if POINTS.get(f)],
             "busy": POS["busy"], "error": POS["error"], "made": (POS["room_report"] or {}).get("made"), "right": (POS["room_report"] or {}).get("right")}
 
 
@@ -570,6 +580,9 @@ async def teach_start(request: Request):
     place = place_of(x, y)
     if not place:
         raise HTTPException(400, "эта точка не в комнате")
+    gone = silent()
+    if gone:
+        raise HTTPException(409, "молчит датчик: " + ", ".join(gone) + " — подожди или переткни")
     REC["busy"] = True
     TEACH.update(phase="ready", cancel=False, x=x, y=y, place=place, got=0, left=READY, moving=False, result=None)
     threading.Thread(target=teach_point, args=(x, y, place, bool(b.get("alone", True))), daemon=True).start()
@@ -724,17 +737,23 @@ async def train_post(request: Request):
         try:
             recs = []
             moved = {str(v["id"]): v["moved"] for v in nodes_file().values() if v.get("moved")}
+            skipped = []
             for f in files:
                 links, t, kp, place = position.load_recording(os.path.join(DATA, f))
+                if f.startswith(("pt_", "pm_")) and {str(v["id"]) for v in nodes_file().values()} - {k.split(">")[1] for k in links}:
+                    skipped.append(f)              # a node was off then: half of the lines, and others' walking for the rest
+                    continue
                 if os.path.basename(f).startswith(("mix_", "pm_")):     # others walked elsewhere: only the place's own node is clean
                     own = [str(v["id"]) for v in nodes_file().values() if v["name"] == place]
                     links = {k: v for k, v in links.items() if k.split(">")[1] in own} if own else links
                 if kp is None:
                     with np.load(os.path.join(DATA, f)) as z:
                         path = z["path"] if "path" in z.files else None
-                    recs.append((place, {k: v for k, v in links.items() if all(v[0][0] > moved.get(n, 0) for n in k.split(">"))}, path))
+                    recs.append((place, {k: v for k, v in links.items() if all(v[0][0] > moved.get(n, 0) for n in k.split(">"))}, path,
+                                 os.path.basename(f).startswith(("mix_", "pm_"))))
             m, rep = rooms.Rooms.learn(recs)
             on_plan(m)
+            rep["skipped"] = skipped
             rep["made"] = time.strftime("%Y-%m-%d %H:%M")
             with open(ROOMS + ".tmp", "w", encoding="utf-8") as fo:
                 json.dump({"model": m.dump(), "report": rep}, fo, ensure_ascii=False)

@@ -39,9 +39,9 @@ function paint() {
   if (!H || !S) return;
   const W = H.size[0] * M, D = H.size[1] * M, rec = S.phase !== "idle";
   // the points: the same place taught again is one dot that has got greener
-  const G = []; for (const p of S.points) { const g = G.find(g => Math.hypot((g.x - p.x) * H.size[0], (g.y - p.y) * H.size[1]) < .25); g ? (g.got += p.got, g.files.push(p.file)) : G.push({ x: p.x, y: p.y, got: p.got, files: [p.file], place: p.place }); }
+  const G = []; for (const p of S.points) { const g = G.find(g => Math.hypot((g.x - p.x) * H.size[0], (g.y - p.y) * H.size[1]) < .25); g ? (g.got += p.got, g.files.push(p.file)) : G.push({ x: p.x, y: p.y, got: p.got, files: [p.file], place: p.place, bad: [] }); if (p.without && p.without.length) G.find(g => Math.hypot((g.x - p.x) * H.size[0], (g.y - p.y) * H.size[1]) < .25).bad.push(...p.without); }
   P = G;
-  $("#dots").innerHTML = G.map((g, i) => `<circle cx="${g.x * W}" cy="${g.y * D}" r="${pick === i ? 24 : 16}" fill="${g.got >= 20 ? "#2e9e55" : g.got >= 10 ? "#7cc142" : "#f0a030"}" stroke="#fff" stroke-width="4"/><text x="${g.x * W}" y="${g.y * D + 6}" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">${g.files.length > 1 ? g.files.length : ""}</text>`).join("");
+  $("#dots").innerHTML = G.map((g, i) => `<circle cx="${g.x * W}" cy="${g.y * D}" r="${pick === i ? 24 : 16}" fill="${g.got >= 20 ? "#2e9e55" : g.got >= 10 ? "#7cc142" : "#f0a030"}" stroke="${g.bad.length ? "#c0392b" : "#fff"}" stroke-width="${g.bad.length ? 6 : 4}"/><text x="${g.x * W}" y="${g.y * D + 6}" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">${g.files.length > 1 ? g.files.length : ""}</text>`).join("");
   if (rec) {
     const x = S.x * W, y = S.y * D, R = 62, L = 2 * Math.PI * R, k = S.phase === "rec" ? S.got : 0, c = S.phase === "ready" ? "#f0a030" : S.moving ? "#2e9e55" : "#c0392b";
     $("#live").innerHTML = `<circle cx="${x}" cy="${y}" r="${R}" fill="#fff" fill-opacity=".9" stroke="#d5dbe2" stroke-width="16"/><circle cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${c}" stroke-width="16" stroke-linecap="round" stroke-dasharray="${L * k} ${L}" transform="rotate(-90 ${x} ${y})"/>
@@ -54,8 +54,8 @@ function paint() {
   const g = pick !== null && G[pick];
   $("#say").innerHTML = S.phase === "ready" ? `Встань в точку: ${esc(S.place)}<small>сейчас начнём</small>` :
     S.phase === "rec" ? (S.moving ? `Двигайся! ${esc(S.place)}` : "Шевелись сильнее") + `<small>крутись на месте, маши руками, приседай · ещё не больше ${Math.round(S.left)} с</small>` :
-    g ? `${esc(g.place)}<small>${Math.round(g.got)} с движения, подходов: ${g.files.length}</small>` :
-    note && Date.now() - noteAt < 5000 ? note : S.busy ? "Учусь…<small>можно ставить следующую точку</small>" :
+    g ? `${esc(g.place)}<small>${Math.round(g.got)} с движения, подходов: ${g.files.length}${g.bad.length ? " · записана без датчика: " + esc([...new Set(g.bad)].join(", ")) + " — удали и пройди снова" : ""}</small>` :
+    note && Date.now() - noteAt < 5000 ? note : S.silent && S.silent.length ? `Молчит датчик: ${esc(S.silent.join(", "))}<small>обучать сейчас нельзя: точка получится без его линий</small>` : S.busy ? "Учусь…<small>можно ставить следующую точку</small>" :
     `Встань в точку и нажми на неё<small>${G.length ? "точек: " + G.length + (S.made ? " · выучено " + esc(S.made.slice(11)) : "") : "точек пока нет"}${S.error ? " · " + esc(S.error) : ""}</small>`;
 }
 let spots = [];
@@ -65,6 +65,7 @@ async function poll() {
     if (was && was.phase !== S.phase) { if (S.phase === "rec") beep(880); idleAt = Date.now(); }
     if (seen !== null && S.n !== seen && S.phase === "idle") {
       if (S.result === "ok") { beep(660); setTimeout(() => beep(990, .3), 200); dirty = true; say("Готово, точка записана"); }
+      else if (S.result === "silent") { beep(220, .5); say("Замолчал датчик, точка не записана"); }
       else if (S.result === "weak") { beep(220, .5); say("Почти нет движения, точка не записана"); } }
     if (S.phase === "idle") seen = S.n ?? 0; else if (seen === null) seen = (S.n ?? 0);
     if (dirty && S.phase === "idle" && !S.busy && Date.now() - idleAt > 12000) { dirty = false; await api("train", {}); }
