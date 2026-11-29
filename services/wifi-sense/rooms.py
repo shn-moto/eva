@@ -13,11 +13,14 @@ of now - the link next to him bends, the others do not - and it does not drift w
 import numpy as np
 
 W = 3.0                       # s of a window
+FAST = 1.5                    # s: the beginning of a motion is looked for in a shorter one too
 QUIET = .35                   # a window whose strongest links move less than this tells nothing
 FLOOR = .22                   # the spread of a quiet link's number, at least
-ON, OFF = .5, .25              # a place's share in its recorded motion: moving above, quiet below
-RISE, FALL = 1.2, 5.0         # s: the share follows a beginning fast, an end slowly
-HOLD = 180.0                  # s: somebody is taken to be there after the last motion - sitting people are not seen
+ON, SIGMA = .5, 2.5           # a place's share in its recorded motion that is motion: ON, or less where its own links
+                              # answer so loudly that SIGMA of their noise is less (a fidget of a sitting man)
+FALL = 5.0                    # s: a figure comes at once (the user, 2026-11-29) and the share falls slowly
+HOLD, FIRST = 180.0, 25.0     # s: somebody is taken to be there after the last motion - sitting people are not seen;
+                              # FIRST after a single twitch, up to HOLD the longer he moved
 LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT of a place's last motion = he went
                               #    over there: the place he left is held only STAY (figures vanished, 2026-11-29)
 
@@ -45,6 +48,9 @@ class Rooms:
         self.links, self.base, self.spread, self.places, self.means = links, base, spread, places, means
         self.act, self.on, self.last, self.at = np.zeros(len(places)), np.zeros(len(places), bool), [None] * len(places), None
         self.hold = [0.0] * len(places)               # till when somebody is taken to be there
+        self.moved = [0.0] * len(places)              # s of motion since he came
+        loud = np.linalg.norm(np.maximum(means - base, 0) / spread, axis=1)
+        self.level = np.clip(SIGMA / np.maximum(loud, 1e-6), .25, ON)
 
     @classmethod
     def learn(cls, recs, step=.5):
@@ -119,16 +125,18 @@ class Rooms:
                     x[k] = max(0.0, (h[k] - G[k] @ x + G[k, k] * x[k]) / G[k, k])
         return np.minimum(x, 2.0)
 
-    def step(self, f, now):
+    def step(self, f, now, quick=None):
+        """f: the links' motions in W; quick: in FAST."""
         dt = .5 if self.at is None else min(2.0, max(.05, now - self.at))
         self.at = now
-        got = self.shares(f)
-        self.act += np.minimum(1.0, dt / np.where(got > self.act, RISE, FALL)) * (got - self.act)
+        got = self.shares(f) if quick is None else np.maximum(self.shares(f), self.shares(quick))
+        self.act += np.minimum(1.0, dt / np.where(got > self.act, 1e-3, FALL)) * (got - self.act)
         out, was = {}, [bool(o) or now < h for o, h in zip(self.on, self.hold)]
         for k, p in enumerate(self.places):
-            self.on[k] = self.act[k] > (OFF if self.on[k] else ON)
+            self.on[k] = self.act[k] > self.level[k] * (.5 if self.on[k] else 1)
             if self.on[k]:
-                self.last[k], self.hold[k] = now, now + HOLD
+                self.moved[k] = (self.moved[k] if was[k] else 0.0) + dt
+                self.last[k], self.hold[k] = now, now + min(HOLD, FIRST + 10 * max(0.0, self.moved[k] - FALL))
                 if not was[k]:                     # it was empty: somebody came, perhaps from a place just gone quiet
                     q = [i for i in range(len(self.places)) if i != k and not self.on[i] and self.last[i] and now - self.last[i] < LEFT + FALL]
                     if q:

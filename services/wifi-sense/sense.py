@@ -113,9 +113,9 @@ class Live:
         self.quiet = self.quiet + .03 * (d - self.quiet) if d < self.quiet else self.quiet * 1.0001
         self.motion += .15 * (d / max(self.quiet, 1e-4) - self.motion)
 
-    def motion_now(self, now):
-        x = [(t, v) for t, v in self.raw if now - t < rooms.W]
-        return rooms.move(np.array([t for t, _ in x]), np.array([v for _, v in x]), now - rooms.W, now) if len(x) >= 8 else np.nan
+    def motion_now(self, now, w=rooms.W):
+        x = [(t, v) for t, v in self.raw if now - t < w]
+        return rooms.move(np.array([t for t, _ in x]), np.array([v for _, v in x]), now - w, now) if len(x) >= 8 else np.nan
 
     def shape(self, now):
         """The mean shape of the last second, None - too few frames."""
@@ -580,7 +580,7 @@ def position_get(truth: int = 0):
 def room_watch():
     """The belief of where somebody is, kept all the time, not only while the page is open."""
     while True:
-        time.sleep(.5)
+        time.sleep(.2)
         m = POS["rooms"]
         if not m:
             continue
@@ -588,7 +588,8 @@ def room_watch():
             now = time.time()
             with LOCK:
                 f = np.array([LINKS[k].motion_now(now) if k in LINKS else np.nan for k in m.links])
-            POS["room"] = m.step(f, now)
+                q = np.array([LINKS[k].motion_now(now, rooms.FAST) if k in LINKS else np.nan for k in m.links])
+            POS["room"] = m.step(f, now, q)
         except Exception as e:
             POS["error"] = str(e)[:150]
 
