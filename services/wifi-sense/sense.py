@@ -298,7 +298,7 @@ def links():
 
 
 # ---- the nodes ----
-FREE = list(range(1, 6)) + list(range(10, 32))
+FREE = list(range(1, 6)) + list(range(10, 20)) + [30, 31]      # 20-29: the smart plugs
 CMDS = {}                                         # mac -> what the node is told at its next word
 NETF = os.path.join(DATA, "networks.json")        # ssid -> pass; 0600, typed on the admin page by the owner
 SCANS, JOINS = {}, {}                             # mac -> {ssid: level}, the network asked for and when
