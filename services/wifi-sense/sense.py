@@ -8,7 +8,7 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
                                         setup page; what it hears of the saved networks; the network it joins
     GET/POST /networks {"ssid", "pass" | "remove": true}   the home's networks; a password goes in, never out
     GET  /links                         every link: rate, level, motion now (the bend against its quiet floor)
-    POST /record {"label", "seconds", "delay"?, "teach"?, "camera"?, "place"?}   -> DATA/<label>-<time>.npz
+    POST /record {"label", "seconds", "delay"?, "teach"?, "camera"?, "place"?, "path"? [[s, x, y], ...]}   -> DATA/<label>-<time>.npz
                                         (+ poses with teach; place: the person stays at that spot of the plan)
     POST /stop                          ends the recording, what was got is kept
     GET  /recordings                    the files (+ which have poses)
@@ -228,7 +228,7 @@ def teach(camera, stop):
     return out
 
 
-def run(label, seconds, delay, do_teach, camera, place=None):
+def run(label, seconds, delay, do_teach, camera, place=None, path=None):
     stop, res = threading.Event(), []
     if do_teach:
         body()                                   # the model is loaded before the clock starts
@@ -252,6 +252,8 @@ def run(label, seconds, delay, do_teach, camera, place=None):
         out.update({f"{k}/t": np.array(t), f"{k}/rssi": np.array(r), f"{k}/amp": np.array(a)})
     if place:
         out["place"] = np.array(place)
+    if path:
+        out["path"] = np.array([[REC["start"] + s, x, y] for s, x, y in path])
     if res:
         n = max(1, max(len(p) for _, p in res))
         kp = np.full((len(res), n, 17, 3), np.nan, np.float32)
@@ -426,7 +428,8 @@ async def record(request: Request):
         raise HTTPException(409, "уже идёт другая запись, подожди")
     REC["busy"] = True
     threading.Thread(target=run, daemon=True, args=(label, min(3600, float(b.get("seconds", 60))), min(600, float(b.get("delay", 0))),
-                                                    bool(b.get("teach")), str(b.get("camera", "cam2")), str(b["place"])[:30] if b.get("place") else None)).start()
+                                                    bool(b.get("teach")), str(b.get("camera", "cam2")), str(b["place"])[:30] if b.get("place") else None,
+                                                    [[float(v) for v in q][:3] for q in b.get("path") or []][:200])).start()
     return {"started": True}
 
 
@@ -564,7 +567,9 @@ async def train_post(request: Request):
                     own = [str(v["id"]) for v in nodes_file().values() if v["name"] == place]
                     links = {k: v for k, v in links.items() if k.split(">")[1] in own}
                 if kp is None:
-                    recs.append((place, {k: v for k, v in links.items() if all(v[0][0] > moved.get(n, 0) for n in k.split(">"))}))
+                    with np.load(os.path.join(DATA, f)) as z:
+                        path = z["path"] if "path" in z.files else None
+                    recs.append((place, {k: v for k, v in links.items() if all(v[0][0] > moved.get(n, 0) for n in k.split(">"))}, path))
             m, rep = rooms.Rooms.learn(recs)
             rep["made"] = time.strftime("%Y-%m-%d %H:%M")
             with open(ROOMS + ".tmp", "w", encoding="utf-8") as fo:

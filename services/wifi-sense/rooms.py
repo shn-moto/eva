@@ -12,7 +12,11 @@ one link a room failed where links cross: the kids' room answered to the next on
 
 The network sees three numbers a link (bend over FLASH, motion over FAST and W), each against its own quiet. It is
 taught on mixtures made of the recordings: any set of places together (the larger motion link by link), weaker and
-only just begun motions, links that are silent. A place's answer is its own, so the sum of people is not asked."""
+only just begun motions, links that are silent. A place's answer is its own, so the sum of people is not asked.
+
+Where IN the room: a recording walked by a route (points of the plan by the second, "path") is remembered window by
+window; the point now is the mean of the points of the windows most like this moment - so between the points too. A
+room never walked by a route has its one marker."""
 import numpy as np
 
 W, FAST, FLASH = 3.0, 1.5, .4  # s: the windows of the three numbers
@@ -22,6 +26,7 @@ FADE = 45.0                   # s: the figure fades away after the last motion, 
 LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT of a place's last motion = he went
 #                               over there: the place he left fades in STAY
 ACTIVE = 5.0                  # a window of a place's recording counts as motion when some link is so far off its quiet
+GO, NEIGHBOURS, SLIDE = 5.0, 15, 1.2   # s to walk to the next point of a route; windows asked; s: how fast the point follows
 QUIET = 4.5                   # a mixture's weaker motion is taught as none
 NETS, HIDDEN, MIXED = 5, 12, 14000
 
@@ -130,7 +135,8 @@ def mix(pools, places, n, rng, quiet):
 
 
 class Rooms:
-    def __init__(self, links, base, spread, places, nets):
+    def __init__(self, links, base, spread, places, nets, routes=None):
+        self.routes, self.xy = routes or {}, {}
         self.links, self.base, self.spread, self.places, self.nets = links, base, spread, places, nets
         n = len(places)
         self.act, self.on, self.last, self.at = np.zeros(n), np.zeros(n, bool), [None] * n, None
@@ -142,7 +148,9 @@ class Rooms:
 
     @classmethod
     def learn(cls, recs):
-        """recs: [(place or None, {link: (t, shapes)})] -> (Rooms, report)"""
+        """recs: [(place or None, {link: (t, shapes)}, path?)] -> (Rooms, report); path: [(time, x, y)], each held till the next"""
+        paths = [r[2] if len(r) > 2 else None for r in recs]
+        recs = [r[:2] for r in recs]
         rng = np.random.default_rng(1)
         links = sorted(set().union(*[set(L) for _, L in recs]))
         if not links:
@@ -175,12 +183,36 @@ class Rooms:
                 y = np.mean([net_ask(n, squash(Z)) for n in half], 0) > .5
                 right[p] = round(float((y[:, k] & (y.sum(1) == 1)).mean()), 2)
         r = cls(links, base, spread, places, teach(lambda T: T >= 0, NETS))
-        return r, {"places": count, "right": right, "links": len(links), "windows": len(A), "weak": sorted(set(count) - set(places))}
+        for (p, L), path in zip(recs, paths):
+            if path is None or not len(path) or p not in places:
+                continue
+            T, X = features(L, links)
+            T = T + min(v[0][0] for v in L.values()) + 8
+            at = np.searchsorted(path[:, 0], T, side="right") - 1
+            ok = (at >= 0) & (T - path[np.maximum(at, 0), 0] > GO)
+            z = squash(r.norm(X[ok]))
+            was = r.routes.get(p)
+            z, xy = np.round(z, 2), path[at[ok], 1:]
+            r.routes[p] = (z, xy) if was is None else (np.concatenate([was[0], z]), np.concatenate([was[1], xy]))
+        return r, {"routes": {p: len(v[0]) for p, v in r.routes.items()}, "places": count, "right": right, "links": len(links), "windows": len(A), "weak": sorted(set(count) - set(places))}
 
     def shares(self, f):
         """The network's word of each place. f: links x 3 (numbers())."""
         x = squash(self.norm(np.asarray(f, float))[None])
         return np.mean([net_ask(n, x)[0] for n in self.nets], 0)
+
+    def point(self, p, f, dt, fresh):
+        """The point in the place p now, None - it was never walked by a route."""
+        if p not in self.routes:
+            return None
+        Z, xy = self.routes[p]
+        d = ((Z - squash(self.norm(np.asarray(f, float))[None])) ** 2).sum(1)
+        i = np.argpartition(d, min(NEIGHBOURS, len(d) - 1))[:NEIGHBOURS]
+        w = 1 / (d[i] + 1)
+        q = (xy[i] * w[:, None]).sum(0) / w.sum()
+        old = None if fresh else self.xy.get(p)
+        self.xy[p] = q if old is None else old + min(1.0, dt / SLIDE) * (q - old)
+        return self.xy[p]
 
     def step(self, f, now):
         dt = .1 if self.at is None else min(2.0, max(.02, now - self.at))
@@ -192,6 +224,7 @@ class Rooms:
             self.on[k] = self.act[k] > (OFF if self.on[k] else ON)
             if self.on[k]:
                 self.last[k], self.fade[k] = now, FADE
+                self.point(p, f, dt, not was[k])
                 if not was[k]:                     # it was empty: somebody came, perhaps from a place just gone quiet
                     q = [i for i in range(len(self.places)) if i != k and not self.on[i] and self.last[i] and now - self.last[i] < LEFT]
                     if q:
@@ -200,13 +233,16 @@ class Rooms:
             ago = None if self.last[k] is None else now - self.last[k]
             self.level[k] = 0.0 if ago is None else max(0.0, 1 - ago / self.fade[k])
             out[p] = {"act": round(float(self.act[k]), 2), "moving": bool(self.on[k]), "here": bool(self.level[k] > 0),
-                      "level": round(float(self.level[k]), 3), "ago": None if ago is None else round(ago, 1)}
+                      "level": round(float(self.level[k]), 3),
+                      "xy": [round(float(v), 4) for v in self.xy[p]] if p in self.xy else None, "ago": None if ago is None else round(ago, 1)}
         return out
 
     def dump(self):
         return {"links": self.links, "base": self.base.tolist(), "spread": self.spread.tolist(), "places": self.places,
-                "nets": [[q.tolist() for q in n] for n in self.nets]}
+                "nets": [[q.tolist() for q in n] for n in self.nets],
+                "routes": {p: [z.tolist(), xy.tolist()] for p, (z, xy) in self.routes.items()}}
 
     @classmethod
     def restore(cls, d):
-        return cls(d["links"], np.array(d["base"]), np.array(d["spread"]), d["places"], [[np.array(q) for q in n] for n in d["nets"]])
+        return cls(d["links"], np.array(d["base"]), np.array(d["spread"]), d["places"], [[np.array(q) for q in n] for n in d["nets"]],
+                   {p: (np.array(z), np.array(xy)) for p, (z, xy) in d.get("routes", {}).items()})
