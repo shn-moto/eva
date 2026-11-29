@@ -23,7 +23,7 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
 A recording: "<tx>><rx>/t", "/rssi", "/amp" (as csi_record.py), and with teach "pose/t", "pose/kp" (people x 17 x
 (x, y, score), in parts of the frame). Times are this machine's clock. No frame of the camera is ever stored.
 
-DATA/sense.json (not in git: the home's addresses):  {"ping": ["<ip behind a router>", ...], "ping_rate": 25,
+DATA/sense.json (not in git: the home's addresses):  {"ping": ["<ip behind a router>" | "<ip>@<rate>", ...], "ping_rate": 25,
     "transmitters": {"6": {"mac": "aa:bb:...", "name": "router"}, ...}, "fw": 5}
 - a router's frames carry the channel only when it sends something: devices behind it, and every node itself, are
 pinged all the time. Numbers 1-5 and 10-31 are the nodes' (nodes.json, by MAC, in the order they came), 6-9 the
@@ -184,7 +184,7 @@ def pinger():
         if want != what or dead:
             for p in procs:
                 p.terminate()
-            procs = [subprocess.Popen(["ping", "-q", "-i", str(round(1 / max(want[1], 1), 3)), ip],
+            procs = [subprocess.Popen(["ping", "-q", "-i", str(round(1 / max(float((ip + "@").split("@")[1] or want[1]), 1), 3)), ip.split("@")[0]],
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for ip in want[0]]
             what = want
             if dead:
