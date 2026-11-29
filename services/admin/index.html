@@ -478,7 +478,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <label class="tog" title="Линии между платами и роутерами, по которым меряется канал"><input type="checkbox" id="ws-lines"> линии</label>
       <label class="tog" title="Перетаскивать платы, мебель и опорные места"><input type="checkbox" id="ws-edit"> править план</label>
       <select id="ws-spot" title="Место, которое доучить"></select>
-      <button class="btn" id="ws-rec" title="Встань на это место и не уходи 40 секунд: сеть запомнит его без камеры">Я тут, запомни</button>
+      <button class="btn" id="ws-rec" title="Ходи по этой комнате полторы минуты: запомнится, какие линии от этого шевелятся">Я тут, запомни</button>
       <button class="btn" id="ws-add" style="display:none" title="Новое место на плане">+ место</button>
       <button class="btn" id="ws-label" style="display:none" title="Подпись комнаты">+ подпись</button>
       <button class="btn primary" id="ws-save">Сохранить план</button>
@@ -2274,12 +2274,13 @@ $("#ws-add").onclick = () => { const n = prompt("Название места (д
 $("#ws-rec").onclick = async () => {
   const name = $("#ws-spot").value, b = $("#ws-rec"), old = b.textContent; if (!name) return;
   if (!WS.plan.spots.some(s => s.name === name)) return toast("Сначала сохрани план с этим местом");
+  const alone = confirm(`«${name}»: полторы минуты ходи по всей комнате, к стенам и углам, из неё не выходи.\n\nОК — в остальном доме сейчас никто не ходит.\nОтмена — ходят (учту только датчик этой комнаты).`);
   b.disabled = true;
   try {
-    for (let i = 8; i > 0; i--) { b.textContent = `встань на «${name}»: ${i}`; await new Promise(r => setTimeout(r, 1000)); }
-    await api("/api/sense/record", { label: "at_" + Date.now().toString(36), seconds: 40, place: name });
-    for (let i = 42; i > 0; i--) { b.textContent = `стой: ${i} с`; await new Promise(r => setTimeout(r, 1000)); }
-    await api("/api/sense/train", {}); toast(`«${name}» запомнила, карта пересчитывается (минуту-две)`);
+    for (let i = 8; i > 0; i--) { b.textContent = `иди в «${name}»: ${i}`; await new Promise(r => setTimeout(r, 1000)); }
+    await api("/api/sense/record", { label: (alone ? "at_" : "mix_") + Date.now().toString(36), seconds: 90, place: name });
+    for (let i = 93; i > 0; i--) { b.textContent = `ходи: ${i} с`; await new Promise(r => setTimeout(r, 1000)); }
+    await api("/api/sense/train", {}); toast(`«${name}» записано, пересчитываю`);
   } catch (e) { toast(e.message); }
   b.textContent = old; b.disabled = false;
 };

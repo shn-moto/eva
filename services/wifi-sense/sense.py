@@ -416,8 +416,14 @@ async def record(request: Request):
     label = str(b.get("label", ""))
     if not re.fullmatch(r"[a-z0-9_]{1,30}", label):
         raise HTTPException(400, "label: a-z 0-9 _")
+    if REC.get("busy") and not label.startswith("probe") and str(REC.get("label", "")).startswith("probe"):
+        REC["cancel"] = True                       # a probe of ours gives way: it lost the user his recording (2026-11-29)
+        for _ in range(50):
+            if not REC.get("busy"):
+                break
+            await asyncio.sleep(.1)
     if REC.get("busy"):
-        raise HTTPException(409, "a recording is going on")
+        raise HTTPException(409, "уже идёт другая запись, подожди")
     REC["busy"] = True
     threading.Thread(target=run, daemon=True, args=(label, min(3600, float(b.get("seconds", 60))), min(600, float(b.get("delay", 0))),
                                                     bool(b.get("teach")), str(b.get("camera", "cam2")), str(b["place"])[:30] if b.get("place") else None)).start()
