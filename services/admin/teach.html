@@ -55,7 +55,7 @@ function paint() {
   $("#say").innerHTML = S.phase === "ready" ? `Встань в точку: ${esc(S.place)}<small>сейчас начнём</small>` :
     S.phase === "rec" ? (S.moving ? `Двигайся! ${esc(S.place)}` : "Шевелись сильнее") + `<small>отвечает линий: ${(S.lines || []).length} · ещё не больше ${Math.round(S.left)} с</small>` :
     g ? `${esc(g.place)}<small>${Math.round(g.got)} с движения, подходов: ${g.files.length}${g.bad.length ? " · записана без датчика: " + esc([...new Set(g.bad)].join(", ")) + " — удали и пройди снова" : ""}</small>` :
-    note && Date.now() - noteAt < 5000 ? note : S.silent && S.silent.length ? `Молчит датчик: ${esc(S.silent.join(", "))}<small>обучать сейчас нельзя: точка получится без его линий</small>` : S.busy ? "Учусь…<small>можно ставить следующую точку</small>" :
+    note && Date.now() - noteAt < 5000 ? note : S.silent && S.silent.length ? `Молчит датчик: ${esc(S.silent.join(", "))}<small>рядом с ним обучать нельзя, в дальних комнатах можно</small>` : S.busy ? "Учусь…<small>можно ставить следующую точку</small>" :
     `Встань в точку и нажми на неё<small>${G.length ? "точек: " + G.length + (S.made ? " · выучено " + esc(S.made.slice(11)) : "") : "точек пока нет"}${S.error ? " · " + esc(S.error) : ""}</small>`;
 }
 let spots = [];

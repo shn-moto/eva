@@ -509,14 +509,35 @@ def lively(now, by):
     return sorted(out & by if by else out)
 
 
-def silent(now=None):
+def needed(x, y, far=6.5):
+    """The nodes that matter at a point of the plan, {id: name}: the near ones (a bedroom's node off across the home
+    is no harm to a point of the study, 2026-11-29)."""
+    size = np.array(home_get()["size"])
+    at = {i["id"][1:]: np.array([i["x"], i["y"]]) * size for i in plan()["items"] if i["kind"] == "node"}
+    q = np.array([x, y]) * size
+    return {str(v["id"]): v["name"] or str(v["id"]) for v in nodes_file().values()
+            if str(v["id"]) not in at or np.linalg.norm(at[str(v["id"])] - q) < far}
+
+
+def silent(now=None, of=None):
     """The nodes not heard for seconds: a point taught without them knows half of the lines."""
     now = now or time.time()
-    return [v["name"] or str(v["id"]) for v in nodes_file().values() if now - NODES.get(v["id"], {}).get("seen", 0) > 4]
+    return [v["name"] or str(v["id"]) for v in nodes_file().values()
+            if (of is None or str(v["id"]) in of) and now - NODES.get(v["id"], {}).get("seen", 0) > 4]
+
+
+def frames_of(z):
+    """-> {node: frames of all its links} of a recording."""
+    out = {}
+    for k in z.files:
+        if k.endswith("/t") and ">" in k:
+            n = k.split("/")[0].split(">")[1]
+            out[n] = out.get(n, 0) + len(z[k])
+    return out
 
 
 def teach_point(x, y, place, alone):
-    end, by = time.time() + READY, links_by(x, y)
+    end, by, of = time.time() + READY, links_by(x, y), needed(x, y)
     while time.time() < end and not TEACH["cancel"]:
         TEACH.update(phase="ready", left=round(end - time.time(), 1))
         time.sleep(.1)
@@ -533,7 +554,7 @@ def teach_point(x, y, place, alone):
             on = lively(now, by)
             got += (now - last) if on else 0
             TEACH["lines"] = on
-            gone = silent(now)
+            gone = silent(now, of)
             if gone:
                 break
             last = now
@@ -560,8 +581,8 @@ def teach_get():
             try:
                 with np.load(os.path.join(DATA, f)) as z:
                     one = "path" in z.files and len(z["path"]) == 1
-                    near = {k.split("/")[0].split(">")[1] for k in z.files if k.endswith("/t") and len(z[k]) > 200}
-                    POINTS[f] = {"file": f, "without": [v["name"] for v in nodes_file().values() if str(v["id"]) not in near], "place": str(z["place"]), "x": float(z["path"][0][1]), "y": float(z["path"][0][2]),
+                    got = frames_of(z)
+                    POINTS[f] = {"file": f, "without": [n for i, n in needed(z["path"][0][1], z["path"][0][2]).items() if got.get(i, 0) < 400] if one else [], "place": str(z["place"]), "x": float(z["path"][0][1]), "y": float(z["path"][0][2]),
                                  "got": round(float(z["got"]), 1) if "got" in z.files else 0, "t": float(z["path"][0][0])} if one else None
             except Exception:
                 continue                           # being written: two points vanished by this (2026-11-29)
@@ -584,7 +605,7 @@ async def teach_start(request: Request):
     place = place_of(x, y)
     if not place:
         raise HTTPException(400, "эта точка не в комнате")
-    gone = silent()
+    gone = silent(of=needed(x, y))
     if gone:
         raise HTTPException(409, "молчит датчик: " + ", ".join(gone) + " — подожди или переткни")
     REC["busy"] = True
@@ -744,9 +765,12 @@ async def train_post(request: Request):
             skipped = []
             for f in files:
                 links, t, kp, place = position.load_recording(os.path.join(DATA, f))
-                if f.startswith(("pt_", "pm_")) and {str(v["id"]) for v in nodes_file().values()} - {k.split(">")[1] for k, v in links.items() if len(v[0]) > 200}:
-                    skipped.append(f)              # a node was off then: half of the lines, and others' walking for the rest
-                    continue
+                if f.startswith(("pt_", "pm_")):
+                    with np.load(os.path.join(DATA, f)) as z:
+                        got, at = frames_of(z), z["path"][0]
+                    if any(got.get(i, 0) < 400 for i in needed(at[1], at[2])):
+                        skipped.append(f)          # a near node was off then: half of the lines, and others' walking for the rest
+                        continue
                 if os.path.basename(f).startswith(("mix_", "pm_")):     # others walked elsewhere: only the place's own node is clean
                     own = [str(v["id"]) for v in nodes_file().values() if v["name"] == place]
                     links = {k: v for k, v in links.items() if k.split(">")[1] in own} if own else links
