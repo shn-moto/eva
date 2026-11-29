@@ -67,3 +67,7 @@ deploy/local.env
 
 # --- the private half of the Claude bootstrap (hosts, paths, live state) ---
 CLAUDE.local.md
+
+# scans of the home never go to git (one lay in the root under the street name, 2026-11-29)
+*.glb
+*.usdz
