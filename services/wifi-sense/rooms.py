@@ -19,7 +19,7 @@ FLOOR = .22                   # the spread of a quiet link's number, at least
 ON, SIGMA = .5, 2.5           # a place's share in its recorded motion that is motion: ON, or less where its own links
                               # answer so loudly that SIGMA of their noise is less (a fidget of a sitting man)
 FALL = 5.0                    # s: a figure comes at once (the user, 2026-11-29) and the share falls slowly
-HOLD, FIRST = 180.0, 25.0     # s: somebody is taken to be there after the last motion - sitting people are not seen;
+HOLD, FIRST = 180.0, 90.0     # s: somebody is taken to be there after the last motion - sitting people are not seen;
                               # FIRST after a single twitch, up to HOLD the longer he moved
 LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT of a place's last motion = he went
                               #    over there: the place he left is held only STAY (figures vanished, 2026-11-29)
