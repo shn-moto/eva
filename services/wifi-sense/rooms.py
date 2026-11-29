@@ -15,9 +15,11 @@ taught on mixtures made of the recordings: any set of places together (the large
 only just begun motions, links that are silent. A place's answer is its own, so the sum of people is not asked.
 
 Where IN the room: a recording walked by a route (points of the plan by the second, "path") is remembered window by
-window; the point now is the mean of the points of the windows most like this moment - so between the points too. A
+window; the point now is the middle of the points of the windows most like this moment, as one walks between them (floor.py). A
 room never walked by a route has its one marker."""
 import numpy as np
+
+from floor import Floor, inside
 
 W, FAST, FLASH = 3.0, 1.5, .4  # s: the windows of the three numbers
 ON, OFF = .65, .4             # the network's word: moving above, quiet below
@@ -26,6 +28,7 @@ FADE = 45.0                   # s: the figure fades away after the last motion, 
 LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT of a place's last motion = he went
 #                               over there: the place he left fades in STAY
 ACTIVE = 5.0                  # a window of a place's recording counts as motion when some link is so far off its quiet
+WALK, RUN, FAR = 1.5, 4.0, 3.0  # m/s of a figure; farther behind than FAR metres - RUN
 GO, NEIGHBOURS, SLIDE = 5.0, 15, 1.2   # s to walk to the next point of a route; windows asked; s: how fast the point follows
 QUIET = 4.5                   # a mixture's weaker motion is taught as none
 NETS, HIDDEN, MIXED = 5, 12, 14000
@@ -137,6 +140,7 @@ def mix(pools, places, n, rng, quiet):
 class Rooms:
     def __init__(self, links, base, spread, places, nets, routes=None):
         self.routes, self.xy = routes or {}, {}
+        self.floors, self.walker, self.vote, self.size = {}, {}, {}, np.ones(2)
         self.links, self.base, self.spread, self.places, self.nets = links, base, spread, places, nets
         n = len(places)
         self.act, self.on, self.last, self.at = np.zeros(n), np.zeros(n, bool), [None] * n, None
@@ -201,18 +205,41 @@ class Rooms:
         x = squash(self.norm(np.asarray(f, float))[None])
         return np.mean([net_ask(n, x)[0] for n in self.nets], 0)
 
-    def point(self, p, f, dt, fresh):
-        """The point in the place p now, None - it was never walked by a route."""
+    def on_plan(self, home):
+        """The free floor of the places walked by a route: home.json (metres; the routes are in parts of the plan)."""
+        self.size = np.array(home["size"], float)
+        for p, (_, xy) in self.routes.items():
+            mid = np.median(xy, 0)[None] * self.size
+            r = next((r for r in home["rooms"] if r["name"] == p), None) or \
+                next((r for r in home["rooms"] if inside(np.array(r["poly"], float), mid)[0]), None)
+            if r:
+                self.floors[p] = Floor(r["poly"], [b["poly"] for b in home.get("builtins", []) if b.get("room") == r["name"]])
+
+    def point(self, p, f, dt, fresh, moving):
+        """The point in the place p now: where the moments most like this one were, walked to over the free floor."""
         if p not in self.routes:
-            return None
+            return
         Z, xy = self.routes[p]
-        d = ((Z - squash(self.norm(np.asarray(f, float))[None])) ** 2).sum(1)
-        i = np.argpartition(d, min(NEIGHBOURS, len(d) - 1))[:NEIGHBOURS]
-        w = 1 / (d[i] + 1)
-        q = (xy[i] * w[:, None]).sum(0) / w.sum()
-        old = None if fresh else self.xy.get(p)
-        self.xy[p] = q if old is None else old + min(1.0, dt / SLIDE) * (q - old)
-        return self.xy[p]
+        pts, which = np.unique(xy, axis=0, return_inverse=True)
+        which = which.reshape(-1)
+        if moving or fresh:
+            d = ((Z - squash(self.norm(np.asarray(f, float))[None])) ** 2).sum(1)
+            i = np.argpartition(d, min(NEIGHBOURS, len(d) - 1))[:NEIGHBOURS]
+            w = np.bincount(which[i], 1 / (d[i] + 1), len(pts))
+            w = w / w.sum()
+            self.vote[p] = w if fresh or p not in self.vote else self.vote[p] + min(1.0, dt / SLIDE) * (w - self.vote[p])
+        w = self.vote.get(p)
+        if w is None:
+            return
+        fl = self.floors.get(p)
+        if not fl:
+            self.xy[p] = w @ pts
+            return
+        to = fl.middle(pts * self.size, w)
+        at, left = (to, 0.0) if fresh or p not in self.walker else self.walker[p]
+        far = fl.field(to)[at]
+        self.walker[p] = fl.walk(at, to, min(left, .2) + dt * (RUN if far > FAR else WALK))
+        self.xy[p] = fl.xy[self.walker[p][0]] / self.size
 
     def step(self, f, now):
         dt = .1 if self.at is None else min(2.0, max(.02, now - self.at))
@@ -224,12 +251,13 @@ class Rooms:
             self.on[k] = self.act[k] > (OFF if self.on[k] else ON)
             if self.on[k]:
                 self.last[k], self.fade[k] = now, FADE
-                self.point(p, f, dt, not was[k])
                 if not was[k]:                     # it was empty: somebody came, perhaps from a place just gone quiet
                     q = [i for i in range(len(self.places)) if i != k and not self.on[i] and self.last[i] and now - self.last[i] < LEFT]
                     if q:
                         self.fade[max(q, key=lambda i: self.last[i])] = STAY
         for k, p in enumerate(self.places):
+            if self.on[k] or was[k]:
+                self.point(p, f, dt, not was[k], self.on[k])
             ago = None if self.last[k] is None else now - self.last[k]
             self.level[k] = 0.0 if ago is None else max(0.0, 1 - ago / self.fade[k])
             out[p] = {"act": round(float(self.act[k]), 2), "moving": bool(self.on[k]), "here": bool(self.level[k] > 0),

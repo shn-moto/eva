@@ -544,6 +544,14 @@ def home_get():
         raise HTTPException(404, "no model")
 
 
+def on_plan(m):
+    try:
+        with open(os.path.join(DATA, "flat", "home.json"), encoding="utf-8") as f:
+            m.on_plan(json.load(f))
+    except (OSError, ValueError, KeyError):
+        pass                                       # no model of the home: the figure goes straight
+
+
 @app.post("/train")
 async def train_post(request: Request):
     b = await request.json()
@@ -571,6 +579,7 @@ async def train_post(request: Request):
                         path = z["path"] if "path" in z.files else None
                     recs.append((place, {k: v for k, v in links.items() if all(v[0][0] > moved.get(n, 0) for n in k.split(">"))}, path))
             m, rep = rooms.Rooms.learn(recs)
+            on_plan(m)
             rep["made"] = time.strftime("%Y-%m-%d %H:%M")
             with open(ROOMS + ".tmp", "w", encoding="utf-8") as fo:
                 json.dump({"model": m.dump(), "report": rep}, fo, ensure_ascii=False)
@@ -628,7 +637,9 @@ def room_watch():
 try:
     with open(ROOMS, encoding="utf-8") as f:
         _d = json.load(f)
-    POS.update(rooms=rooms.Rooms.restore(_d["model"]), room_report=_d["report"])
+    _m = rooms.Rooms.restore(_d["model"])
+    on_plan(_m)
+    POS.update(rooms=_m, room_report=_d["report"])
 except (OSError, ValueError, KeyError):
     pass
 threading.Thread(target=room_watch, daemon=True).start()
