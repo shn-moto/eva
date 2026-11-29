@@ -12,7 +12,8 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
                                         (+ poses with teach; place: the person stays at that spot of the plan)
     POST /stop                          ends the recording, what was got is kept
     GET  /recordings                    the files (+ which have poses)
-    GET/POST /plan                      the room's plan (position.py; POST with the rev it was read at)
+    GET/POST /plan                      the home's plan (position.py; POST with the rev it was read at)
+    GET  /flat/top.png, /flat/lines.png the home from above (DATA/flat, made from a scan; plan.json "bg" names its size)
     POST /train {"files"?}              learn the positions from recordings with poses (all of them)
     GET  /position?truth=1              where the person is now; truth: the camera's word next to it
 
@@ -480,10 +481,10 @@ async def plan_post(request: Request):
         raise HTTPException(409, "план изменился после открытия страницы")
     try:
         num = lambda v: min(1.3, max(-.3, float(v)))
-        out = {"aspect": min(6, max(.3, float(b.get("aspect", 2)))), "camera": str(b.get("camera") or "cam2"),
-               "room": [[num(x), num(y)] for x, y in b["room"]][:20],
+        out = {"bg": cur.get("bg"), "aspect": min(6, max(.3, float(b.get("aspect", 2)))), "camera": str(b.get("camera") or "cam2"),
+               "room": [[num(x), num(y)] for x, y in b.get("room", [])][:20],
                "items": [{"id": str(i["id"])[:20], "name": str(i["name"])[:30], "kind": str(i["kind"])[:10],
-                          "x": num(i["x"]), "y": num(i["y"])} for i in b["items"]][:40],
+                          "x": num(i["x"]), "y": num(i["y"])} for i in b["items"]][:80],
                "spots": [{"name": str(s["name"])[:30], "x": num(s["x"]), "y": num(s["y"]),
                           "f": [float(v) for v in s["f"]][:3] if s.get("f") else None} for s in b["spots"]][:40]}
     except (KeyError, TypeError, ValueError) as e:
@@ -492,6 +493,15 @@ async def plan_post(request: Request):
         json.dump(out, f, ensure_ascii=False, indent=1)
     os.replace(PLAN + ".tmp", PLAN)
     return plan()
+
+
+@app.get("/flat/{name}.png")
+def flat_png(name: str):
+    from fastapi.responses import FileResponse
+    p = os.path.join(DATA, "flat", f"{name}.png")
+    if name not in ("top", "lines") or not os.path.exists(p):
+        raise HTTPException(404, "no picture")
+    return FileResponse(p, media_type="image/png", headers={"Cache-Control": "max-age=300"})
 
 
 @app.post("/train")
