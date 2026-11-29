@@ -238,6 +238,8 @@ def answer(text, person, owner=None, note=None, smart=False):
         log(f"tool {name}: said {sent!r} first")
 
     t0 = time.time()
+    if smart and person.known and not cost.paid_on():
+        state.update(smart_talk=person.profile, smart_at=time.time())
     try:
         rounds = []                    # her tool calls and their results, for the history
         with cost.forced(smart):
@@ -775,6 +777,11 @@ def on_phrase(item):
     r = router.route(text, named=maybe_named or called, in_dialog=(in_dialog and not other) or screen_ctx,
                      music_on=music.PLAYER.active(), screen=screen.describe() if screen.state["p"] else None,
                      last_reply=last if isinstance(last, str) else None)
+    # past the switch only what is plainly the same talk: room talk the router drops is not worth a paid call,
+    # unless she has just asked something
+    asked = isinstance(last, str) and last.rstrip().rstrip("\"»)").endswith("?")
+    follow = in_dialog and not other and smart_talk(person) and (maybe_named or called or asked or r is None
+                                                                 or r["intent"] != "ignore")
     if r is None:
         addressed = maybe_named or in_dialog or called or gate(text)
     else:
@@ -818,7 +825,7 @@ def on_phrase(item):
             note = "[система: это продолжение предыдущей просьбы того же человека - она ещё не договорила, когда ты начала отвечать]"
         state.update(talker=person, talker_voice=item.get("voice"), talker_doa=item.get("doa"), asked_at=began)
         # not to Claude at once: the person may go on after a pause (pend)
-        pend(text, person, note, open_end=r is not None and r.get("complete") is False)
+        pend(text, person, note, open_end=r is not None and r.get("complete") is False, smart=follow)
     else:
         log(f"not for Eva: {text!r}")
         ui({"type": "hear", "state": "ignored", "text": text})
@@ -834,17 +841,24 @@ GRACE = profile.tune("dialog.grace", 0.8)              # s after a finished-soun
 GRACE_OPEN = profile.tune("dialog.grace_open", 2.5)    # s after one the router calls unfinished
 GRACE_MAX = profile.tune("dialog.grace_max", 12.0)     # s at most, however long others talk
 HEARING_FLAG = "/run/eva/hearing"                      # ear.py: a phrase is being heard
-PENDING = {"text": None, "person": None, "note": None, "until": 0.0, "since": 0.0}
+PENDING = {"text": None, "person": None, "note": None, "until": 0.0, "since": 0.0, "smart": False}
 PENDING_LOCK = threading.Lock()
 
 
-def pend(text, person, note, open_end):
+def smart_talk(person):
+    """She has just answered this person past the switch: the talk goes on past it («за какой месяц?», 2026-11-29)."""
+    return bool(person.known and state.get("smart_talk") == person.profile
+                and time.time() - max(dialog_end(), state.get("smart_at", 0.0)) < 60)
+
+
+def pend(text, person, note, open_end, smart=False):
     with PENDING_LOCK:
         if PENDING["text"] is None:
-            PENDING.update(text=text, person=person, note=note, since=time.time())
+            PENDING.update(text=text, person=person, note=note, since=time.time(), smart=smart)
             threading.Thread(target=_pending_watch, daemon=True).start()
         else:
             PENDING["text"] += " " + text
+            PENDING["smart"] = PENDING["smart"] or smart
         PENDING["until"] = time.time() + (GRACE_OPEN if open_end else GRACE)
         shown = PENDING["text"]
     ui({"type": "hear", "state": "held", "text": shown})
@@ -858,11 +872,11 @@ def _pending_watch():
             heard = (hub_ear.hearing() if hub_ear.STATE["active"] else os.path.exists(HEARING_FLAG))                 and now - PENDING["since"] < GRACE_MAX
             if now < PENDING["until"] or heard:
                 continue
-            text, person, note = PENDING["text"], PENDING["person"], PENDING["note"]
+            text, person, note, smart = PENDING["text"], PENDING["person"], PENDING["note"], PENDING["smart"]
             PENDING["text"] = None
         log(f"request: {text!r}")
         ui({"type": "think", "text": text})
-        WORK.put((text, person, None, note))
+        WORK.put((text, person, None, note, smart))
         return
 
 
@@ -1222,7 +1236,15 @@ def worker():
                 continue
             m = SMART.match(text)
             smart = bool(m and text[m.end():].strip())
-            answer(text[m.end():].strip() if smart else text, person, owner, note[0] if note else None, smart)
+            if smart:
+                text = text[m.end():].strip()
+            elif note:
+                smart = len(note) > 1 and note[1]      # pend
+            else:
+                smart = smart_talk(person)             # she was interrupted: what cut in, or the rest of her answer
+            if smart:
+                log(f"past the paid API's switch: {text!r}")
+            answer(text, person, owner, note[0] if note else None, smart)
         except Exception as e:
             log("answer failed:", e)
         finally:

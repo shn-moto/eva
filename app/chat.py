@@ -3,10 +3,11 @@ of its own per person; the answer comes back whole, as text."""
 import json
 import os
 import threading
+import time
 
 import memory
 import say  # noqa: E402
-from core import cost, llm
+from core import cost, llm, profile
 from core.prompt import SILENT, system
 from core.util import log, ru_now
 
@@ -35,11 +36,14 @@ def save():
 
 
 CHATS = _load()       # key -> [{"role", "content"}]
+SMART_WINDOW = profile.tune("cost.smart_chat_window", 300)     # s after an answer past the switch: the talk goes on past it
+SMART_TILL = {}       # key -> till when
 SEEN = {}             # key -> ts of the newest voice line already shown in this chat (memory.recent)
 
 
 def reply(text, person, key, smart=False):
     """-> (answer text, [presentations] for the channel to render). smart: past the switch «Платный API» («@# …»)."""
+    smart = smart or time.time() < SMART_TILL.get(key, 0)
     # what was said with this person by voice meanwhile: from the common log in the base
     note = ""
     if person.known:
@@ -66,6 +70,8 @@ def reply(text, person, key, smart=False):
         with LOCK:
             CHATS[key].pop()
         return "На сегодня я исчерпала лимит на умные ответы. Завтра снова буду на связи.", []
+    if smart and not cost.paid_on():
+        SMART_TILL[key] = time.time() + SMART_WINDOW      # «за какой месяц?» - the answer needs no «@#» (2026-11-29)
     out = say.untag(out.replace(SILENT, ""))      # voice emotion tags never into a chat
     with LOCK:
         CHATS[key].extend(rounds)
