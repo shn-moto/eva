@@ -276,7 +276,8 @@ def run(label, seconds, delay, do_teach, camera, place=None, path=None, lead=0):
             kp[i, :len(p)] = p[:, :17]
         out["pose/t"], out["pose/kp"] = np.array([t for t, _ in res]), kp
     p = os.path.join(DATA, f"{label}-{time.strftime('%m%d-%H%M%S')}.npz")
-    np.savez_compressed(p, **out)
+    np.savez_compressed(p + ".tmp.npz", **out)
+    os.replace(p + ".tmp.npz", p)
     REC.update(busy=False, last={"file": os.path.basename(p), "measurements": sum(len(v[0]) for v in d.values()),
                                  "links": len(d), "poses": len(res),
                                  "frames_with_a_person": sum(1 for _, x in res if len(x))})
@@ -540,7 +541,7 @@ POINTS = {}                                       # file -> its point, read once
 
 @app.get("/teach")
 def teach_get():
-    names = [f for f in sorted(os.listdir(DATA)) if f.endswith(".npz") and f.startswith(("pt_", "pm_", "at_", "mix_"))]
+    names = [f for f in sorted(os.listdir(DATA)) if f.endswith(".npz") and not f.endswith(".tmp.npz") and f.startswith(("pt_", "pm_", "at_", "mix_"))]
     for f in names:
         if f not in POINTS:
             try:
@@ -549,8 +550,8 @@ def teach_get():
                     POINTS[f] = {"file": f, "place": str(z["place"]), "x": float(z["path"][0][1]), "y": float(z["path"][0][2]),
                                  "got": round(float(z["got"]), 1) if "got" in z.files else 0, "t": float(z["path"][0][0])} if one else None
             except Exception:
-                POINTS[f] = None
-    return {**{k: v for k, v in TEACH.items() if k != "cancel"}, "need": NEED, "points": [POINTS[f] for f in names if POINTS[f]],
+                continue                           # being written: two points vanished by this (2026-11-29)
+    return {**{k: v for k, v in TEACH.items() if k != "cancel"}, "need": NEED, "points": [POINTS[f] for f in names if POINTS.get(f)],
             "busy": POS["busy"], "error": POS["error"], "made": (POS["room_report"] or {}).get("made"), "right": (POS["room_report"] or {}).get("right")}
 
 
