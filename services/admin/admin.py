@@ -1559,6 +1559,11 @@ async def speakers_test(request: Request):
         raise HTTPException(502, f"динамик не отвечает: {e}")
 
 
+@app.get("/teach")
+def teach_page():
+    return FileResponse(os.path.join(HERE, "teach.html"), media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/three.module.js")
 def three_js():
     return FileResponse(os.path.join(HERE, "three.module.js"), media_type="text/javascript", headers={"Cache-Control": "max-age=604800"})
@@ -1573,7 +1578,7 @@ async def sense_proxy(path: str, request: Request):
     import urllib.error
     import urllib.request
     from fastapi.responses import Response
-    if path not in ("health", "links", "plan", "train", "position", "recordings", "record", "nodes", "networks", "home", "phones"):
+    if path not in ("health", "links", "plan", "train", "position", "recordings", "record", "nodes", "networks", "home", "phones", "teach", "teach/start", "teach/cancel", "teach/delete"):
         raise HTTPException(404, "not found")
     data = await request.body() if request.method == "POST" else None
     url = f"{SENSE_URL}/{path}" + (f"?{request.url.query}" if request.url.query else "")

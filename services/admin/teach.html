@@ -1,0 +1,92 @@
+<!doctype html>
+<!-- The tablet's page: stand on a point, tap it on the plan, move till the ring is full. Only what teaching needs. -->
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes"><title>Обучение</title>
+<style>
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #eef1f4; color: #1d2733; font: 18px/1.35 -apple-system, "Segoe UI", sans-serif; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+body { display: flex; flex-direction: column; }
+#plan { flex: 1; min-height: 0; display: block; width: 100%; }
+#bar { display: flex; align-items: center; gap: 14px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: #fff; border-top: 1px solid #d8dde3; min-height: 76px; }
+#say { flex: 1; min-width: 0; font-size: 22px; font-weight: 600; }
+#say small { display: block; font-size: 15px; font-weight: 400; color: #667; }
+button { font: inherit; border: 0; border-radius: 14px; padding: 14px 20px; background: #e4e9ef; color: #1d2733; white-space: nowrap; }
+button.on { background: #2f6fd0; color: #fff; } button.bad { background: #c0392b; color: #fff; }
+button[hidden] { display: none; }
+text { pointer-events: none; }
+</style></head><body>
+<svg id="plan" preserveAspectRatio="xMidYMid meet"></svg>
+<div id="bar"><div id="say">…</div>
+  <button id="undo" hidden class="bad">Удалить точку</button><button id="more" hidden class="on">Записать ещё</button>
+  <button id="alone" title="Ходит ли сейчас по дому кто-то ещё"></button><button id="show">Где я?</button><button id="stop" class="bad" hidden>Отмена</button></div>
+<script>
+const $ = q => document.querySelector(q), esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+async function api(p, b) { const r = await fetch("/api/sense/" + p, b ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) } : {}); const d = await r.json().catch(() => ({})); if (!r.ok) throw Error(d.detail || r.status); return d; }
+let H = null, P = null, S = null, pick = null, show = false, pos = null, dirty = false, seen = null, note = "", noteAt = 0, idleAt = 0;
+let alone = localStorage.getItem("alone") !== "0";
+const M = 100, NS = r => r.map((c, i) => (i ? "L" : "M") + (c[0] * M).toFixed(0) + " " + (c[1] * M).toFixed(0)).join("") + "Z", shape = q => [q.o, ...(q.h || [])].map(NS).join("");
+let AC = null;
+function beep(f, d = .18) { try { AC = AC || new AudioContext(); const o = AC.createOscillator(), g = AC.createGain(); o.frequency.value = f; g.gain.value = .25; o.connect(g); g.connect(AC.destination); o.start(); o.stop(AC.currentTime + d); } catch (e) { } }
+function draw() {
+  const W = H.size[0] * M, D = H.size[1] * M, svg = $("#plan");
+  svg.setAttribute("viewBox", `${.4 * M} ${.1 * M} ${W - .7 * M} ${D - .5 * M}`);
+  const colors = ["#ffeccf", "#e3f5fb", "#ffeee6", "#f3f9e4", "#f1ebfd", "#fdfbe2", "#e2f8f2", "#fdf2e8"];
+  svg.innerHTML = H.rooms.map((r, i) => `<path d="${NS(r.poly)}" fill="${colors[i % 8]}"/>`).join("") +
+    H.builtins.map(b => `<path d="${NS(b.poly)}" fill="#dcb27c"/>`).join("") + `<path d="${H.walls.map(shape).join("")}" fill="#4d5766" fill-rule="evenodd"/><path d="${H.windows.map(shape).join("")}" fill="#8cc4e6"/>` +
+    H.rooms.map(r => `<text x="${r.c[0] * M}" y="${r.c[1] * M}" text-anchor="middle" font-size="26" fill="#8a94a0">${esc(r.name)}</text>`).join("") + `<g id="dots"></g><g id="men"></g><g id="live"></g>`;
+}
+function paint() {
+  if (!H || !S) return;
+  const W = H.size[0] * M, D = H.size[1] * M, rec = S.phase !== "idle";
+  // the points: the same place taught again is one dot that has got greener
+  const G = []; for (const p of S.points) { const g = G.find(g => Math.hypot((g.x - p.x) * H.size[0], (g.y - p.y) * H.size[1]) < .25); g ? (g.got += p.got, g.files.push(p.file)) : G.push({ x: p.x, y: p.y, got: p.got, files: [p.file], place: p.place }); }
+  P = G;
+  $("#dots").innerHTML = G.map((g, i) => `<circle cx="${g.x * W}" cy="${g.y * D}" r="${pick === i ? 24 : 16}" fill="${g.got >= 20 ? "#2e9e55" : g.got >= 10 ? "#7cc142" : "#f0a030"}" stroke="#fff" stroke-width="4"/><text x="${g.x * W}" y="${g.y * D + 6}" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">${g.files.length > 1 ? g.files.length : ""}</text>`).join("");
+  if (rec) {
+    const x = S.x * W, y = S.y * D, R = 62, L = 2 * Math.PI * R, k = S.phase === "rec" ? S.got : 0, c = S.phase === "ready" ? "#f0a030" : S.moving ? "#2e9e55" : "#c0392b";
+    $("#live").innerHTML = `<circle cx="${x}" cy="${y}" r="${R}" fill="#fff" fill-opacity=".9" stroke="#d5dbe2" stroke-width="16"/><circle cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${c}" stroke-width="16" stroke-linecap="round" stroke-dasharray="${L * k} ${L}" transform="rotate(-90 ${x} ${y})"/>
+      <text x="${x}" y="${y + 16}" text-anchor="middle" font-size="46" font-weight="700" fill="${c}">${S.phase === "ready" ? Math.ceil(S.left) : Math.round(k * 100) + "%"}</text>`;
+  } else $("#live").innerHTML = "";
+  $("#men").innerHTML = show && pos ? Object.entries(pos.room || {}).filter(([, v]) => v.level > .02).map(([n, v]) => { const s = v.xy || ((q => q && [q.x, q.y])(spots.find(q => q.name === n))); if (!s) return "";
+    return `<g opacity="${v.level}" style="transition:transform .3s linear;transform:translate(${s[0] * W}px,${s[1] * D}px)"><circle r="34" fill="#2f6fd0" opacity=".2"/><circle r="18" fill="#2f6fd0" stroke="#fff" stroke-width="4"/></g>`; }).join("") : "";
+  $("#stop").hidden = !rec; $("#show").hidden = $("#alone").hidden = rec || pick !== null; $("#undo").hidden = $("#more").hidden = rec || pick === null;
+  $("#show").className = show ? "on" : ""; $("#alone").textContent = alone ? "Дома тихо" : "Ходят другие"; $("#alone").className = alone ? "" : "on";
+  const g = pick !== null && G[pick];
+  $("#say").innerHTML = S.phase === "ready" ? `Встань в точку: ${esc(S.place)}<small>сейчас начнём</small>` :
+    S.phase === "rec" ? (S.moving ? `Двигайся! ${esc(S.place)}` : "Шевелись сильнее") + `<small>крутись на месте, маши руками, приседай · ещё не больше ${Math.round(S.left)} с</small>` :
+    g ? `${esc(g.place)}<small>${Math.round(g.got)} с движения, подходов: ${g.files.length}</small>` :
+    note && Date.now() - noteAt < 5000 ? note : S.busy ? "Учусь…<small>можно ставить следующую точку</small>" :
+    `Встань в точку и нажми на неё<small>${G.length ? "точек: " + G.length + (S.made ? " · выучено " + esc(S.made.slice(11)) : "") : "точек пока нет"}${S.error ? " · " + esc(S.error) : ""}</small>`;
+}
+let spots = [];
+async function poll() {
+  try {
+    const was = S; S = await api("teach");
+    if (was && was.phase !== S.phase) { if (S.phase === "rec") beep(880); idleAt = Date.now(); }
+    if (seen !== null && S.n !== seen && S.phase === "idle") {
+      if (S.result === "ok") { beep(660); setTimeout(() => beep(990, .3), 200); dirty = true; say("Готово, точка записана"); }
+      else if (S.result === "weak") { beep(220, .5); say("Почти нет движения, точка не записана"); } }
+    if (S.phase === "idle") seen = S.n ?? 0; else if (seen === null) seen = (S.n ?? 0);
+    if (dirty && S.phase === "idle" && !S.busy && Date.now() - idleAt > 12000) { dirty = false; await api("train", {}); }
+    if (show) pos = await api("position");
+    paint();
+  } catch (e) { $("#say").innerHTML = "Нет связи<small>" + esc(e.message) + "</small>"; }
+  setTimeout(poll, S && S.phase !== "idle" ? 150 : show ? 250 : 700);
+}
+function say(t) { note = t; noteAt = Date.now(); }
+async function start(x, y) { pick = null; beep(440, .08); try { await api("teach/start", { x, y, alone }); } catch (e) { say(esc(e.message)); paint(); } }
+$("#plan").addEventListener("click", e => {
+  if (!H || !S || S.phase !== "idle") return;
+  const q = $("#plan").createSVGPoint(); q.x = e.clientX; q.y = e.clientY; const p = q.matrixTransform($("#plan").getScreenCTM().inverse()), x = p.x / M / H.size[0], y = p.y / M / H.size[1];
+  const i = P ? P.findIndex(g => Math.hypot((g.x - x) * H.size[0], (g.y - y) * H.size[1]) < .3) : -1;
+  if (pick !== null && i < 0) { pick = null; return paint(); }
+  if (i >= 0) { pick = pick === i ? null : i; return paint(); }
+  start(x, y);
+});
+$("#more").onclick = () => start(P[pick].x, P[pick].y);
+$("#undo").onclick = async () => { const g = P[pick]; if (!confirm(`Убрать точку (${g.place})?`)) return; pick = null; try { for (const f of g.files) await api("teach/delete", { file: f }); dirty = true; idleAt = Date.now(); } catch (e) { say(esc(e.message)); } };
+$("#stop").onclick = () => api("teach/cancel", {}).catch(() => { });
+$("#show").onclick = () => { show = !show; paint(); };
+$("#alone").onclick = () => { alone = !alone; localStorage.setItem("alone", alone ? "1" : "0"); paint(); };
+(async () => { try { H = await api("home"); spots = (await api("plan")).spots; draw(); } catch (e) { $("#say").textContent = "Нет плана: " + e.message; return; } poll(); })();
+</script></body></html>

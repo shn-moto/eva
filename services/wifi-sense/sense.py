@@ -10,6 +10,8 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
     GET  /links                         every link: rate, level, motion now (the bend against its quiet floor)
     POST /record {"label", "seconds", "delay"?, "teach"?, "camera"?, "place"?, "path"? [[s, x, y], ...]}   -> DATA/<label>-<time>.npz
                                         (+ poses with teach; place: the person stays at that spot of the plan)
+    GET  /teach; POST /teach/start {"x", "y", "alone"}, /teach/cancel, /teach/delete {"file"}   a point of the plan taught by
+                                        the person standing on it (the tablet page): till he has moved enough
     POST /stop                          ends the recording, what was got is kept
     GET  /recordings                    the files (+ which have poses)
     GET/POST /plan                      the home's plan (position.py; POST with the rev it was read at)
@@ -91,7 +93,7 @@ class Live:
         self.b, self.motion, self.ratios = rooms.Bend(), 0.0, collections.deque(maxlen=60)
         self.seen = 0
         self.times, self.rssi = collections.deque(maxlen=200), -127.0
-        self.raw = collections.deque(maxlen=200)      # (t, the normalised shape), for the position
+        self.raw = collections.deque(maxlen=420)      # (t, the normalised shape), for the position
 
     def add(self, t, rssi, a):
         a = a.astype(np.float32)
@@ -228,13 +230,19 @@ def teach(camera, stop):
     return out
 
 
-def run(label, seconds, delay, do_teach, camera, place=None, path=None):
+def run(label, seconds, delay, do_teach, camera, place=None, path=None, lead=0):
     stop, res = threading.Event(), []
     if do_teach:
         body()                                   # the model is loaded before the clock starts
     time.sleep(delay)
     with LOCK:
-        REC.update(on=True, label=label, start=time.time(), seconds=seconds, data={}, poses=0, people=0, teach_error=None)
+        now, data, quiet = time.time(), {}, {}
+        for k, v in LINKS.items() if lead else ():     # the seconds before: the windows and the floor need no warming up
+            x = [(t, s) for t, s in v.raw if now - t < lead]
+            if x and v.b.seen >= 600:
+                data[k] = ([t for t, _ in x], [round(v.rssi)] * len(x), [s * 60 for _, s in x])
+                quiet[k] = v.b.quiet
+        REC.update(on=True, label=label, start=now, seconds=seconds, data=data, quiet=quiet, poses=0, people=0, teach_error=None, cancel=False)
     th = threading.Thread(target=lambda: res.extend(teach(camera, stop)), daemon=True) if do_teach else None
     if th:
         th.start()
@@ -248,12 +256,19 @@ def run(label, seconds, delay, do_teach, camera, place=None, path=None):
         REC.update(on=False, data={}, cancel=False)
     out = {}
     out["v"] = np.array(5)
+    for k, v in REC.get("quiet", {}).items():
+        out[k + "/quiet"] = np.array(v)
     for k, (t, r, a) in d.items():
         out.update({f"{k}/t": np.array(t), f"{k}/rssi": np.array(r), f"{k}/amp": np.array(a)})
     if place:
         out["place"] = np.array(place)
     if path:
         out["path"] = np.array([[REC["start"] + s, x, y] for s, x, y in path])
+    if REC.get("got"):
+        out["got"] = np.array(REC.pop("got"))
+    if REC.pop("drop", False):
+        REC.update(busy=False)
+        return
     if res:
         n = max(1, max(len(p) for _, p in res))
         kp = np.full((len(res), n, 17, 3), np.nan, np.float32)
@@ -270,7 +285,7 @@ def run(label, seconds, delay, do_teach, camera, place=None, path=None):
 @app.get("/health")
 def health():
     with LOCK:
-        rec = {k: v for k, v in REC.items() if k not in ("data",)}
+        rec = {k: v for k, v in REC.items() if k not in ("data", "quiet")}
     return {"ok": True, **STATE, "nodes": len(NODES), "ping": conf().get("ping", []), "recording": rec}
 
 
@@ -439,6 +454,128 @@ def stop_rec():
     return {"ok": True}
 
 
+# ---- a point taught from the tablet ----
+NEED, LIMIT, READY = 12.0, 60.0, 4.0              # s of motion a point takes; at most so long; to get ready
+TEACH = {"phase": "idle", "cancel": False}
+
+
+def place_of(x, y):
+    """The place of a point of the plan: the room it is in, a spot of the plan by its name (kitchen in the hall: nearest)."""
+    h, p = home_get(), plan()
+    at = np.array([[x * h["size"][0], y * h["size"][1]]])
+    room = next((r for r in h["rooms"] if rooms.inside(np.array(r["poly"], float), at)[0]), None)
+    if not room:
+        return None
+    here = [s for s in p["spots"] if rooms.inside(np.array(room["poly"], float), np.array([[s["x"] * h["size"][0], s["y"] * h["size"][1]]]))[0]]
+    if here:
+        return min(here, key=lambda s: ((s["x"] - x) * h["size"][0]) ** 2 + ((s["y"] - y) * h["size"][1]) ** 2)["name"]
+    p.pop("rev", None)                             # a room never taught: its spot is made
+    p["spots"].append({"name": room["name"], "x": room["c"][0] / h["size"][0], "y": room["c"][1] / h["size"][1], "f": None})
+    with open(PLAN + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(p, f, ensure_ascii=False, indent=1)
+    os.replace(PLAN + ".tmp", PLAN)
+    return room["name"]
+
+
+def lively(now):
+    """Does anything in the home move: some link far off its quiet."""
+    m = POS["rooms"]
+    with LOCK:
+        if m:
+            f = [LINKS[k].numbers(now) if k in LINKS else [np.nan] * 3 for k in m.links]
+        else:
+            return any(v.ratios and now - v.ratios[-1][0] < .5 and v.ratios[-1][1] > 2.5 for v in LINKS.values())
+    return bool(m.norm(np.array(f, float)).max() > rooms.ACTIVE)
+
+
+def teach_point(x, y, place, alone):
+    end = time.time() + READY
+    while time.time() < end and not TEACH["cancel"]:
+        TEACH.update(phase="ready", left=round(end - time.time(), 1))
+        time.sleep(.1)
+    if not TEACH["cancel"]:
+        label = ("pt_" if alone else "pm_") + format(int(time.time() * 1000), "x")
+        REC["cancel"] = False
+        th = threading.Thread(target=run, daemon=True, args=(label, LIMIT, 0, False, "", place, [[0, x, y]], 12))
+        th.start()
+        t0 = last = time.time()
+        got = 0.0
+        while got < NEED and time.time() - t0 < LIMIT and not TEACH["cancel"]:
+            time.sleep(.1)
+            now = time.time()
+            on = lively(now)
+            got += (now - last) if on else 0
+            last = now
+            TEACH.update(phase="rec", got=round(min(1, got / NEED), 3), moving=on, left=round(LIMIT - (now - t0), 1))
+        REC["got"] = got
+        REC["drop"] = TEACH["cancel"] or got < 3       # hardly moved: nothing to learn from
+        TEACH["result"] = "cancel" if TEACH["cancel"] else "weak" if got < 3 else "ok"
+        REC["cancel"] = True
+        th.join(20)
+    else:
+        TEACH["result"] = "cancel"
+        REC["busy"] = False
+    TEACH.update(phase="idle", cancel=False, n=TEACH.get("n", 0) + 1)
+
+
+POINTS = {}                                       # file -> its point, read once
+
+
+@app.get("/teach")
+def teach_get():
+    names = [f for f in sorted(os.listdir(DATA)) if f.endswith(".npz") and f.startswith(("pt_", "pm_", "at_", "mix_"))]
+    for f in names:
+        if f not in POINTS:
+            try:
+                with np.load(os.path.join(DATA, f)) as z:
+                    one = "path" in z.files and len(z["path"]) == 1
+                    POINTS[f] = {"file": f, "place": str(z["place"]), "x": float(z["path"][0][1]), "y": float(z["path"][0][2]),
+                                 "got": round(float(z["got"]), 1) if "got" in z.files else 0, "t": float(z["path"][0][0])} if one else None
+            except Exception:
+                POINTS[f] = None
+    return {**{k: v for k, v in TEACH.items() if k != "cancel"}, "need": NEED, "points": [POINTS[f] for f in names if POINTS[f]],
+            "busy": POS["busy"], "error": POS["error"], "made": (POS["room_report"] or {}).get("made"), "right": (POS["room_report"] or {}).get("right")}
+
+
+@app.post("/teach/start")
+async def teach_start(request: Request):
+    b = await request.json()
+    x, y = min(1.0, max(0.0, float(b["x"]))), min(1.0, max(0.0, float(b["y"])))
+    if REC.get("busy") and str(REC.get("label", "")).startswith("probe"):
+        REC["cancel"] = True
+        for _ in range(50):
+            if not REC.get("busy"):
+                break
+            await asyncio.sleep(.1)
+    if REC.get("busy") or TEACH["phase"] != "idle":
+        raise HTTPException(409, "уже идёт запись")
+    place = place_of(x, y)
+    if not place:
+        raise HTTPException(400, "эта точка не в комнате")
+    REC["busy"] = True
+    TEACH.update(phase="ready", cancel=False, x=x, y=y, place=place, got=0, left=READY, moving=False, result=None)
+    threading.Thread(target=teach_point, args=(x, y, place, bool(b.get("alone", True))), daemon=True).start()
+    return {"place": place}
+
+
+@app.post("/teach/cancel")
+def teach_cancel():
+    if TEACH["phase"] != "idle":
+        TEACH["cancel"] = True
+    return {"ok": True}
+
+
+@app.post("/teach/delete")
+async def teach_delete(request: Request):
+    """Out of the teaching; the file is kept in DATA/old."""
+    f = str((await request.json()).get("file", ""))
+    if not re.fullmatch(r"p[tm]_[0-9a-f]+-[0-9-]+\.npz", f) or not os.path.exists(os.path.join(DATA, f)):
+        raise HTTPException(404, "нет такой точки")
+    os.makedirs(os.path.join(DATA, "old"), exist_ok=True)
+    os.replace(os.path.join(DATA, f), os.path.join(DATA, "old", f))
+    return {"ok": True}
+
+
 @app.get("/recordings")
 def recordings():
     poses = set(position.recordings_with_pose(DATA))
@@ -571,9 +708,9 @@ async def train_post(request: Request):
             moved = {str(v["id"]): v["moved"] for v in nodes_file().values() if v.get("moved")}
             for f in files:
                 links, t, kp, place = position.load_recording(os.path.join(DATA, f))
-                if os.path.basename(f).startswith("mix_"):     # others walked elsewhere: only the place's own node is clean
+                if os.path.basename(f).startswith(("mix_", "pm_")):     # others walked elsewhere: only the place's own node is clean
                     own = [str(v["id"]) for v in nodes_file().values() if v["name"] == place]
-                    links = {k: v for k, v in links.items() if k.split(">")[1] in own}
+                    links = {k: v for k, v in links.items() if k.split(">")[1] in own} if own else links
                 if kp is None:
                     with np.load(os.path.join(DATA, f)) as z:
                         path = z["path"] if "path" in z.files else None

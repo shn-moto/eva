@@ -98,7 +98,9 @@ def load_recording(p):
     for k in {n.split("/")[0] for n in d.files if ">" in n}:
         t, a = d[k + "/t"], d[k + "/amp"].astype(np.float32)
         if len(t) >= 60 and len(t) / max(1, t[-1] - t[0]) > 3:
-            links[k] = (t, a / np.maximum(a.mean(1, keepdims=True), 1))
+            links[k] = (t, a / np.maximum(a.mean(1, keepdims=True), 1e-6 if k + "/quiet" in d.files else 1))
+            if k + "/quiet" in d.files:
+                links[k] += (float(d[k + "/quiet"]),)
     place = str(d["place"]) if "place" in d.files else None
     return (links, d["pose/t"], d["pose/kp"], place) if "pose/kp" in d.files else (links, None, None, place)
 
@@ -190,7 +192,7 @@ def usable(data):
     out = []
     for p in sorted(glob.glob(os.path.join(data, "*.npz"))):
         f = os.path.basename(p)
-        if not (f.startswith(("empty", "at_", "mix_")) or f in poses):
+        if not (f.startswith(("empty", "at_", "mix_", "pt_", "pm_")) or f in poses):
             continue
         with np.load(p) as d:
             # v5: the nodes' numbers are the hub's; an older recording names other links

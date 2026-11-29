@@ -49,9 +49,9 @@ def move(t, a, lo, hi):
 class Bend:
     """One link's bend now against its quiet floor, frame by frame (the boards' measure)."""
 
-    def __init__(self):
+    def __init__(self, quiet=None):
         self.fast = self.slow = None
-        self.seen, self.quiet, self.bend, self.ratio = 0, 0.0, 0.0, 1.0
+        self.seen, self.quiet, self.bend, self.ratio = 0 if quiet is None else 150, quiet or 0.0, 0.0, 1.0
 
     def add(self, x):
         if self.fast is None:
@@ -73,16 +73,18 @@ def numbers(flash, fast, slow):
     return [np.log(max(flash, .3)) if flash else np.nan, fast, slow]
 
 
-def features(L, links, step=.2):
+def features(L, links, step=.2, since=None):
     """-> (times from the beginning, windows x links x 3) of a recording, NaN - the link was not heard."""
     a, b = min(v[0][0] for v in L.values()) + 8, max(v[0][-1] for v in L.values())
+    if since is not None:
+        a = max(since, a - 5)
     T = np.arange(a, b, step)
     X = np.full((len(T), len(links), 3), np.nan)
     for j, k in enumerate(links):
         if k not in L:
             continue
-        t, x = L[k]
-        q = Bend()
+        t, x = L[k][:2]
+        q = Bend(L[k][2] if len(L[k]) > 2 else None)
         r = np.array([q.add(v) for v in x])
         for i, c in enumerate(T):
             s = r[(t > c - FLASH) & (t <= c)]
@@ -140,7 +142,7 @@ def mix(pools, places, n, rng, quiet):
 class Rooms:
     def __init__(self, links, base, spread, places, nets, routes=None):
         self.routes, self.xy = routes or {}, {}
-        self.floors, self.walker, self.vote, self.size = {}, {}, {}, np.ones(2)
+        self.marks, self.floors, self.walker, self.vote, self.size = {}, {}, {}, {}, np.ones(2)
         self.links, self.base, self.spread, self.places, self.nets = links, base, spread, places, nets
         n = len(places)
         self.act, self.on, self.last, self.at = np.zeros(n), np.zeros(n, bool), [None] * n, None
@@ -159,7 +161,7 @@ class Rooms:
         links = sorted(set().union(*[set(L) for _, L in recs]))
         if not links:
             raise ValueError("ни одной живой линии в записях")
-        R = [(p, *features(L, links)) for p, L in recs if L]
+        R = [(p, *features(L, links, since=None if path is None or not len(path) else path[0][0])) for (p, L), path in zip(recs, paths) if L]
         A = np.concatenate([X for _, _, X in R])
         base, spread = np.zeros(A.shape[1:]), np.ones(A.shape[1:])
         for j in np.ndindex(*base.shape):
@@ -188,12 +190,12 @@ class Rooms:
                 right[p] = round(float((y[:, k] & (y.sum(1) == 1)).mean()), 2)
         r = cls(links, base, spread, places, teach(lambda T: T >= 0, NETS))
         for (p, L), path in zip(recs, paths):
-            if path is None or not len(path) or p not in places:
+            if not L or path is None or not len(path) or p not in places:
                 continue
-            T, X = features(L, links)
-            T = T + min(v[0][0] for v in L.values()) + 8
+            T, X = features(L, links, since=path[0][0])
+            T = T + max(path[0][0], min(v[0][0] for v in L.values()) + 3)
             at = np.searchsorted(path[:, 0], T, side="right") - 1
-            ok = (at >= 0) & (T - path[np.maximum(at, 0), 0] > GO)
+            ok = (at >= 0) & ((T - path[np.maximum(at, 0), 0] > GO) | (len(path) == 1))     # one point: he stands there already
             z = squash(r.norm(X[ok]))
             was = r.routes.get(p)
             z, xy = np.round(z, 2), path[at[ok], 1:]
@@ -220,8 +222,10 @@ class Rooms:
         if p not in self.routes:
             return
         Z, xy = self.routes[p]
-        pts, which = np.unique(xy, axis=0, return_inverse=True)
-        which = which.reshape(-1)
+        if p not in self.marks:
+            pts, which = np.unique(xy, axis=0, return_inverse=True)
+            self.marks[p] = pts, which.reshape(-1)
+        pts, which = self.marks[p]
         if moving or fresh:
             d = ((Z - squash(self.norm(np.asarray(f, float))[None])) ** 2).sum(1)
             i = np.argpartition(d, min(NEIGHBOURS, len(d) - 1))[:NEIGHBOURS]
