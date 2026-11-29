@@ -2232,7 +2232,7 @@ function wsNodesPaint() {
     const ok = n.age != null && n.age < 5;
     return `<div class="kv" data-mac="${esc(n.mac)}" title="${esc(n.mac)} · ${esc(n.board || "")} v${n.ver ?? "?"} · ${esc(n.ip || "")}&#10;слышит: ${esc(Object.entries(n.links).map(([k, v]) => k + " (" + v + ")").join(", "))}&#10;нажми — назвать" style="cursor:pointer">
       <span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${ok ? "#3fa35a" : "#c0392b"}"></i> ${n.id} ${esc(n.name || "без имени")}</span>
-      <b>${`<button class="btn sm" data-wifi="${esc(n.mac)}" title="Сеть этого датчика">Wi-Fi</button> <button class="btn sm" data-moved="${esc(n.mac)}" title="Датчик переставили: его линии из прежних записей мест больше не в счёт">переставлен</button> `}${ok ? esc((n.wifi || "?") + " " + (n.rssi ?? "")) + " · " + Object.keys(n.links).length : n.age == null ? "не выходил" : "молчит " + Math.round(n.age) + " с"}</b></div>`;
+      <b>${`<button class="btn sm" data-wifi="${esc(n.mac)}" title="Сеть этого датчика">Wi-Fi</button> <button class="btn sm" data-moved="${esc(n.mac)}" title="Датчик переставили? Нажми: его линии из прежних записей мест больше не в счёт">⇄</button> `}${ok ? esc((n.wifi || "?") + " " + (n.rssi ?? "")) + " · " + Object.keys(n.links).length : n.age == null ? "не выходил" : "молчит " + Math.round(n.age) + " с"}</b></div>`;
   }).join("") : '<div class="help">узлов ещё нет</div>');
   el.querySelectorAll("[data-wifi]").forEach(b => b.onclick = async e => {
     e.stopPropagation(); wnOpen(b.dataset.wifi); });

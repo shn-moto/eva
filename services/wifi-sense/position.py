@@ -190,7 +190,7 @@ def usable(data):
     out = []
     for p in sorted(glob.glob(os.path.join(data, "*.npz"))):
         f = os.path.basename(p)
-        if not (f.startswith(("empty", "at_")) or f in poses):
+        if not (f.startswith(("empty", "at_", "mix_")) or f in poses):
             continue
         with np.load(p) as d:
             # v5: the nodes' numbers are the hub's; an older recording names other links
