@@ -293,6 +293,8 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 #ws-body { flex: 1; display: grid; grid-template-columns: 1fr 290px; min-height: 420px; overflow: hidden; }
 #ws-body > div { min-height: 0; min-width: 0; }
 #ws-map { padding: 14px; display: flex; align-items: center; justify-content: center; }
+#ws-map canvas { width: 100%; height: 100%; display: block; border-radius: 10px; touch-action: none; cursor: grab; }
+#ws-map.three { padding: 0; min-height: 60vh; }
 #ws-map svg { width: 100%; height: 100%; max-height: 74vh; }
 #ws-side { border-left: 1px solid var(--line); padding: 12px 14px; font-size: 13px; overflow: auto; }
 #ws-side .big { font-size: 22px; font-weight: 600; margin: 2px 0 8px; }
@@ -471,7 +473,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <div class="bar"><span class="title">Датчики</span><span class="sub" id="ws-sub">Wi-Fi: где человек в комнате</span>
       <span style="flex:1"></span>
       <label class="tog" title="Второй кружок — где человека видит камера; кадры не сохраняются"><input type="checkbox" id="ws-truth"> сверять с камерой</label>
-      <label class="tog" title="Вид сверху со скана; выключено — только стены"><input type="checkbox" id="ws-photo" checked> фото</label>
+      <label class="tog" title="Объёмная модель: тяни — вращать, колесо — ближе, правой кнопкой — двигать; выключено — план"><input type="checkbox" id="ws-3d" checked> 3D</label>
       <label class="tog" title="Линии между платами и роутерами, по которым меряется канал"><input type="checkbox" id="ws-lines"> линии</label>
       <label class="tog" title="Перетаскивать платы, мебель и опорные места"><input type="checkbox" id="ws-edit"> править план</label>
       <select id="ws-spot" title="Место, которое доучить"></select>
@@ -2040,16 +2042,26 @@ const WSK = { node: "#4d8fd6", router: "#c98a2b", camera: "#9b6bc4", hub: "#5f8f
 const WSW = 1000;
 function wsH() { return Math.round(WSW / (WS.plan.aspect || 2)); }
 function wsXY(x, y) { return [x * WSW, y * wsH()]; }
+function wsPlan(H) {                   // the clean plan out of the home's model
+  const h = WS.home, kx = WSW / h.size[0], ky = H / h.size[1], path = (q, f = "") => [q.o, ...(q.h || [])].map(r => "M" + r.map(c => (c[0] * kx).toFixed(1) + " " + (c[1] * ky).toFixed(1)).join("L") + "Z").join("");
+  return `${h.outline.map(q => `<path d="${path({ o: q.o })}" fill="#f3efe8"/>`).join("")}
+    ${h.walls.map(q => `<path d="${path(q)}" fill="#333b45" fill-rule="evenodd"/>`).join("")}
+    ${h.windows.map(q => `<path d="${path(q)}" fill="#9fcdec"/>`).join("")}
+    ${h.doors.filter(d => d.leaf).map(d => `<line x1="${d.a[0] * kx}" y1="${d.a[1] * ky}" x2="${d.b[0] * kx}" y2="${d.b[1] * ky}" stroke="#b08a5a" stroke-width="4"/>`).join("")}
+    ${h.rooms.map(r => `<text x="${r.c[0] * kx}" y="${r.c[1] * ky}" text-anchor="middle" font-size="22" font-weight="600" fill="#5b6470">${esc(r.name)}<tspan x="${r.c[0] * kx}" dy="22" font-size="16" font-weight="400">${r.area} м²</tspan></text>`).join("")}`;
+}
 function wsRender() {
   const p = WS.plan, H = wsH(), edit = $("#ws-edit").checked;
+  $("#ws-spot").innerHTML = p.spots.map(s => `<option>${esc(s.name)}</option>`).join("");
+  if (WS.home && $("#ws-3d").checked && !edit) { ws3d().catch(e => { $("#ws-3d").checked = false; toast("3D: " + e.message); wsRender(); }); return; }
+  $("#ws-map").classList.remove("three"); if (WS.t3) { WS.t3.stop(); WS.t3 = null; }
   const pt = (x, y) => wsXY(x, y).map(v => v.toFixed(1)).join(",");
   const byNum = n => p.items.find(i => i.id === "n" + n) || p.items.find(i => i.id === "t" + n);
   $("#ws-map").innerHTML = `<svg viewBox="-70 -50 ${WSW + 140} ${H + 110}" preserveAspectRatio="xMidYMid meet">
-    ${p.bg ? `<rect x="0" y="0" width="${WSW}" height="${H}" fill="#fff" rx="10"/>${$("#ws-photo").checked ? `<image href="/api/sense/flat/top.png" x="0" y="0" width="${WSW}" height="${H}" opacity=".72"/>` : ""}<image href="/api/sense/flat/lines.png" x="0" y="0" width="${WSW}" height="${H}"/>`
-      : `<polygon points="${p.room.map(q => pt(q[0], q[1])).join(" ")}" fill="var(--panel)" stroke="var(--ink)" stroke-width="5" stroke-linejoin="round"/>`}
+    ${WS.home ? wsPlan(H) : `<polygon points="${p.room.map(q => pt(q[0], q[1])).join(" ")}" fill="var(--panel)" stroke="var(--ink)" stroke-width="5" stroke-linejoin="round"/>`}
     <g id="ws-halo"></g>
     <g id="ws-links"></g><g id="ws-trail"></g>
-    <g>${p.items.map((i, n) => { const [x, y] = wsXY(i.x, i.y); if (i.kind === "room") return `<g class="${edit ? "ws-grab" : ""}" data-i="${n}" transform="translate(${x},${y})"><text text-anchor="middle" font-size="24" font-weight="700" fill="#1d2733" stroke="#fff" stroke-width="5" paint-order="stroke">${esc(i.name)}</text></g>`; return `<g class="${edit ? "ws-grab" : ""}" data-i="${n}" transform="translate(${x},${y})">
+    <g>${p.items.map((i, n) => { const [x, y] = wsXY(i.x, i.y); if (i.kind === "room" && WS.home) return ""; if (i.kind === "room") return `<g class="${edit ? "ws-grab" : ""}" data-i="${n}" transform="translate(${x},${y})"><text text-anchor="middle" font-size="24" font-weight="700" fill="#1d2733" stroke="#fff" stroke-width="5" paint-order="stroke">${esc(i.name)}</text></g>`; return `<g class="${edit ? "ws-grab" : ""}" data-i="${n}" transform="translate(${x},${y})">
       ${i.kind === "router" ? `<rect x="-11" y="-11" width="22" height="22" rx="4" fill="${WSK.router}"/>` : i.kind === "camera" ? `<path d="M0 -13 L12 10 L-12 10 Z" fill="${WSK.camera}"/>`
         : `<circle r="${i.kind === "thing" ? 7 : 11}" fill="${WSK[i.kind] || WSK.thing}" opacity="${edit ? 1 : .55}"/>`}
       <text y="-17" text-anchor="middle" font-size="17" fill="#1d2733" stroke="#fff" stroke-width="4" paint-order="stroke">${esc(i.id[0] === "n" && WS.nodes ? (WS.nodes.find(q => "n" + q.id === i.id) || {}).name || i.name : i.name)}</text></g>`; }).join("")}</g>
@@ -2066,7 +2078,6 @@ function wsRender() {
     g.onpointerup = () => { g.onpointermove = g.onpointerup = null; WS.drag = null; };
   });
   WS.num = byNum;
-  $("#ws-spot").innerHTML = p.spots.map(s => `<option>${esc(s.name)}</option>`).join("");
   $("#ws-add").style.display = $("#ws-label").style.display = edit ? "" : "none";
   if (edit) document.querySelectorAll("#ws-map [data-i]").forEach(g => g.ondblclick = () => {
     const i = p.items[+g.dataset.i]; if (i.kind !== "room" && i.kind !== "thing") return;
@@ -2075,33 +2086,92 @@ function wsRender() {
   if (edit) document.querySelectorAll("#ws-map [data-s]").forEach(g => g.ondblclick = () => {
     const s = p.spots[+g.dataset.s]; if (confirm(`Убрать место «${s.name}»? (сохранится по «Сохранить план»)`)) { p.spots.splice(+g.dataset.s, 1); wsRender(); } });
 }
+// ---- the home in 3D: its model (walls cut at the waist, as a doll's house), the boards, the person ----
+async function ws3d() {
+  const box = $("#ws-map"); if (WS.t3) return;
+  box.classList.add("three"); box.innerHTML = "";
+  const T = await import("/three.module.js"), h = WS.home, CUT = 1.15, [SX, SZ] = h.size;
+  const R = new T.WebGLRenderer({ antialias: true }); R.setPixelRatio(Math.min(2, devicePixelRatio)); box.appendChild(R.domElement);
+  const S = new T.Scene(); S.background = new T.Color("#eef1f4");
+  const cam = new T.PerspectiveCamera(38, 1, .1, 100), M = (c, o = {}) => new T.MeshLambertMaterial({ color: c, ...o });
+  S.add(new T.HemisphereLight(0xffffff, 0xd8d2c8, 2.7)); const sun = new T.DirectionalLight(0xffffff, 1.5); sun.position.set(-6, 14, 5); S.add(sun);
+  const flat = (o, hs, z0, z1, mat) => { const s = new T.Shape(o.map(c => new T.Vector2(c[0] - SX / 2, -(c[1] - SZ / 2)))); (hs || []).forEach(k => s.holes.push(new T.Path(k.map(c => new T.Vector2(c[0] - SX / 2, -(c[1] - SZ / 2))))));
+    const m = new T.Mesh(new T.ExtrudeGeometry(s, { depth: z1 - z0, bevelEnabled: false }), mat); m.rotation.x = -Math.PI / 2; m.position.y = z0; S.add(m); return m; };
+  const tint = ["#e7d7c1", "#cfe0e6", "#ead9d2", "#dfe3d3", "#dcd6ea", "#eee4cd", "#cfe3dc", "#e3dccf"];
+  h.outline.forEach(q => flat(q.o, null, -.12, -.005, M("#c9c3b8")));
+  h.rooms.forEach((r, i) => flat(r.poly, null, -.004, .004, M(tint[i % tint.length])));
+  h.walls.forEach(q => flat(q.o, q.h, 0, CUT, [M("#4a535f"), M("#f6f3ee")]));
+  h.windows.forEach(q => { flat(q.o, null, 0, .85, [M("#4a535f"), M("#f6f3ee")]); flat(q.o, null, .85, CUT, M("#8ec5ec", { transparent: true, opacity: .55 })); });
+  const label = (t, size, col) => { const c = document.createElement("canvas"), x = c.getContext("2d"), f = `600 ${48}px system-ui, sans-serif`; x.font = f; c.width = x.measureText(t).width + 24; c.height = 64; x.font = f; x.textBaseline = "middle"; x.lineWidth = 10; x.lineJoin = "round"; x.strokeStyle = "rgba(255,255,255,.92)"; x.strokeText(t, 12, 34); x.fillStyle = col; x.fillText(t, 12, 34);
+    const tx = new T.CanvasTexture(c); tx.colorSpace = T.SRGBColorSpace; const s = new T.Sprite(new T.SpriteMaterial({ map: tx, depthTest: false, transparent: true, toneMapped: false })); s.scale.set(size * c.width / 64, size, 1); s.renderOrder = 9; return s; };
+  h.rooms.forEach(r => { const s = label(r.name, .5, "#374151"); s.position.set(r.c[0] - SX / 2, .05, r.c[1] - SZ / 2); S.add(s); });
+  const at = (x, y) => [x * SX - SX / 2, y * SZ - SZ / 2], boards = {};
+  WS.plan.items.filter(i => i.kind !== "room" && i.kind !== "thing").forEach(i => { const [x, z] = at(i.x, i.y), g = new T.Group(); g.position.set(x, 0, z);
+    const b = new T.Mesh(i.kind === "router" ? new T.BoxGeometry(.3, .07, .2) : new T.SphereGeometry(.1, 20, 14), M(WSK[i.kind] || "#888", { emissive: WSK[i.kind] || "#888", emissiveIntensity: .25 })); b.position.y = 1.2; g.add(b);
+    const pole = new T.Mesh(new T.CylinderGeometry(.012, .012, 1.2), M("#9aa3ad")); pole.position.y = .6; g.add(pole);
+    const n = i.id[0] === "n" && WS.nodes && (WS.nodes.find(q => "n" + q.id === i.id) || {}).name || i.name, s = label(n, .36, i.kind === "router" ? "#9a6612" : "#1f5fa8"); s.position.y = 1.5; g.add(s);
+    const halo = new T.Mesh(new T.CircleGeometry(1, 48), new T.MeshBasicMaterial({ color: "#e08a2b", transparent: true, opacity: 0, depthWrite: false })); halo.rotation.x = -Math.PI / 2; halo.position.y = .02; g.add(halo);
+    S.add(g); boards[i.id] = { halo, ball: b, to: 0, now: 0 }; });
+  const man = new T.Group(), body = new T.Mesh(new T.CapsuleGeometry(.2, .75, 8, 20), M("#2f6fd0")), head = new T.Mesh(new T.SphereGeometry(.17, 24, 18), M("#2f6fd0")), ring = new T.Mesh(new T.RingGeometry(.3, .42, 48), new T.MeshBasicMaterial({ color: "#2f6fd0", transparent: true, opacity: .55, depthWrite: false }));
+  body.position.y = .72; head.position.y = 1.55; ring.rotation.x = -Math.PI / 2; ring.position.y = .03; man.add(body, head, ring); man.visible = false; S.add(man);
+  const real = new T.Mesh(new T.RingGeometry(.36, .46, 48), new T.MeshBasicMaterial({ color: "#3fa35a" })); real.rotation.x = -Math.PI / 2; real.position.y = .05; real.visible = false; S.add(real);
+  const lines = new T.Group(); S.add(lines);
+  const V = { az: -.12, el: 1.08, r: 21 * Math.max(1, 1.15 * box.clientHeight / Math.max(box.clientWidth, 1)), x: 0, z: .2 }; let drag = null, run = true, want = null;
+  const el = R.domElement, pts = new Map();
+  el.oncontextmenu = e => e.preventDefault();
+  el.onpointerdown = e => { el.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); drag = { pan: e.button === 2 || e.shiftKey || pts.size > 1, d: 0 }; };
+  el.onpointerup = el.onpointercancel = e => { pts.delete(e.pointerId); if (!pts.size) drag = null; };
+  el.onpointermove = e => { const q = pts.get(e.pointerId); if (!q || !drag) return; const dx = e.clientX - q[0], dy = e.clientY - q[1];
+    if (pts.size === 2) { const o = [...pts].find(([k]) => k !== e.pointerId)[1], a = Math.hypot(q[0] - o[0], q[1] - o[1]), b = Math.hypot(e.clientX - o[0], e.clientY - o[1]); V.r = Math.min(40, Math.max(3, V.r * a / Math.max(b, 1))); }
+    if (drag.pan) { const k = V.r / 700, c = Math.cos(V.az), s = Math.sin(V.az); V.x -= (dx * c + dy * s) * k; V.z -= (-dx * s + dy * c) * k; }
+    else { V.az -= dx * .006; V.el = Math.min(1.55, Math.max(.2, V.el + dy * .005)); }
+    pts.set(e.pointerId, [e.clientX, e.clientY]); };
+  el.onwheel = e => { e.preventDefault(); V.r = Math.min(40, Math.max(3, V.r * (1 + Math.sign(e.deltaY) * .09))); };
+  const loop = () => { if (!run) return; requestAnimationFrame(loop);
+    const w = box.clientWidth, hh = box.clientHeight; if (!w || !hh) return; if (el.width !== Math.round(w * R.getPixelRatio()) || el.height !== Math.round(hh * R.getPixelRatio())) { R.setSize(w, hh, false); cam.aspect = w / hh; cam.updateProjectionMatrix(); }
+    cam.position.set(V.x + V.r * Math.cos(V.el) * Math.sin(V.az), V.r * Math.sin(V.el), V.z + V.r * Math.cos(V.el) * Math.cos(V.az)); cam.lookAt(V.x, 0, V.z);
+    for (const b of Object.values(boards)) { b.now += .12 * (b.to - b.now); b.halo.material.opacity = .42 * b.now; const k = .35 + 1.1 * b.now; b.halo.scale.set(k, k, k); b.ball.material.emissiveIntensity = .25 + .9 * b.now; }
+    if (want) { man.position.x += .1 * (want[0] - man.position.x); man.position.z += .1 * (want[1] - man.position.z); }
+    ring.scale.setScalar(1 + .12 * Math.sin(performance.now() / 350)); R.render(S, cam); };
+  WS.t3 = { stop() { run = false; R.dispose(); box.innerHTML = ""; }, paint(r, g, glow, sure) {
+    for (const [id, b] of Object.entries(boards)) b.to = id[0] === "n" ? Math.max(0, Math.min(1, ((glow[id.slice(1)] || 0) - 1.8) / 4)) : 0;
+    if (g) { const q = at(g.x, g.y); if (!man.visible) man.position.set(q[0], 0, q[1]); want = q; man.visible = true; [body, head].forEach(m => { m.material.transparent = sure < 1; m.material.opacity = sure; }); } else { man.visible = false; want = null; }
+    real.visible = !!r.truth; if (r.truth) { const q = at(r.truth.x, r.truth.y); real.position.x = q[0]; real.position.z = q[1]; }
+    lines.clear(); if ($("#ws-lines").checked) { const seen = {}; for (const [k, v] of Object.entries(r.links || {})) { const [a, b] = k.split(">"), id = [a, b].sort().join("-"); if (!seen[id] || seen[id].m < v.motion) seen[id] = { a, b, m: v.motion }; }
+      const it = n => WS.plan.items.find(i => i.id === "n" + n || i.id === "t" + n);
+      for (const l of Object.values(seen)) { const A = it(l.a), B = it(l.b); if (!A || !B) continue; const p = at(A.x, A.y), q = at(B.x, B.y), k = Math.max(0, Math.min(1, (l.m - 1.2) / 5));
+        lines.add(new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(p[0], 1.2, p[1]), new T.Vector3(q[0], 1.2, q[1])]), new T.LineBasicMaterial({ color: k > .35 ? "#d9822b" : "#4d8fd6", transparent: true, opacity: .25 + .7 * k }))); } } } };
+  loop();
+}
 function wsPaint(r) {
   const p = WS.plan, G = r.guess, L = r.links || {}, g = G && G.x != null && G.here > .5 ? G : null;
   // the links: the pair's two directions as one line, brighter when the channel bends
   const seen = {};
   for (const [k, v] of Object.entries(L)) { const [a, b] = k.split(">"), id = [a, b].sort().join("-"); if (!seen[id] || seen[id].motion < v.motion) seen[id] = { a, b, motion: v.motion, rate: v.rate }; }
-  $("#ws-links").innerHTML = !$("#ws-lines").checked ? "" : Object.values(seen).map(l => { const A = WS.num(l.a), B = WS.num(l.b); if (!A || !B) return "";
+  const svg = !!$("#ws-links");
+  if (svg) $("#ws-links").innerHTML = !$("#ws-lines").checked ? "" : Object.values(seen).map(l => { const A = WS.num(l.a), B = WS.num(l.b); if (!A || !B) return "";
     const [x1, y1] = wsXY(A.x, A.y), [x2, y2] = wsXY(B.x, B.y), m = Math.max(0, Math.min(1, (l.motion - 1.2) / 5));
     return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${m > .35 ? "#d9822b" : "var(--accent)"}" stroke-opacity="${(.12 + .6 * m).toFixed(2)}" stroke-width="${(1.5 + 7 * m).toFixed(1)}"/>`; }).join("");
   // a board glows when the channel it hears bends: somebody moves about it
   const glow = {};
   for (const [k, v] of Object.entries(L)) { const b = k.split(">")[1]; if (v.rate >= 5) glow[b] = Math.max(glow[b] || 0, v.motion); }
-  $("#ws-halo").innerHTML = Object.entries(glow).map(([b, m]) => { const B = p.items.find(i => i.id === "n" + b); if (!B) return ""; const [x, y] = wsXY(B.x, B.y), q = Math.max(0, Math.min(1, (m - 1.8) / 4));
+  if (svg) $("#ws-halo").innerHTML = Object.entries(glow).map(([b, m]) => { const B = p.items.find(i => i.id === "n" + b); if (!B) return ""; const [x, y] = wsXY(B.x, B.y), q = Math.max(0, Math.min(1, (m - 1.8) / 4));
     return q > 0 ? `<circle cx="${x}" cy="${y}" r="${30 + 70 * q}" fill="#d9822b" opacity="${(.12 + .28 * q).toFixed(2)}"/>` : ""; }).join("");
   if (g) { WS.trail.push([g.x, g.y, r.t]); WS.trail = WS.trail.filter(q => r.t - q[2] < 12); }
-  $("#ws-trail").innerHTML = WS.trail.map(q => { const [x, y] = wsXY(q[0], q[1]), a = 1 - (r.t - q[2]) / 12; return `<circle cx="${x}" cy="${y}" r="${4 + 4 * a}" fill="var(--accent)" opacity="${(.35 * a).toFixed(2)}"/>`; }).join("");
+  if (svg) $("#ws-trail").innerHTML = WS.trail.map(q => { const [x, y] = wsXY(q[0], q[1]), a = 1 - (r.t - q[2]) / 12; return `<circle cx="${x}" cy="${y}" r="${4 + 4 * a}" fill="var(--accent)" opacity="${(.35 * a).toFixed(2)}"/>`; }).join("");
   const far = G ? G.far : null, sure = g && far < 3.8 ? 1 : g && far < 6 ? .6 : .3;
   if (!g) WS.pos = null;
   // one dot for one person: smoothed, fading when the channel is unlike anything learnt
   if (g) { WS.pos = WS.pos ? [WS.pos[0] + .5 * (g.x - WS.pos[0]), WS.pos[1] + .5 * (g.y - WS.pos[1])] : [g.x, g.y]; }
   // the person where the SENSORS say (the camera has no part in it), its name is the nearest place
-  $("#ws-dot").innerHTML = g && WS.pos ? (() => { const [x, y] = wsXY(WS.pos[0], WS.pos[1]); return `<g transform="translate(${x},${y})" opacity="${sure}">
+  if (WS.t3) WS.t3.paint(r, g, glow, sure);
+  if (svg) $("#ws-dot").innerHTML = g && WS.pos ? (() => { const [x, y] = wsXY(WS.pos[0], WS.pos[1]); return `<g transform="translate(${x},${y})" opacity="${sure}">
     <ellipse cx="0" cy="4" rx="52" ry="30" fill="var(--accent)" opacity=".16"/>
     <path d="M-26 2 q0 -26 26 -26 q26 0 26 26 l0 8 q-26 12 -52 0 Z" fill="var(--accent)" stroke="var(--panel)" stroke-width="4"/>
     <circle cx="0" cy="-42" r="17" fill="var(--accent)" stroke="var(--panel)" stroke-width="4"/></g>`; })() : "";
-  if (r.truth) { const [x, y] = wsXY(r.truth.x, r.truth.y); $("#ws-truth-g").innerHTML = `<circle cx="${x}" cy="${y}" r="25" fill="none" stroke="#3fa35a" stroke-width="5"/>`;
+  if (r.truth) { const [x, y] = wsXY(r.truth.x, r.truth.y); if (svg) $("#ws-truth-g").innerHTML = `<circle cx="${x}" cy="${y}" r="25" fill="none" stroke="#3fa35a" stroke-width="5"/>`;
     if (g) { WS.errs.push(Math.hypot((WS.pos[0] - r.truth.x) * (p.aspect || 2), WS.pos[1] - r.truth.y)); WS.errs = WS.errs.slice(-150); } }
-  else $("#ws-truth-g").innerHTML = "";
+  else if (svg) $("#ws-truth-g").innerHTML = "";
   const med = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : null, e = med(WS.errs);
   const near = WS.pos && p.spots.length ? p.spots.reduce((b, s) => { const d = Math.hypot((s.x - WS.pos[0]) * (p.aspect || 2), s.y - WS.pos[1]); return !b || d < b.d ? { d, n: s.name } : b; }, null) : null;
   $("#ws-side").innerHTML = `<div class="big">${!r.model ? "места не выучены" : !G ? "мало данных" : far >= 6 ? "не узнаю картину" : !g ? "никого" : esc(near ? near.n : "—")}</div>
@@ -2189,13 +2259,13 @@ async function wsPoll() {
 }
 $("#ws-open").onclick = async () => {
   $("#ws").hidden = false;
-  try { WS.plan = await api("/api/sense/plan"); WS.trail = []; WS.errs = []; WS.pos = null; wsRender(); wsNodes(); wsPoll(); } catch (e) { toast(e.message); }
+  try { WS.plan = await api("/api/sense/plan"); WS.home = await api("/api/sense/home").catch(() => null); WS.nodes = await api("/api/sense/nodes").catch(() => null); WS.trail = []; WS.errs = []; WS.pos = null; wsRender(); wsNodes(); wsPoll(); } catch (e) { toast(e.message); }
 };
-$("#ws-close").onclick = () => { $("#ws").hidden = true; clearTimeout(WS.timer); };
-$("#ws-photo").onchange = () => { if (WS.plan) wsRender(); };
+$("#ws-close").onclick = () => { $("#ws").hidden = true; clearTimeout(WS.timer); if (WS.t3) { WS.t3.stop(); WS.t3 = null; } };
+$("#ws-3d").onchange = () => { if (WS.plan) wsRender(); };
 $("#ws-edit").onchange = () => { if (WS.plan) wsRender(); };
 $("#ws-truth").onchange = () => { WS.errs = []; };
-$("#ws-save").onclick = async () => { try { WS.plan = await api("/api/sense/plan", WS.plan); wsRender(); await api("/api/sense/train", {}); toast("План сохранён, карта пересчитывается (минуту-две)"); } catch (e) { toast(e.message); } };
+$("#ws-save").onclick = async () => { try { WS.plan = await api("/api/sense/plan", WS.plan); if (WS.t3) { WS.t3.stop(); WS.t3 = null; } wsRender(); await api("/api/sense/train", {}); toast("План сохранён, карта пересчитывается (минуту-две)"); } catch (e) { toast(e.message); } };
 $("#ws-label").onclick = () => { const n = prompt("Название комнаты:"); if (n && n.trim()) { WS.plan.items.push({ id: "r" + Date.now().toString(36), name: n.trim(), kind: "room", x: .5, y: .5 }); wsRender(); } };
 $("#ws-add").onclick = () => { const n = prompt("Название места (диван, полка…)"); if (n && n.trim()) { WS.plan.spots.push({ name: n.trim(), x: .5, y: .5, f: null }); wsRender(); } };
 $("#ws-rec").onclick = async () => {

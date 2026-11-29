@@ -13,7 +13,7 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
     POST /stop                          ends the recording, what was got is kept
     GET  /recordings                    the files (+ which have poses)
     GET/POST /plan                      the home's plan (position.py; POST with the rev it was read at)
-    GET  /flat/top.png, /flat/lines.png the home from above (DATA/flat, made from a scan; plan.json "bg" names its size)
+    GET  /home                          the home's clean model (DATA/flat/home.json, metres, made from a scan)
     POST /train {"files"?}              learn the positions from recordings with poses (all of them)
     GET  /position?truth=1              where the person is now; truth: the camera's word next to it
 
@@ -495,13 +495,14 @@ async def plan_post(request: Request):
     return plan()
 
 
-@app.get("/flat/{name}.png")
-def flat_png(name: str):
-    from fastapi.responses import FileResponse
-    p = os.path.join(DATA, "flat", f"{name}.png")
-    if name not in ("top", "lines") or not os.path.exists(p):
-        raise HTTPException(404, "no picture")
-    return FileResponse(p, media_type="image/png", headers={"Cache-Control": "max-age=300"})
+@app.get("/home")
+def home_get():
+    """rooms [{name, poly, area, c}], walls / lintels / windows [{o: outline, h: holes}], doors [{a, b, leaf}], metres."""
+    try:
+        with open(os.path.join(DATA, "flat", "home.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        raise HTTPException(404, "no model")
 
 
 @app.post("/train")
