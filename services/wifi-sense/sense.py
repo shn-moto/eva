@@ -104,7 +104,7 @@ class Live:
         self.raw.append((t, x))
         r = self.b.add(x)
         self.seen += 1
-        if self.seen >= 150:
+        if self.seen >= 600:                       # the floor is not found yet after a restart: everything looked a burst
             self.ratios.append((t, r))
             self.motion += .15 * (r - self.motion)
 
