@@ -108,13 +108,13 @@ class Live:
             self.ratios.append((t, r))
             self.motion += .15 * (r - self.motion)
 
-    def flash(self, now):
-        x = [r for t, r in self.ratios if now - t < rooms.FLASH]
-        return float(np.mean(x)) if len(x) >= 3 else 0.0
-
-    def motion_now(self, now, w=rooms.W):
-        x = [(t, v) for t, v in self.raw if now - t < w]
-        return rooms.move(np.array([t for t, _ in x]), np.array([v for _, v in x]), now - w, now) if len(x) >= 8 else np.nan
+    def numbers(self, now):
+        r = [r for t, r in self.ratios if now - t < rooms.FLASH]
+        x = [(t, v) for t, v in self.raw if now - t < rooms.W]
+        if len(x) < 8:
+            return [np.nan] * 3
+        t, v = np.array([t for t, _ in x]), np.array([v for _, v in x])
+        return rooms.numbers(float(np.mean(r)) if len(r) >= 2 else 0, rooms.move(t, v, now - rooms.FAST, now), rooms.move(t, v, now - rooms.W, now))
 
     def shape(self, now):
         """The mean shape of the last second, None - too few frames."""
@@ -614,10 +614,8 @@ def room_watch():
         try:
             now = time.time()
             with LOCK:
-                f = np.array([LINKS[k].motion_now(now) if k in LINKS else np.nan for k in m.links])
-                q = np.array([LINKS[k].motion_now(now, rooms.FAST) if k in LINKS else np.nan for k in m.links])
-                fl = [LINKS[k].flash(now) if k in LINKS else 0.0 for k in m.links]
-            POS["room"] = m.step(f, now, q, fl)
+                f = [LINKS[k].numbers(now) if k in LINKS else [np.nan] * 3 for k in m.links]
+            POS["room"] = m.step(f, now)
         except Exception as e:
             POS["error"] = str(e)[:150]
 

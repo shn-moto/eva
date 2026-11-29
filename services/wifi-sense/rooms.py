@@ -1,30 +1,29 @@
-"""In which place of the home somebody moves: how much each link's channel moves, against its own noise.
+"""In which places of the home somebody moves: a small network over ALL the links at once, every place on its own.
 
-The still shape of the channel remembered the recording, not the room: learnt in one recording it told the
-halves of a recording apart by 100 % and then showed a man of one room in another (2026-11-29). Motion is a thing
-of now - the link next to him bends, the others do not - and it does not drift with the furniture or the night.
+The still shape of the channel remembered the recording, not the room (a man of one room was shown in another,
+2026-11-29), so only motion is looked at: a thing of now, the link next to him bends, the others do not. A rule of
+one link a room failed where links cross: the kids' room answered to the next one, and had four links of its own.
 
     move(t, shapes, lo, hi)   the link's motion in a window: log(slow change / frame to frame noise); ~0 = quiet
-    Rooms.learn(recordings)   recordings made AT a place (40 s of walking about it), empty ones = the quiet
-    Rooms.step(features, now) -> {place: {"moving", "level" 1 .. 0, "ago"}}: EVERY place on its own, several at once -
-                              people walk all over the home, one «where is the person» is a wrong question
-                              (2026-11-29). A place's share in what moves: the links' motions taken apart into the
-                              places' own patterns, none negative (act 1 = as when it was recorded)."""
+    Bend                      its bend against its quiet floor, frame by frame: one wave of a hand
+    Rooms.learn(recordings)   recordings made AT a place (90 s of walking about it), None = nobody at home
+    Rooms.step(features, now) -> {place: {"moving", "level" 1 .. 0, "ago"}}: several at once - people walk all over
+                              the home, one «where is the person» is a wrong question
+
+The network sees three numbers a link (bend over FLASH, motion over FAST and W), each against its own quiet. It is
+taught on mixtures made of the recordings: any set of places together (the larger motion link by link), weaker and
+only just begun motions, links that are silent. A place's answer is its own, so the sum of people is not asked."""
 import numpy as np
 
-W = 3.0                       # s of a window
-FAST = 1.5                    # s: the beginning of a motion is looked for in a shorter one too
-BURST, FLASH = 2.2, .4        # a link's bend against its quiet floor over FLASH s: one wave of a hand is this (the circle
-                              # on the page); its place lights up by it alone, no window to wait for (2026-11-29)
-QUIET = .35                   # a window whose strongest links move less than this tells nothing
-FLOOR = .22                   # the spread of a quiet link's number, at least
-ON, SIGMA = .5, 2.5           # a place's share in its recorded motion that is motion: ON, or less where its own links
-                              # answer so loudly that SIGMA of their noise is less (a fidget of a sitting man)
-FALL = 2.0                    # s: a figure comes at once (the user, 2026-11-29) and the share falls slowly
-FADE = 45.0                   # s: the figure fades away after the last motion, to nothing (the user, 2026-11-29)
-NEAR = 10.0                   # s: a place that moved so lately may be what a neighbour's link answers to
+W, FAST, FLASH = 3.0, 1.5, .4  # s: the windows of the three numbers
+ON, OFF = .65, .4             # the network's word: moving above, quiet below
+RISE, FALL = .25, 2.0         # s: a figure comes at once (the user, 2026-11-29); one lone sample is no motion
+FADE = 45.0                   # s: the figure fades away after the last motion, to nothing
 LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT of a place's last motion = he went
-                              #    over there: the place he left fades in STAY
+#                               over there: the place he left fades in STAY
+ACTIVE = 5.0                  # a window of a place's recording counts as motion when some link is so far off its quiet
+QUIET = 4.5                   # a mixture's weaker motion is taught as none
+NETS, HIDDEN, MIXED = 5, 12, 14000
 
 
 def move(t, a, lo, hi):
@@ -61,133 +60,136 @@ class Bend:
         return self.ratio
 
 
-def flashes(t, a, step=.2):
-    """The link's bend ratio over FLASH s, all along a recording (its first seconds, the floor unknown yet, left out)."""
-    q = Bend()
-    r = np.array([q.add(x) for x in a])
-    out = [r[(t > c - FLASH) & (t <= c)] for c in np.arange(t[0] + 8, t[-1], step)]
-    return np.array([x.mean() for x in out if len(x) >= 3])
+def numbers(flash, fast, slow):
+    """One link's three numbers; flash: the mean bend ratio over FLASH, 0 - unknown."""
+    return [np.log(max(flash, .3)) if flash else np.nan, fast, slow]
 
 
-def strength(f):
-    """How much moves at all: the mean of the two strongest links."""
-    v = np.sort(f[np.isfinite(f)])
-    return float(v[-2:].mean()) if len(v) else 0.0
+def features(L, links, step=.2):
+    """-> (times from the beginning, windows x links x 3) of a recording, NaN - the link was not heard."""
+    a, b = min(v[0][0] for v in L.values()) + 8, max(v[0][-1] for v in L.values())
+    T = np.arange(a, b, step)
+    X = np.full((len(T), len(links), 3), np.nan)
+    for j, k in enumerate(links):
+        if k not in L:
+            continue
+        t, x = L[k]
+        q = Bend()
+        r = np.array([q.add(v) for v in x])
+        for i, c in enumerate(T):
+            s = r[(t > c - FLASH) & (t <= c)]
+            X[i, j] = numbers(s.mean() if len(s) >= 2 else 0, move(t, x, c - FAST, c), move(t, x, c - W, c))
+    return T - T[0] if len(T) else T, X
+
+
+def net_make(X, Y, rng, rounds=1500, lr=.01, l2=2e-4):
+    d, o = X.shape[1], Y.shape[1]
+    p = [rng.normal(0, 1 / np.sqrt(d), (d, HIDDEN)), np.zeros(HIDDEN), rng.normal(0, 1 / np.sqrt(HIDDEN), (HIDDEN, o)), np.zeros(o)]
+    m, v = [0 * q for q in p], [0 * q for q in p]
+    for t in range(1, rounds + 1):
+        i = rng.integers(0, len(X), 256)
+        h = np.tanh(X[i] @ p[0] + p[1])
+        g = (1 / (1 + np.exp(-(h @ p[2] + p[3]))) - Y[i]) / len(i)
+        gh = g @ p[2].T * (1 - h ** 2)
+        G = [X[i].T @ gh + l2 * p[0], gh.sum(0), h.T @ g + l2 * p[2], g.sum(0)]
+        for k in range(4):
+            m[k] = .9 * m[k] + .1 * G[k]
+            v[k] = .999 * v[k] + .001 * G[k] ** 2
+            p[k] = p[k] - lr * (m[k] / (1 - .9 ** t)) / (np.sqrt(v[k] / (1 - .999 ** t)) + 1e-8)
+    return p
+
+
+def net_ask(p, X):
+    return 1 / (1 + np.exp(-(np.tanh(X @ p[0] + p[1]) @ p[2] + p[3])))
+
+
+def squash(Z):
+    return (np.sign(Z) * np.log1p(np.abs(Z))).reshape(len(Z), -1)
+
+
+def mix(pools, places, n, rng, quiet):
+    """Moments of the home made of the recordings' windows -> (inputs, which places move)."""
+    shape = next(iter(pools.values())).shape[1:]
+    X, Y = np.zeros((n,) + shape), np.zeros((n, len(places)))
+    for i in range(n):
+        Z = np.full(shape, -9.0)
+        for k, p in enumerate(places):
+            if rng.random() > .35 or not len(pools[p]):
+                continue
+            z = pools[p][rng.integers(len(pools[p]))] * (1 if rng.random() < .5 else rng.uniform(.5, 1))
+            if rng.random() < .3:                      # only just begun: the longer windows know little of it yet
+                z = z * np.array([1, rng.uniform(.2, 1), rng.uniform(0, .8)])
+            Z = np.maximum(Z, z)
+            Y[i, k] = z.max() > QUIET
+        Z = np.maximum(Z, rng.normal(0, 1.2, shape))
+        if len(quiet):                             # the real quiet, not only the drawn one
+            Z = np.maximum(Z, quiet[rng.integers(len(quiet))])
+        Z[rng.random(shape[0]) < .06] = 0              # a link that is silent now
+        X[i] = Z
+    return squash(X), Y
 
 
 class Rooms:
-    def __init__(self, links, base, spread, places, means, level=None, leak=None):
-        self.links, self.base, self.spread, self.places, self.means = links, base, spread, places, means
-        self.act, self.on, self.last, self.at = np.zeros(len(places)), np.zeros(len(places), bool), [None] * len(places), None
-        self.fade, self.level = [FADE] * len(places), np.zeros(len(places))
-        loud = np.linalg.norm(np.maximum(means - base, 0) / spread, axis=1)
-        self.need = np.clip(SIGMA / np.maximum(loud, 1e-6), .25, ON)
-        # the links a place is told by: the loudest and those near it
-        A = np.maximum(means - base, 0) / spread
-        self.own = [np.where(v >= max(.8, .5 * v.max()))[0] for v in A]
-        # a burst of a link is one above its level; above its leak while the place it leaks from is alive: a figure stood
-        # in an empty room as long as somebody sat in the next one (2026-11-29)
-        self.ceil = np.full(len(links), BURST) if level is None else np.array(level)
-        self.leak = np.full((len(places), len(links)), BURST) if leak is None else np.array(leak)
+    def __init__(self, links, base, spread, places, nets):
+        self.links, self.base, self.spread, self.places, self.nets = links, base, spread, places, nets
+        n = len(places)
+        self.act, self.on, self.last, self.at = np.zeros(n), np.zeros(n, bool), [None] * n, None
+        self.fade, self.level = [FADE] * n, np.zeros(n)
+
+    def norm(self, X):
+        Z = (X - self.base) / self.spread
+        return np.where(np.isfinite(Z), np.clip(Z, -2, 25), 0)
 
     @classmethod
-    def learn(cls, recs, step=.5):
+    def learn(cls, recs):
         """recs: [(place or None, {link: (t, shapes)})] -> (Rooms, report)"""
+        rng = np.random.default_rng(1)
         links = sorted(set().union(*[set(L) for _, L in recs]))
-        rows = []
-        for n, (place, L) in enumerate(recs):
-            if not L:
-                continue
-            a, b = min(v[0][0] for v in L.values()), max(v[0][-1] for v in L.values())
-            for c in np.arange(a, b - W, step):
-                f = np.array([move(*L[k], c, c + W) if k in L else np.nan for k in links])
-                rows.append((n, place, (c - a) / max(b - a, 1), f))
-        X = np.array([r[3] for r in rows])
-        # a link heard through one recording is enough: a node that moved has only the newer ones
-        src = np.array([r[0] for r in rows])
-        ok = np.max([np.isfinite(X[src == n]).mean(0) for n in set(src)], 0) > .5
-        links, X = [k for k, o in zip(links, ok) if o], X[:, ok]
         if not links:
             raise ValueError("ни одной живой линии в записях")
-        act = np.array([strength(f) > QUIET for f in X])
-        P = np.array([r[1] or "" for r in rows])
-        quiet = X[~act] if (~act).sum() > 10 else np.sort(X, 0)[:max(5, len(X) // 5)]
-        base, spread = [], []
-        for k in range(X.shape[1]):
-            v = quiet[:, k][np.isfinite(quiet[:, k])]
-            if len(v) < 5:
-                v = np.sort(X[:, k][np.isfinite(X[:, k])])
-                v = v[:max(5, len(v) // 5)]
-            base.append(np.median(v))
-            spread.append(max(v.std(), FLOOR))
-        base, spread = np.array(base), np.array(spread)
-        places = [str(p) for p in dict.fromkeys(P) if p and (act & (P == p)).sum() >= 4]
+        R = [(p, *features(L, links)) for p, L in recs if L]
+        A = np.concatenate([X for _, _, X in R])
+        base, spread = np.zeros(A.shape[1:]), np.ones(A.shape[1:])
+        for j in np.ndindex(*base.shape):
+            v = np.sort(A[(slice(None),) + j][np.isfinite(A[(slice(None),) + j])])
+            v = v[:max(20, int(len(v) * .4))]
+            if len(v):
+                base[j], spread[j] = np.median(v), max(v.std(), .15)
+        r = cls(links, base, spread, [], [])
+        rows = [(p, T, Z, np.sort(Z.max(2), 1)[:, -1] > ACTIVE) for p, T, Z in [(p, T, r.norm(X)) for p, T, X in R]]
+        count = {p: int(sum(m.sum() for q, _, _, m in rows if q == p)) for p in dict.fromkeys(p for p, *_ in rows if p)}
+        places = [str(p) for p, n in count.items() if n >= 15]
         if not places:
             raise ValueError("в записях мест не видно движения")
-        half = np.array([r[2] for r in rows])
 
-        rec = np.array([r[0] for r in rows])
+        def teach(part, nets):
+            pools = {p: np.concatenate([Z[m & part(T)] for q, T, Z, m in rows if q == p]) for p in places}
+            return [net_make(*mix(pools, places, MIXED, rng, quiet), rng) for _ in range(nets)]
+        quiet = np.concatenate([Z[~m] for _, _, Z, m in rows])
 
-        def fit(use):
-            """A place's pattern: the median of its moving windows; with several recordings the least of them, link
-            by link - a neighbour who walked during one of them is not in the other."""
-            out = []
-            for p in places:
-                per = [np.nanmedian(np.where(np.isfinite(X), X, base)[m], 0) for n in set(rec[P == p]) if (m := use & act & (P == p) & (rec == n)).sum() >= 3]
-                out.append(np.min(per, 0) if per else base)
-            return np.array(out)
-        # each place learnt on its first half, asked on the second
-        right = {}
-        M = fit(half < .5)
-        for p in places:
-            q = X[(half > .58) & act & (P == p)]
-            if len(q):
-                r = cls(links, base, spread, places, M)
-                right[p] = round(float(np.mean([int(np.argmax(r.shares(f))) == places.index(p) for f in q])), 2)
-        rep = {"places": {p: int((act & (P == p)).sum()) for p in places}, "right": right, "links": len(links), "windows": len(X),
-               "weak": sorted({str(r) for r in P if r} - set(places))}
-        r = cls(links, base, spread, places, fit(half <= 1))
-        for i, k in enumerate(links):
-            by = {}
-            for pl, L in recs:
-                if k in L and len(L[k][0]) >= 250 and len(q := flashes(*L[k])) > 20:
-                    by.setdefault(pl, []).append(q)
-            for n, p in enumerate(places):
-                if p in by:
-                    r.leak[n, i] = max(BURST, min(np.percentile(q, 97) for q in by[p]))
-            strange = [np.percentile(q, 99) for pl, v in by.items() for q in v if not any(pl == p and i in r.own[n] for n, p in enumerate(places))]
-            if strange:
-                r.ceil[i] = max(BURST, min(strange))
-        rep["burst"] = {p: {links[i]: {"": round(float(r.ceil[i]), 1), **{q: round(float(r.leak[n, i]), 1) for n, q in enumerate(places) if q != p}}
-                            for i in r.own[k]} for k, p in enumerate(places)}
-        return r, rep
+        # each place learnt on the first halves of its recordings, asked on the second ones: it and nobody else
+        half, right = teach(lambda T: T < .5 * T[-1], 2), {}
+        for k, p in enumerate(places):
+            Z = np.concatenate([Z[m & (T > .56 * T[-1])] for q, T, Z, m in rows if q == p])
+            if len(Z):
+                y = np.mean([net_ask(n, squash(Z)) for n in half], 0) > .5
+                right[p] = round(float((y[:, k] & (y.sum(1) == 1)).mean()), 2)
+        r = cls(links, base, spread, places, teach(lambda T: T >= 0, NETS))
+        return r, {"places": count, "right": right, "links": len(links), "windows": len(A), "weak": sorted(set(count) - set(places))}
 
     def shares(self, f):
-        """The places' shares in the motion f: non-negative least squares over the measured links, a sparse one
-        (a little of every place is dearer than one place whole)."""
-        got = np.isfinite(f)
-        A = np.maximum((self.means - self.base)[:, got], 0) / self.spread[got]
-        A = np.where(A < .8, 0, A)                # a link that hardly answers to a place says nothing of it
-        y = np.maximum(f[got] - self.base[got], 0) / self.spread[got]
-        n = len(self.places)
-        G, h, x = A @ A.T, A @ y - .6, np.zeros(n)
-        for _ in range(60):
-            for k in range(n):
-                if G[k, k] > 1e-6:
-                    x[k] = max(0.0, (h[k] - G[k] @ x + G[k, k] * x[k]) / G[k, k])
-        return np.minimum(x, 2.0)
+        """The network's word of each place. f: links x 3 (numbers())."""
+        x = squash(self.norm(np.asarray(f, float))[None])
+        return np.mean([net_ask(n, x)[0] for n in self.nets], 0)
 
-    def step(self, f, now, quick=None, flash=None):
-        """f: the links' motions in W; quick: in FAST; flash: their bend ratios over FLASH."""
-        dt = .5 if self.at is None else min(2.0, max(.05, now - self.at))
+    def step(self, f, now):
+        dt = .1 if self.at is None else min(2.0, max(.02, now - self.at))
         self.at = now
-        got = self.shares(f) if quick is None else np.maximum(self.shares(f), self.shares(quick))
-        self.act += np.minimum(1.0, dt / np.where(got > self.act, 1e-3, FALL)) * (got - self.act)
-        lively = [n for n in range(len(self.places)) if self.last[n] is not None and now - self.last[n] < NEAR]
+        got = self.shares(f)
+        self.act += np.minimum(1.0, dt / np.where(got > self.act, RISE, FALL)) * (got - self.act)
         out, was = {}, [v > 0 for v in self.level]
         for k, p in enumerate(self.places):
-            hit = flash is not None and any(flash[i] > max([self.ceil[i]] + [self.leak[n, i] for n in lively if n != k]) for i in self.own[k])
-            self.on[k] = hit or self.act[k] > self.need[k] * (.5 if self.on[k] else 1)
+            self.on[k] = self.act[k] > (OFF if self.on[k] else ON)
             if self.on[k]:
                 self.last[k], self.fade[k] = now, FADE
                 if not was[k]:                     # it was empty: somebody came, perhaps from a place just gone quiet
@@ -202,8 +204,9 @@ class Rooms:
         return out
 
     def dump(self):
-        return {"links": self.links, "base": self.base.tolist(), "spread": self.spread.tolist(), "places": self.places, "means": self.means.tolist(), "level": self.ceil.tolist(), "leak": self.leak.tolist()}
+        return {"links": self.links, "base": self.base.tolist(), "spread": self.spread.tolist(), "places": self.places,
+                "nets": [[q.tolist() for q in n] for n in self.nets]}
 
     @classmethod
     def restore(cls, d):
-        return cls(d["links"], np.array(d["base"]), np.array(d["spread"]), d["places"], np.array(d["means"]), d.get("level"), d.get("leak"))
+        return cls(d["links"], np.array(d["base"]), np.array(d["spread"]), d["places"], [[np.array(q) for q in n] for n in d["nets"]])

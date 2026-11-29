@@ -97,7 +97,7 @@ def load_recording(p):
     links = {}
     for k in {n.split("/")[0] for n in d.files if ">" in n}:
         t, a = d[k + "/t"], d[k + "/amp"].astype(np.float32)
-        if len(t) / max(1, t[-1] - t[0]) > 8:
+        if len(t) >= 60 and len(t) / max(1, t[-1] - t[0]) > 3:
             links[k] = (t, a / np.maximum(a.mean(1, keepdims=True), 1))
     place = str(d["place"]) if "place" in d.files else None
     return (links, d["pose/t"], d["pose/kp"], place) if "pose/kp" in d.files else (links, None, None, place)
