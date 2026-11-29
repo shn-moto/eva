@@ -18,7 +18,7 @@ HUB_KEY=${HUB_KEY:?set HUB_KEY in deploy/local.env}
 HUB_KEY=${HUB_KEY/#\~/$HOME}
 SSH=(ssh -i "$HUB_KEY" -o ConnectTimeout=10 "$HOST")
 
-svc=${1:?service: stt | music | router | gpu-arbiter | admin | print | eyes | rtmp | gopro | brain}
+svc=${1:?service: stt | music | router | gpu-arbiter | admin | print | eyes | rtmp | gopro | wifi-sense | brain}
 ref=${2:-origin/main}
 git fetch -q origin
 sha=$(git rev-parse --verify "$ref^{commit}")
@@ -77,6 +77,13 @@ gopro)
     run="--network host --security-opt apparmor=unconfined -v /var/run/dbus:/var/run/dbus \
 -v /etc/localtime:/etc/localtime:ro -v \$HOME/eva-data/eyes:/eyes:ro --env-file \$HOME/eva-data/gopro.env \
 -e GOPRO_RTMP=rtmp://${HOST#*@}:1935/live/gopro"
+    cmd=""; health=/health ;;
+wifi-sense)
+    # Wi-Fi sensing (services/wifi-sense): a node on USB (/dev/serial/by-id, found again after a replug: the
+    # whole /dev with a rule for the USB serial majors, not one --device), the recordings, the camera teacher.
+    # ~/eva-data/wifi-sense/sense.json: the devices behind the routers to ping. Host net: the eyes on 127.0.0.1
+    src=services/wifi-sense; image=eva-wifi-sense; name=eva-wifi-sense; port=8915
+    run="--network host --cap-add NET_RAW -v /dev:/dev --device-cgroup-rule 'c 166:* rmw' --device-cgroup-rule 'c 188:* rmw' --cpus 4 --memory 2g -v /etc/localtime:/etc/localtime:ro -v \$HOME/eva-data/wifi-sense:/data"
     cmd=""; health=/health ;;
 print)
     # files sent to Eva in Telegram (kept a week) + printing through the home's CUPS
