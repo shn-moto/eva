@@ -38,8 +38,8 @@ CHATS = _load()       # key -> [{"role", "content"}]
 SEEN = {}             # key -> ts of the newest voice line already shown in this chat (memory.recent)
 
 
-def reply(text, person, key):
-    """-> (answer text, [presentations] for the channel to render)"""
+def reply(text, person, key, smart=False):
+    """-> (answer text, [presentations] for the channel to render). smart: past the switch «Платный API» («@# …»)."""
     # what was said with this person by voice meanwhile: from the common log in the base
     note = ""
     if person.known:
@@ -54,12 +54,13 @@ def reply(text, person, key):
     shows = []
     rounds = []                    # the real tool calls and results go into the history
     try:
-        out = llm.complete(system("chat", person), msgs, person, on_show=shows.append, record=rounds)
+        with cost.forced(smart):
+            out = llm.complete(system("chat", person), msgs, person, on_show=shows.append, record=rounds)
     except cost.PaidOff as e:
         log(f"chat: {e}")
         with LOCK:
             CHATS[key].pop()
-        return "Платный API сейчас выключен (админка). Умные ответы недоступны.", []
+        return "Платный API сейчас выключен (админка). Умный ответ разово: «@# вопрос».", []
     except cost.OverBudget as e:
         log("over the daily limit:", e)
         with LOCK:

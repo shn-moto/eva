@@ -62,6 +62,10 @@ def _named_or_stop(text):
 # a call on its own, the question comes after a pause ("Ева, … кто такая Ольга"
 # arrived as "евро" + "кто такая ольга")
 CALL_ONLY = re.compile(r"^\s*(?:эй\s+|слушай\s+)?(ева\w{0,3}|эва\w{0,2}|ев\w{0,2}|эв\w{0,2}|ив\w?|иве)\s*$", re.I)
+# «Ева, будь умницей, распечатай отчёт»: Claude, past the router and past the switch «Платный API» (user, 2026-11-29).
+# Only with her name in front: «будь умницей, убери в комнате» is said to a child.
+SMART = re.compile(r"^\W*(?:(?:эй|слушай)\W+)?(?:ева\w{0,3}|эва\w{0,2}|евочка|евушка|ев|эв|е)\W+(?:ну\W+|пожалуйста\W+)?"
+                   r"(?:будь|буть|побудь)\W+(?:же\W+|пожалуйста\W+)?умниц\w*\b[\W]*", re.I)
 CALL_WINDOW = profile.tune("dialog.call_window", 6.0)             # s after a call: the next phrase is for her
 FOLLOW_WINDOW = profile.tune("dialog.follow_window", 10.0)   # s after asking: the same person going on is the same request
 STOP = re.compile(r"\b(стоп|хватит|замолчи|молчи|тихо|тише|подожди|погоди|остановись|"
@@ -160,7 +164,7 @@ def load_history():
 
 
 # --------------------------------------------------------------- answering --
-def answer(text, person, owner=None, note=None):
+def answer(text, person, owner=None, note=None, smart=False):
     """owner: the Person she was answering when `person` cut in - she asks
     `person` to wait, finishes for the owner, then answers `person`."""
     now = ru_now()
@@ -236,8 +240,9 @@ def answer(text, person, owner=None, note=None):
     t0 = time.time()
     try:
         rounds = []                    # her tool calls and their results, for the history
-        r = llm.stream(system("voice", person), history, person, on_chunk, on_show=show, on_tool=on_tool,
-                       record=rounds)
+        with cost.forced(smart):
+            r = llm.stream(system("voice", person), history, person, on_chunk, on_show=show, on_tool=on_tool,
+                           record=rounds)
     except cost.PaidOff as e:
         history.pop()
         log(f"not to Claude: {e}: {text!r}")
@@ -735,6 +740,23 @@ def on_phrase(item):
     in_dialog = in_dialog or following
     called = began < state["called_until"]
     state["called_until"] = 0.0
+    if called and began < state.pop("smart_until", 0.0) and not SMART.match(text):
+        text = "Ева, будь умницей, " + text            # the prefix, a pause, then the request
+    m = SMART.match(text)
+    if m and not text[m.end():].strip():
+        state.update(called_until=time.time() + CALL_WINDOW, smart_until=time.time() + CALL_WINDOW)
+        log(f"called, smart: {text!r}")
+        ui({"type": "hear", "state": "called", "text": text})
+        return
+    if m:
+        # no router, no local command: she was asked to think; the worker takes the prefix off
+        log(f"smart: {text!r}")
+        if person.known:
+            memory.write("user", text, speaker=person.profile, dialog=in_dialog, addressed=True,
+                         voice_sim=sim, dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"))
+        state.update(talker=person, talker_voice=item.get("voice"), talker_doa=item.get("doa"), asked_at=began)
+        pend(text, person, None, open_end=False)
+        return
     if music.PLAYER.active() and not (maybe_named or called or in_dialog):
         # over music only her name breaks in (Иван, 2026-11-23): no router, no
         # Claude, no ducking for anything said without it
@@ -1198,7 +1220,9 @@ def worker():
             if not person.known and not UNKNOWN_TO_CLAUDE and text != CONTINUE:
                 unknown_voice(text)
                 continue
-            answer(text, person, owner, note[0] if note else None)
+            m = SMART.match(text)
+            smart = bool(m and text[m.end():].strip())
+            answer(text[m.end():].strip() if smart else text, person, owner, note[0] if note else None, smart)
         except Exception as e:
             log("answer failed:", e)
         finally:

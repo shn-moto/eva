@@ -6,6 +6,7 @@
     @Иван?                 where Иван is: last heard at the Station, last recognised by a camera
     /say_kitchen           the same commands from the bot's menu; without a text she asks for it and
                            the next message is it
+    @# вопрос              Claude, even while the paid API is switched off (/smart in the menu); bare - she asks for it
     @  /help               the list
 
 /var/lib/eva/commands.json, edited on the admin page «Команды» (made here from the speakers if missing):
@@ -53,7 +54,8 @@ def _pending_save():
 
 
 _pending = _pending_load()
-_ask = {"say": "Что сказать?", "telegram": "Что написать?", "where": "Кого найти?"}
+_ask = {"say": "Что сказать?", "telegram": "Что написать?", "where": "Кого найти?", "smart": "Что сделать?"}
+SMART = {"id": "smart", "key": "#", "title": "Умница (платный API)", "action": "smart"}      # ours, not in the file
 
 
 def ensure():
@@ -87,12 +89,14 @@ def load():
 def menu():
     """The bot's menu (telegram.py setMyCommands): [{"command", "description"}]."""
     return [{"command": c["id"], "description": (c.get("title") or c["key"])[:100]} for c in load() if c.get("menu")] \
+        + [{"command": SMART["id"], "description": "Умный ответ, даже если платный API выключен"}] \
         + [{"command": "help", "description": "Все короткие команды"}]
 
 
 def listing():
     lines = [f"@{c['key']}{'' if _fixed(c) else ' …'} — {c.get('title') or c['action']}" for c in load()]
-    return "\n".join(["Короткие команды (без платного API):"] + lines + ["@Имя? — где человек"])
+    return "\n".join(["Короткие команды (без платного API):"] + lines + ["@Имя? — где человек", "",
+                      "@# … — умный ответ, даже если платный API выключен"])
 
 
 def _fixed(c):
@@ -108,6 +112,8 @@ def _parse(text):
     if m:
         if m.group(1).lower() == "help":
             return ("help",)
+        if m.group(1).lower() == SMART["id"]:
+            return ("cmd", SMART, (m.group(2) or "").strip())
         c = next((c for c in load() if c["id"] == m.group(1).lower()), None)
         return ("cmd", c, (m.group(2) or "").strip()) if c else None
     if not text.startswith("@"):
@@ -115,6 +121,8 @@ def _parse(text):
     body = text[1:].strip()
     if not body or body == "?":
         return ("help",)
+    if body.startswith("#"):
+        return ("cmd", SMART, body[1:].strip())
     key, _, rest = body.partition(" ")
     # a key wins over a name: «@где?» is the command
     c = next((c for c in load() if c["key"].lower() == key.lower().rstrip("?")), None)
@@ -210,7 +218,8 @@ def _run(c, text, person):
 
 
 def handle(text, person, key):
-    """A short command -> {"reply", "ask"?}; None - not a command, Claude's business."""
+    """A short command -> {"reply", "ask"?}; {"smart": text} - to Claude past the switch; None - not a command,
+    Claude's business."""
     text = text.strip()
     waiting, until = _pending.pop(key, (None, 0))
     if waiting:
@@ -235,6 +244,9 @@ def handle(text, person, key):
             _pending_save()
             q = _ask[c["action"]]
             return {"reply": f"{c.get('title') or q}: {q[0].lower() + q[1:]} («отмена» — не надо)", "ask": q}
+    if c["action"] == "smart":
+        log(f"command @# for {person.name}: {arg!r}")
+        return {"smart": arg}
     try:
         out, call = _run(c, arg, person)
     except Exception as e:

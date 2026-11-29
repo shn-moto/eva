@@ -5,6 +5,7 @@ the cache was missing; see core/llm.py _params).
 
 Prices per million tokens (claude-api skill, 2026-11): cache writes 1.25x the
 input price for the 5-minute TTL, 2x for the 1-hour one; reads as listed."""
+import contextlib
 import json
 import os
 import threading
@@ -44,6 +45,20 @@ def paid_on():
             _paid["on"] = True
         _paid["mtime"] = m
     return _paid["on"]
+
+
+# One turn past the switch: «@# …» in Telegram, «Ева, будь умницей, …» aloud (user, 2026-11-29). Of this thread only,
+# so nothing else slips through meanwhile; the daily limit still holds.
+_forced = threading.local()
+
+
+@contextlib.contextmanager
+def forced(on=True):
+    was, _forced.on = getattr(_forced, "on", False), bool(on)
+    try:
+        yield
+    finally:
+        _forced.on = was
 
 
 class OverBudget(Exception):
@@ -137,7 +152,7 @@ def today():
 
 def check():
     """Before a call: raise OverBudget once today's limit is spent, PaidOff when the switch is off."""
-    if not paid_on():
+    if not paid_on() and not getattr(_forced, "on", False):
         raise PaidOff("the paid API is off (admin page)")
     if DAILY_LIMIT > 0 and today()["usd"] >= DAILY_LIMIT:
         raise OverBudget(f"{today()['usd']:.2f} of {DAILY_LIMIT:.2f} USD")

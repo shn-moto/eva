@@ -83,9 +83,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self._json(403, {"error": "unknown sender"})
                 from core import commands        # short commands: by rules, no Claude
                 done = commands.handle(req["text"], person, req.get("key") or f"chat:{person.person_id}")
-                if done:
+                if done and "smart" not in done:
                     return self._json(200, dict(done, show=[]))
-                text, shows = chat.reply(req["text"], person, req.get("key") or f"chat:{person.person_id}")
+                text, shows = chat.reply(done["smart"] if done else req["text"], person,
+                                         req.get("key") or f"chat:{person.person_id}", smart=bool(done))
                 return self._json(200, {"reply": text, "show": shows})
             except (ValueError, KeyError):
                 return self._json(400, {"error": "bad request"})
