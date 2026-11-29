@@ -1568,7 +1568,7 @@ async def sense_proxy(path: str, request: Request):
     import urllib.error
     import urllib.request
     from fastapi.responses import Response
-    if path not in ("health", "links", "plan", "train", "position", "recordings", "record", "nodes"):
+    if path not in ("health", "links", "plan", "train", "position", "recordings", "record", "nodes", "networks"):
         raise HTTPException(404, "not found")
     data = await request.body() if request.method == "POST" else None
     url = f"{SENSE_URL}/{path}" + (f"?{request.url.query}" if request.url.query else "")

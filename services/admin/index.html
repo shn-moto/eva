@@ -481,6 +481,13 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <div id="ws-body"><div id="ws-map"></div><div id="ws-side"></div></div>
   </div>
 </div>
+<div id="wn" class="modal" hidden style="z-index:30">
+  <div class="rs-box" style="width:min(720px,100%)">
+    <div class="bar"><span class="title" id="wn-title">Wi-Fi датчика</span><span style="flex:1"></span>
+      <button class="btn" id="wn-close">Закрыть</button></div>
+    <div id="wn-body" style="overflow:auto;padding:14px"></div>
+  </div>
+</div>
 <div id="cm" class="modal" hidden>
   <div class="rs-box" style="width:min(1250px,100%)">
     <div class="bar"><span class="title">Команды</span><span class="sub">в Телеграме боту: «@1 перезвони», «@Имя?» — где человек, «@» — список; без Claude</span>
@@ -2098,6 +2105,47 @@ function wsPaint(r) {
     <div id="ws-nodes"></div>
     ${r.busy ? '<div class="help">обучаюсь…</div>' : ""}${r.error ? `<div class="help" style="color:var(--danger)">${esc(r.error)}</div>` : ""}`;
 }
+// the network of one sensor: chosen here, joined by the sensor itself (sense.py /networks, /nodes)
+const WN = { mac: null, nets: [], timer: 0, want: null };
+async function wnOpen(mac) {
+  WN.mac = mac; WN.want = null; $("#wn").hidden = false; WN.nets = await api("/api/sense/networks").catch(() => []);
+  api("/api/sense/nodes", { mac, cmd: "scan" }).catch(() => {}); wnPaint(); wnPoll();
+}
+async function wnPoll() {
+  clearTimeout(WN.timer); if ($("#wn").hidden) return;
+  try { WS.nodes = await api("/api/sense/nodes"); } catch (e) {}
+  if (!document.activeElement || !$("#wn").contains(document.activeElement) || document.activeElement.tagName !== "INPUT") wnPaint();
+  WN.timer = setTimeout(wnPoll, 3000);
+}
+function wnPaint() {
+  const n = (WS.nodes || []).find(x => x.mac === WN.mac); if (!n) return;
+  const ok = n.age != null && n.age < 8, j = n.join;
+  // asked for a network: done when the sensor says it is in it
+  const state = j && ok ? (n.ssid === j.ssid ? ["ok", `в сети «${j.ssid}»`] : n.joined === "fail" && n.hello_after !== false ? ["bad", `«${j.ssid}» не подошла (пароль или слишком далеко) — вернулся на «${n.ssid || "?"}»`] : ["wait", `переключаю на «${j.ssid}»…`]) : j && Date.now() / 1000 - j.t < 120 ? ["wait", `переключаю на «${j.ssid}», датчик перезапускается…`] : null;
+  $("#wn-title").textContent = `Wi-Fi: ${n.id} ${n.name || "без имени"}`;
+  $("#wn-body").innerHTML = `<div class="help">Сейчас: <b>${esc(n.ssid || n.wifi || "?")}</b> ${esc(n.rssi ?? "")} дБм ${ok ? "" : "· не на связи"}</div>
+    ${state ? `<div style="margin:8px 0;font-weight:600;color:${state[0] === "ok" ? "#2f8f46" : state[0] === "bad" ? "var(--danger)" : "var(--accent)"}">${esc(state[1])}</div>` : ""}
+    <div style="margin-top:10px;font-weight:600">Сети дома</div>
+    ${WN.nets.length ? WN.nets.map(w => { const lv = n.scan ? n.scan[w.ssid] : null;
+      return `<div class="kv" style="align-items:center"><span>${esc(w.ssid)} ${w.pass ? "" : '<span class="help">без пароля</span>'}</span><span>
+        <b style="margin-right:10px">${lv != null ? lv + " дБм" : n.scan ? "не слышит" : "слушаю…"}</b>
+        ${w.ssid === n.ssid ? '<span class="help">здесь</span>' : `<button class="btn sm primary" data-join="${esc(w.ssid)}"${ok ? "" : " disabled"}>подключить</button>`}
+        <button class="btn sm" data-rm="${esc(w.ssid)}" title="Убрать сеть из списка">🗑</button></span></div>`; }).join("") : '<div class="help">Список пуст — добавь сети ниже.</div>'}
+    <div style="margin-top:14px;font-weight:600">Добавить сеть</div>
+    <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap"><input id="wn-ssid" placeholder="имя сети" style="flex:1;min-width:140px" autocomplete="off">
+      <input id="wn-pass" type="password" placeholder="пароль" style="flex:1;min-width:140px" autocomplete="new-password">
+      <button class="btn" id="wn-add">Сохранить</button></div>
+    <div class="help" style="margin-top:6px">Пароль хранится на хабе и отдаётся только датчику. Уровень — как датчик слышит сеть у себя; чем ближе к нулю, тем сильнее.</div>`;
+  $("#wn-body").querySelectorAll("[data-join]").forEach(b => b.onclick = async () => {
+    try { await api("/api/sense/nodes", { mac: WN.mac, ssid: b.dataset.join }); toast("Датчик переключится в течение минуты"); wnPoll(); } catch (e) { toast(e.message); } });
+  $("#wn-body").querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => {
+    if (!confirm(`Убрать сеть «${b.dataset.rm}» из списка?`)) return;
+    try { WN.nets = await api("/api/sense/networks", { ssid: b.dataset.rm, remove: true }); wnPaint(); } catch (e) { toast(e.message); } });
+  $("#wn-add").onclick = async () => {
+    try { WN.nets = await api("/api/sense/networks", { ssid: $("#wn-ssid").value.trim(), pass: $("#wn-pass").value }); $("#wn-ssid").value = $("#wn-pass").value = ""; wnPaint();
+      api("/api/sense/nodes", { mac: WN.mac, cmd: "scan" }).catch(() => {}); } catch (e) { toast(e.message); } };
+}
+$("#wn-close").onclick = () => { $("#wn").hidden = true; clearTimeout(WN.timer); };
 async function wsNodes() {
   if ($("#ws").hidden) return;
   try {
@@ -2111,12 +2159,10 @@ function wsNodesPaint() {
     const ok = n.age != null && n.age < 5;
     return `<div class="kv" data-mac="${esc(n.mac)}" title="${esc(n.mac)} · ${esc(n.board || "")} v${n.ver ?? "?"} · ${esc(n.ip || "")}&#10;слышит: ${esc(Object.entries(n.links).map(([k, v]) => k + " (" + v + ")").join(", "))}&#10;нажми — назвать" style="cursor:pointer">
       <span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${ok ? "#3fa35a" : "#c0392b"}"></i> ${n.id} ${esc(n.name || "без имени")}</span>
-      <b>${ok ? `<button class="btn sm" data-wifi="${esc(n.mac)}" title="Открыть на узле страницу выбора Wi-Fi (сеть eva-sense, пароль evasetup)">Wi-Fi</button> ` : ""}${ok ? esc((n.wifi || "?") + " " + (n.rssi ?? "")) + " · " + Object.keys(n.links).length : n.age == null ? "не выходил" : "молчит " + Math.round(n.age) + " с"}</b></div>`;
+      <b>${`<button class="btn sm" data-wifi="${esc(n.mac)}" title="Сеть этого датчика">Wi-Fi</button> `}${ok ? esc((n.wifi || "?") + " " + (n.rssi ?? "")) + " · " + Object.keys(n.links).length : n.age == null ? "не выходил" : "молчит " + Math.round(n.age) + " с"}</b></div>`;
   }).join("") : '<div class="help">узлов ещё нет</div>');
   el.querySelectorAll("[data-wifi]").forEach(b => b.onclick = async e => {
-    e.stopPropagation();
-    if (!confirm("Узел откроет свою страницу выбора Wi-Fi (сеть eva-sense, пароль evasetup) на 4 минуты. Его прежние сети останутся.")) return;
-    try { await api("/api/sense/nodes", { mac: b.dataset.wifi, cmd: "wifi" }); toast("Откроет в течение полминуты"); } catch (er) { toast(er.message); } });
+    e.stopPropagation(); wnOpen(b.dataset.wifi); });
   el.querySelectorAll("[data-mac]").forEach(d => d.onclick = async () => {
     const cur = WS.nodes.find(n => n.mac === d.dataset.mac), v = prompt("Название узла (комната, место):", cur.name || "");
     if (v === null) return; try { await api("/api/sense/nodes", { mac: cur.mac, name: v }); WS.nodes = await api("/api/sense/nodes"); } catch (e) { toast(e.message); } });

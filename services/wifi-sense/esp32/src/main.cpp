@@ -1,4 +1,4 @@
-// Wi-Fi sensing, a node (v6): a station of the home Wi-Fi. It measures the channel (CSI) of the frames of the
+// Wi-Fi sensing, a node (v7): a station of the home Wi-Fi. It measures the channel (CSI) of the frames of the
 // transmitters the hub names - the other nodes and the home's routers - and sends every measurement to the hub
 // by UDP. No cable after the first flash: the settings come from the hub, the new firmware too. Frames of
 // anybody else are dropped at once, nothing of them is kept or sent (the neighbours' air).
@@ -6,8 +6,10 @@
 //   Wi-Fi     chosen by the user on the node's own page: the access point «eva-sense-xxxx» (password evasetup),
 //             http://192.168.4.1. Up to 4 networks are remembered, the strongest is taken at every start; the node also
 //             MAKES that router talk (the hub pings it), so a node next to a router is how that router becomes a
-//             transmitter. The page again: hold BOOT/PRG 4 s, or the hub's word (admin, «Wi-Fi»); nothing is forgotten.
-//   the hub   found by a broadcast, asked every 30 s: GET :8915/node/hello?mac&board&ver&ip&ssid&bssid&rssi&up
+//             transmitter. The page again: hold BOOT/PRG 4 s, or the hub's word; nothing is forgotten. A network assigned on the
+//             admin page comes from the hub ("join") and is kept as the preferred one; if it cannot be joined
+//             in 25 s the node goes back to the others and says so (join=fail).
+//   the hub   found by a broadcast, asked every 10 s: GET :8915/node/hello?mac&board&ver&ip&ssid&bssid&rssi&up
 //             -> {"id", "name", "fw", "cmd"?, "tx": [[id, "mac"], ...]}; fw newer than VERSION -> :8915/node/firmware/<board>.bin
 //   the data  UDP :8916, little-endian: "EVS5", u8 id, u8 version, u8 count, u8 0, u32 seq, u32 us of the packet,
 //             then count x {u8 tx, i8 rssi, u32 us, u8 amplitude[51]}
@@ -28,7 +30,7 @@
 #define BOARD_NAME "bare"
 #endif
 
-static const int VERSION = 6;
+static const int VERSION = 7;
 static const int RATE = 40, NC = 51, MAX_TX = 24, HTTP_PORT = 8915, UDP_PORT = 8916;
 static const uint8_t ALL[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
@@ -48,6 +50,7 @@ static int node = 0;
 static String node_name = "";
 static IPAddress hub;
 static bool have_hub = false, in_portal = false;
+static String join_state = "";                          // "" | ok | fail: the last assigned network
 static Tx txs[MAX_TX];
 static volatile int n_tx = 0;
 static Live *lives[32];
@@ -248,6 +251,8 @@ static void screen(void *) {
 #endif
 
 // ---- the hub ----
+static int nets_add(const String &ssid, const String &pass);
+
 static void read_config(const String &body) {
   JsonDocument d;
   if (deserializeJson(d, body)) return;
@@ -273,6 +278,33 @@ static void read_config(const String &body) {
   n_tx = n;
   hub_seen = millis();
   String cmd = d["cmd"] | "";
+  if (cmd == "scan") {                                    // the assigned networks' levels as THIS node hears them
+    int n = WiFi.scanNetworks(false, false, false, 120);
+    JsonDocument o;
+    JsonArray a = o["nets"].to<JsonArray>();
+    for (int k = 0; k < n && k < 40; k++) {
+      JsonArray e = a.add<JsonArray>();
+      e.add(WiFi.SSID(k));
+      e.add(WiFi.RSSI(k));
+      e.add(WiFi.channel(k));
+    }
+    WiFi.scanDelete();
+    String js;
+    serializeJson(o, js);
+    HTTPClient h;
+    if (h.begin("http://" + hub.toString() + ":" + String(HTTP_PORT) + "/node/scan?mac=" + WiFi.macAddress())) {
+      h.addHeader("Content-Type", "application/json");
+      h.POST(js);
+      h.end();
+    }
+  }
+  if (cmd == "join") {
+    nets_add(d["ssid"] | "", d["pass"] | "");
+    prefs.putString("prefer", (const char *)(d["ssid"] | ""));
+    prefs.putString("join", "try");
+    delay(300);
+    ESP.restart();
+  }
   if (cmd == "wifi" || cmd == "restart") {
     if (cmd == "wifi") prefs.putBool("portal", true);
     delay(300);
@@ -287,6 +319,16 @@ static void read_config(const String &body) {
   }
 }
 
+static String urlsafe(const String &s) {
+  String o;
+  for (unsigned k = 0; k < s.length(); k++) {
+    char c = s[k], b[4];
+    if (isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.') o += c;
+    else { snprintf(b, sizeof(b), "%%%02X", (unsigned char)c); o += b; }
+  }
+  return o;
+}
+
 static void hello() {
   HTTPClient h;
   h.setConnectTimeout(2000);
@@ -298,7 +340,7 @@ static void hello() {
   String u = "http://" + hub.toString() + ":" + String(HTTP_PORT) + "/node/hello?mac=" + mac + "&board=" BOARD_NAME "&ver=" + String(VERSION)
              + "&ip=" + WiFi.localIP().toString() + "&bssid=" + WiFi.BSSIDstr() + "&ch=" + String(WiFi.channel())
              + "&rssi=" + String(WiFi.RSSI()) + "&up=" + String(millis() / 1000) + "&heard=" + String(v_heard)
-             + "&lost=" + String((unsigned)n_lost) + "&drop=" + String((unsigned)n_drop);
+             + "&ssid=" + urlsafe(WiFi.SSID()) + "&join=" + join_state + "&lost=" + String((unsigned)n_lost) + "&drop=" + String((unsigned)n_drop);
   if (h.begin(u)) {
     if (h.GET() == 200) read_config(h.getString());
     h.end();
@@ -406,7 +448,26 @@ void setup() {
   bool ask = prefs.getBool("portal", false);
   prefs.putBool("portal", false);
   int known = nets_load(), tries = 0;
-  while (!ask && known && tries++ < 3 && multi.run(15000) != WL_CONNECTED) delay(500);
+  String prefer = prefs.getString("prefer", "");
+  bool trying = prefs.getString("join", "") == "try";
+  if (!ask && prefer.length()) {                          // the assigned network first, whatever its level
+    for (int n = 0; n < 4; n++)
+      if (prefs.getString(("ssid" + String(n)).c_str(), "") == prefer) {
+        WiFi.begin(prefer.c_str(), prefs.getString(("pass" + String(n)).c_str(), "").c_str());
+        uint32_t t = millis();
+        while (WiFi.status() != WL_CONNECTED && millis() - t < 25000) delay(100);
+        break;
+      }
+    bool in = WiFi.status() == WL_CONNECTED;
+    if (trying) {
+      join_state = in ? "ok" : "fail";
+      prefs.putString("join", join_state);
+      if (!in) prefs.putString("prefer", "");             // not joinable: the others as before
+    }
+    if (!in) WiFi.disconnect();
+  }
+  if (!trying) join_state = prefs.getString("join", "");
+  while (!ask && known && WiFi.status() != WL_CONNECTED && tries++ < 3 && multi.run(15000) != WL_CONNECTED) delay(500);
   if (ask || !known || WiFi.status() != WL_CONNECTED) {
     // the networks kept stay: after 4 minutes with nobody at the page the node starts again and tries them
     wm.setConnectTimeout(25);
@@ -494,7 +555,7 @@ void loop() {
     next_hello = millis() + 200;
   }
   if (have_hub && (int32_t)(millis() - next_hello) >= 0) {
-    next_hello = millis() + 30000;
+    next_hello = millis() + 10000;
     hello();
   }
   if (millis() - told >= 1000) {

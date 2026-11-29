@@ -4,7 +4,9 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
 
     GET  /health                        frames a second, the nodes, the recording going on
     GET  /node/hello, /node/firmware/<board>.bin     for the nodes: their number and settings, the new firmware
-    GET  /nodes; POST /nodes {"mac", "name"?, "cmd"? wifi | restart}   the nodes as they are; a name; its setup page
+    GET  /nodes; POST /nodes {"mac", "name"?, "cmd"? wifi | restart | scan, "ssid"?}   the nodes as they are; a name; its
+                                        setup page; what it hears of the saved networks; the network it joins
+    GET/POST /networks {"ssid", "pass" | "remove": true}   the home's networks; a password goes in, never out
     GET  /links                         every link: rate, level, motion now (the bend against its quiet floor)
     POST /record {"label", "seconds", "delay"?, "teach"?, "camera"?, "place"?}   -> DATA/<label>-<time>.npz
                                         (+ poses with teach; place: the person stays at that spot of the plan)
@@ -275,6 +277,16 @@ def links():
 # ---- the nodes ----
 FREE = list(range(1, 6)) + list(range(10, 32))
 CMDS = {}                                         # mac -> what the node is told at its next word
+NETF = os.path.join(DATA, "networks.json")        # ssid -> pass; 0600, typed on the admin page by the owner
+SCANS, JOINS = {}, {}                             # mac -> {ssid: level}, the network asked for and when
+
+
+def networks():
+    try:
+        with open(NETF, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
 
 
 @app.get("/node/hello")
@@ -293,13 +305,56 @@ def node_hello(request: Request):
             nodes_save(d)
         me = d[mac]
         n = NODES.setdefault(me["id"], {})
-        n.update({k: q.get(k) for k in ("board", "ip", "bssid", "ch", "rssi", "up", "heard", "lost_tx", "drop")}, hello=time.time())
+        n.update({k: q.get(k) for k in ("board", "ip", "bssid", "ch", "rssi", "up", "heard", "lost_tx", "drop", "ssid", "join")}, hello=time.time())
     tx = [[v["id"], m] for m, v in d.items() if v["id"] != me["id"]]
     tx += [[int(i), t["mac"].lower()] for i, t in c.get("transmitters", {}).items()]
     out = {"id": me["id"], "name": me["name"], "tx": tx, "fw": int(c.get("fw", 0))}
-    if mac in CMDS:
-        out["cmd"] = CMDS.pop(mac)
+    cmd, at = CMDS.pop(mac, (None, 0))
+    if cmd and time.time() - at < 300:
+        out["cmd"] = cmd
+        if cmd == "join":
+            # told once, within five minutes of the owner's click
+            ssid = JOINS.get(mac, {}).get("ssid", "")
+            out.update(ssid=ssid, **{"pass": networks().get(ssid, "")})
     return out
+
+
+@app.post("/node/scan")
+async def node_scan(request: Request):
+    """What a node hears - of the home's saved networks only: the neighbours' names are not kept."""
+    mac = request.query_params.get("mac", "").lower()
+    known, got = networks(), {}
+    for ssid, level, ch in (await request.json()).get("nets", [])[:60]:
+        if ssid in known:
+            got[ssid] = max(int(level), got.get(ssid, -200))
+    SCANS[mac] = {"t": time.time(), "nets": got}
+    return {"ok": True}
+
+
+@app.get("/networks")
+def networks_get():
+    return [{"ssid": k, "pass": bool(v)} for k, v in sorted(networks().items())]
+
+
+@app.post("/networks")
+async def networks_post(request: Request):
+    b = await request.json()
+    ssid = str(b.get("ssid", "")).strip()
+    if not 1 <= len(ssid.encode()) <= 32:
+        raise HTTPException(400, "имя сети: 1-32 символа")
+    d = networks()
+    if b.get("remove"):
+        d.pop(ssid, None)
+    else:
+        pw = str(b.get("pass", ""))
+        if pw and not 8 <= len(pw) <= 63:
+            raise HTTPException(400, "пароль Wi-Fi: 8-63 символа")
+        d[ssid] = pw
+    fd = os.open(NETF + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(NETF + ".tmp", NETF)
+    return networks_get()
 
 
 @app.get("/node/firmware/{board}.bin")
@@ -321,7 +376,8 @@ def nodes_get():
             n = NODES.get(v["id"], {})
             lk = {k: x for k, x in LINKS.items() if k.endswith(f">{v['id']}") and x.times and now - x.times[-1] < 3}
             out.append({"mac": mac, **v, "ver": n.get("ver"), "ip": n.get("ip"), "wifi": names.get((n.get("bssid") or "").lower(), n.get("bssid")),
-                        "rssi": n.get("rssi"), "up": n.get("up"), "lost": n.get("lost", 0), "age": round(now - n["seen"], 1) if n.get("seen") else None,
+                        "ssid": n.get("ssid"), "rssi": n.get("rssi"), "up": n.get("up"),
+                        "join": JOINS.get(mac), "scan": SCANS.get(mac, {}).get("nets"), "scan_at": SCANS.get(mac, {}).get("t"), "joined": n.get("join"), "lost": n.get("lost", 0), "age": round(now - n["seen"], 1) if n.get("seen") else None,
                         "links": {k.split(">")[0]: round(x.rssi) for k, x in sorted(lk.items())}})
     return sorted(out, key=lambda x: x["id"])
 
@@ -336,8 +392,13 @@ async def nodes_post(request: Request):
         if "name" in b:
             d[b["mac"]]["name"] = str(b["name"])[:16]
             nodes_save(d)
-    if b.get("cmd") in ("wifi", "restart"):
-        CMDS[b["mac"]] = b["cmd"]
+    if b.get("ssid"):
+        if b["ssid"] not in networks():
+            raise HTTPException(400, "такой сети нет в списке")
+        JOINS[b["mac"]] = {"ssid": b["ssid"], "t": time.time()}
+        CMDS[b["mac"]] = ("join", time.time())
+    elif b.get("cmd") in ("wifi", "restart", "scan"):
+        CMDS[b["mac"]] = (b["cmd"], time.time())
     return {"ok": True}
 
 
