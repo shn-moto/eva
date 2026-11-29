@@ -47,7 +47,7 @@ that spends money (paid APIs beyond a normal test), and flashing / rebooting the
 | RTMP receiver for cameras that push (GoPro live) -> RTSP for the eyes | no source, prebuilt mediamtx | `eva-rtmp` :1935 RTMP, :8555 RTSP (host net) | `deploy/linux.sh rtmp` |
 | GoPro kept live over Bluetooth (Open GoPro SDK): starts / restarts its RTMP live stream, follows the eyes' camera switch | `services/gopro` (`~/eva-data/gopro.env`: GOPRO_WIFI_SSID) | `eva-gopro` :8914 /health (host net, D-Bus, apparmor unconfined) | `deploy/linux.sh gopro` |
 | extra speakers (a Raspberry Pi: plays sentences, no mic): `say_at_home` `where`, listeners' / scenarios' «Где сказать» | `services/speaker`, the brain's side `app/core/speakers.py` (`speakers.json`, admin «Динамики») | systemd `eva-speaker` :8086 on that box | `deploy/speaker.sh <ssh host> [alsa device]` |
-| Wi-Fi sensing (experiment): ESP32 nodes on the home Wi-Fi measure the channel between themselves and the home's routers, send it to the hub by UDP; recordings, positions, a camera as the teacher | `services/wifi-sense` (`sense.py`, `position.py`; nodes' firmware `esp32/`, by cable once, then by air: raise VERSION, `deploy/wifi-sense-fw.sh`) | `eva-wifi-sense` :8915, UDP :8916 (host net; `~/eva-data/wifi-sense`: `sense.json`, `nodes.json`, `plan.json`, `fw/`), admin «Датчики» | `deploy/linux.sh wifi-sense` |
+| Wi-Fi sensing: ESP32 nodes on the home Wi-Fi measure the channel to each other, the routers and the smart plugs; in which rooms somebody moves and roughly where; the family's phones at home. **Read `docs/WIFI-SENSE.md` before touching it** | `services/wifi-sense` (`sense.py`, `rooms.py`, `floor.py`, `phones.py`; firmware `esp32/`, by cable once, then by air: raise VERSION, `deploy/wifi-sense-fw.sh`) | `eva-wifi-sense` :8915, UDP :8916 (host net; `~/eva-data/wifi-sense`), admin «Датчики», the tablet page `:8908/teach` | `deploy/linux.sh wifi-sense` (never while `/teach` is not idle) |
 | music | `services/music` | `newalisa-music` :8904 | `deploy/linux.sh music` |
 | print + office->PDF | `services/print` | `eva-print` :8909 (host net, CUPS) | `deploy/linux.sh print` |
 | local router (Qwen3-4B, llama.cpp CUDA) | no source, a prebuilt image | `eva-router` :8906 | `deploy/linux.sh router` |
@@ -173,7 +173,7 @@ service log or `eva_log`. Say plainly what could not be checked live (e.g. no sp
 ## Docs
 
 `docs/ARCHITECTURE.md` (core + skills + presentations), `docs/BRAIN-PLAN.md` (brain on the hub),
-`docs/EAR-PLAN.md`, `docs/EAR-AUDIT-2026-11-26.md`, `docs/EMOTION-PLAN.md`, `docs/BACKLOG.md`,
+`docs/EAR-PLAN.md`, `docs/EAR-AUDIT-2026-11-26.md`, `docs/EMOTION-PLAN.md`, `docs/WIFI-SENSE.md`, `docs/BACKLOG.md`,
 `todo.txt` (the user's own list, Russian). `os/README.md`: the Station's boot chain and
 partitions. `README.md`: overview and how the Station was rooted. Each skill: `app/skills/<name>/`.
 Module docstrings are the reference for their file formats (e.g. `core/listeners.py`).

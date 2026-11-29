@@ -32,7 +32,7 @@ git не попадает**: персона (`BOOTSTRAP.md`, `LEGEND.md`, `PRIVA
 deploy/station.sh --diff     # что изменится на Станции
 deploy/station.sh            # origin/main -> /opt/eva/{app,ui/spike}, перезапуск затронутых служб
 deploy/linux.sh stt          # сервис из коммита: сборка образа <имя>:<коммит> и пересоздание контейнера
-deploy/linux.sh brain | voice-events | admin | music | print | router | gpu-arbiter | eyes | rtmp | gopro
+deploy/linux.sh brain | voice-events | admin | music | print | router | gpu-arbiter | eyes | rtmp | gopro | wifi-sense
 deploy/speaker.sh <ssh-хост> [alsa-устройство]   # дополнительный динамик, например на Raspberry Pi
 ```
 
@@ -51,6 +51,10 @@ deploy/speaker.sh <ssh-хост> [alsa-устройство]   # дополни�
 
 **Динамики** (`services/speaker`, админка «Динамики»): вторая и следующие колонки, например Raspberry Pi. Ева говорит в
 одной комнате или сразу во всех, с общим моментом старта (часы каждого устройства измеряются). Только речь.
+
+**Датчики** (`services/wifi-sense`, админка «Датчики», подробно `docs/WIFI-SENSE.md`): узлы ESP32 меряют канал Wi-Fi между
+собой, роутерами и умными розетками. Видно, в каких комнатах есть движение и примерно где, на плане и в 3D, без камер;
+обучение точками с планшета (`/teach`). Журнал своих телефонов дома. Людей не считает и не узнаёт.
 
 **Короткие команды** в Телеграме (админка «Команды»): `@1 текст`, `@Имя?` — где человек, меню бота. Без Claude;
 список настраивается. Голос синтезируется платно.
