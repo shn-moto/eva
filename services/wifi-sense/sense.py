@@ -478,7 +478,7 @@ def place_of(x, y):
     return room["name"]
 
 
-def links_by(x, y, reach=2.5):
+def links_by(x, y, reach=3.0):
     """The links that pass within reach metres of a point of the plan: the ones a person there can bend."""
     p = plan()
     size = np.array(home_get()["size"])
@@ -494,16 +494,19 @@ def links_by(x, y, reach=2.5):
 
 
 def lively(now, by):
-    """Does anything move there: one of the links by the point is far off its quiet."""
-    m = POS["rooms"]
+    """The links by the point that move now, weak ones too: a corridor far from every node never filled its ring
+    (2026-11-29). The model's links off their quiet, and the ones it does not know bent against their floor."""
+    m, out = POS["rooms"], set()
     with LOCK:
-        if m:
-            f = [LINKS[k].numbers(now) if k in LINKS else [np.nan] * 3 for k in m.links]
-        else:
-            return any(v.ratios and now - v.ratios[-1][0] < .5 and v.ratios[-1][1] > 2.5 for k, v in LINKS.items() if not by or k in by)
-    z = np.nan_to_num(m.norm(np.array(f, float)), nan=-9.0).max(1)
-    use = [i for i, k in enumerate(m.links) if k in by]
-    return bool(np.nan_to_num(z[use] if use else z, nan=-9.0).max() > rooms.ACTIVE)
+        for k, v in LINKS.items():
+            x = [q for t, q in v.ratios if now - t < rooms.FLASH]
+            if len(x) >= 2 and np.mean(x) > 2.2:
+                out.add(k)
+        f = [LINKS[k].numbers(now) if k in LINKS else [np.nan] * 3 for k in m.links] if m else []
+    if m:
+        z = np.nan_to_num(m.norm(np.array(f, float)), nan=-9.0).max(1)
+        out |= {k for k, v in zip(m.links, z) if v > rooms.WEAK}
+    return sorted(out & by if by else out)
 
 
 def silent(now=None):
@@ -529,11 +532,12 @@ def teach_point(x, y, place, alone):
             now = time.time()
             on = lively(now, by)
             got += (now - last) if on else 0
+            TEACH["lines"] = on
             gone = silent(now)
             if gone:
                 break
             last = now
-            TEACH.update(phase="rec", got=round(min(1, got / NEED), 3), moving=on, left=round(LIMIT - (now - t0), 1))
+            TEACH.update(phase="rec", got=round(min(1, got / NEED), 3), moving=bool(on), left=round(LIMIT - (now - t0), 1))
         REC["got"] = got
         REC["drop"] = TEACH["cancel"] or bool(gone) or got < 3       # hardly moved: nothing to learn from
         TEACH["result"] = "cancel" if TEACH["cancel"] else "silent" if gone else "weak" if got < 3 else "ok"

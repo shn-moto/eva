@@ -30,7 +30,8 @@ LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT o
 ACTIVE = 5.0                  # a window of a place's recording counts as motion when some link is so far off its quiet
 WALK, RUN, FAR = 1.5, 4.0, 3.0  # m/s of a figure; farther behind than FAR metres - RUN
 GO, NEIGHBOURS, SLIDE = 5.0, 15, 1.2   # s to walk to the next point of a route; windows asked; s: how fast the point follows
-QUIET = 4.5                   # a mixture's weaker motion is taught as none
+WEAK = 3.5                    # the same for a point taught on purpose: he moved there, however little is seen of it
+QUIET = 3.5                   # a mixture's weaker motion is taught as none
 NETS, HIDDEN, MIXED = 5, 12, 14000
 
 
@@ -182,7 +183,8 @@ class Rooms:
                 base[j], spread[j] = np.median(v), max(v.std(), .15)
         r = cls(links, base, spread, [], [])
         rows = [(p, T, np.nan_to_num(r.norm(X)) if o else r.norm(X)) for (p, T, X), o in zip(R, [o for o, (_, L) in zip(own, recs) if L])]
-        rows = [(p, T, Z, np.nan_to_num(Z, nan=-9.0).max((1, 2)) > ACTIVE) for p, T, Z in rows]
+        point = [path is not None and len(path) == 1 for (_, L), path in zip(recs, paths) if L]
+        rows = [(p, T, Z, np.nan_to_num(Z, nan=-9.0).max((1, 2)) > (WEAK if o else ACTIVE)) for (p, T, Z), o in zip(rows, point)]
         ends = np.array([k.split(">") for k in links])
         count = {p: int(sum(m.sum() for q, _, _, m in rows if q == p)) for p in dict.fromkeys(p for p, *_ in rows if p)}
         places = [str(p) for p, n in count.items() if n >= 15]

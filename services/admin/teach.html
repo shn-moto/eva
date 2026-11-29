@@ -53,7 +53,7 @@ function paint() {
   $("#show").className = show ? "on" : ""; $("#alone").textContent = alone ? "Дома тихо" : "Ходят другие"; $("#alone").className = alone ? "" : "on";
   const g = pick !== null && G[pick];
   $("#say").innerHTML = S.phase === "ready" ? `Встань в точку: ${esc(S.place)}<small>сейчас начнём</small>` :
-    S.phase === "rec" ? (S.moving ? `Двигайся! ${esc(S.place)}` : "Шевелись сильнее") + `<small>крутись на месте, маши руками, приседай · ещё не больше ${Math.round(S.left)} с</small>` :
+    S.phase === "rec" ? (S.moving ? `Двигайся! ${esc(S.place)}` : "Шевелись сильнее") + `<small>отвечает линий: ${(S.lines || []).length} · ещё не больше ${Math.round(S.left)} с</small>` :
     g ? `${esc(g.place)}<small>${Math.round(g.got)} с движения, подходов: ${g.files.length}${g.bad.length ? " · записана без датчика: " + esc([...new Set(g.bad)].join(", ")) + " — удали и пройди снова" : ""}</small>` :
     note && Date.now() - noteAt < 5000 ? note : S.silent && S.silent.length ? `Молчит датчик: ${esc(S.silent.join(", "))}<small>обучать сейчас нельзя: точка получится без его линий</small>` : S.busy ? "Учусь…<small>можно ставить следующую точку</small>" :
     `Встань в точку и нажми на неё<small>${G.length ? "точек: " + G.length + (S.made ? " · выучено " + esc(S.made.slice(11)) : "") : "точек пока нет"}${S.error ? " · " + esc(S.error) : ""}</small>`;
@@ -66,7 +66,7 @@ async function poll() {
     if (seen !== null && S.n !== seen && S.phase === "idle") {
       if (S.result === "ok") { beep(660); setTimeout(() => beep(990, .3), 200); dirty = true; say("Готово, точка записана"); }
       else if (S.result === "silent") { beep(220, .5); say("Замолчал датчик, точка не записана"); }
-      else if (S.result === "weak") { beep(220, .5); say("Почти нет движения, точка не записана"); } }
+      else if (S.result === "weak") { beep(220, .5); say("Датчики тебя здесь почти не видят, точка не записана"); } }
     if (S.phase === "idle") seen = S.n ?? 0; else if (seen === null) seen = (S.n ?? 0);
     if (dirty && S.phase === "idle" && !S.busy && Date.now() - idleAt > 12000) { dirty = false; await api("train", {}); }
     if (show) pos = await api("position");
