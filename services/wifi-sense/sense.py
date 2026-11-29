@@ -43,6 +43,7 @@ import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 
 import position
+import rooms
 
 DATA = os.environ.get("SENSE_DATA", "/data")
 EYES = os.environ.get("EYES_URL", "http://127.0.0.1:8913")
@@ -88,7 +89,7 @@ class Live:
         self.fast = self.slow = None
         self.seen, self.quiet, self.bend, self.motion = 0, 0.0, 0.0, 0.0
         self.times, self.rssi = collections.deque(maxlen=200), -127.0
-        self.raw = collections.deque(maxlen=120)      # (t, the normalised shape), for the position
+        self.raw = collections.deque(maxlen=200)      # (t, the normalised shape), for the position
 
     def add(self, t, rssi, a):
         a = a.astype(np.float32)
@@ -111,6 +112,10 @@ class Live:
             return
         self.quiet = self.quiet + .03 * (d - self.quiet) if d < self.quiet else self.quiet * 1.0001
         self.motion += .15 * (d / max(self.quiet, 1e-4) - self.motion)
+
+    def motion_now(self, now):
+        x = [(t, v) for t, v in self.raw if now - t < rooms.W]
+        return rooms.move(np.array([t for t, _ in x]), np.array([v for _, v in x]), now - rooms.W, now) if len(x) >= 8 else np.nan
 
     def shape(self, now):
         """The mean shape of the last second, None - too few frames."""
@@ -432,7 +437,8 @@ def recordings():
 # ---- the position (position.py) ----
 PLAN = os.path.join(DATA, "plan.json")
 MODEL = os.path.join(DATA, "model.npz")
-POS = {"model": None, "report": None, "error": None, "busy": False}
+ROOMS = os.path.join(DATA, "rooms.json")
+POS = {"model": None, "report": None, "error": None, "busy": False, "rooms": None, "room": None, "room_report": None}
 TRUTH = {"asked": 0.0, "at": 0.0, "f": None, "running": False}
 
 
@@ -520,9 +526,17 @@ async def train_post(request: Request):
 
     def work():
         try:
-            m, rep = position.train([os.path.join(DATA, f) for f in files], plan()["spots"])
-            position.save(m, rep, MODEL)
-            POS.update(model=m, report=rep)
+            recs = []
+            for f in files:
+                links, t, kp, place = position.load_recording(os.path.join(DATA, f))
+                if kp is None:
+                    recs.append((place, links))
+            m, rep = rooms.Rooms.learn(recs)
+            rep["made"] = time.strftime("%Y-%m-%d %H:%M")
+            with open(ROOMS + ".tmp", "w", encoding="utf-8") as fo:
+                json.dump({"model": m.dump(), "report": rep}, fo, ensure_ascii=False)
+            os.replace(ROOMS + ".tmp", ROOMS)
+            POS.update(rooms=m, room_report=rep)
         except Exception as e:
             POS["error"] = str(e)[:200]
         POS["busy"] = False
@@ -536,7 +550,7 @@ def position_get(truth: int = 0):
     with LOCK:
         shapes = {k: v.shape(now) for k, v in LINKS.items()}
         links = {k: {"motion": round(v.motion, 1), "rate": v.view(now)["rate"]} for k, v in LINKS.items() if v.times and now - v.times[-1] < 3}
-    out = {"t": now, "links": links, "model": POS["report"], "busy": POS["busy"], "error": POS["error"] or STATE["error"]}
+    out = {"t": now, "room": POS["room"], "rooms": POS["room_report"], "links": links, "model": POS["report"], "busy": POS["busy"], "error": POS["error"] or STATE["error"]}
     if POS["model"]:
         g = POS["model"].guess({k: v for k, v in shapes.items() if v is not None})
         out["guess"] = g
@@ -556,10 +570,29 @@ def position_get(truth: int = 0):
     return out
 
 
+def room_watch():
+    """The belief of where somebody is, kept all the time, not only while the page is open."""
+    while True:
+        time.sleep(.5)
+        m = POS["rooms"]
+        if not m:
+            continue
+        try:
+            now = time.time()
+            with LOCK:
+                f = np.array([LINKS[k].motion_now(now) if k in LINKS else np.nan for k in m.links])
+            POS["room"] = m.step(f, now)
+        except Exception as e:
+            POS["error"] = str(e)[:150]
+
+
 try:
-    POS["model"], POS["report"] = position.load(MODEL)
-except Exception:
+    with open(ROOMS, encoding="utf-8") as f:
+        _d = json.load(f)
+    POS.update(rooms=rooms.Rooms.restore(_d["model"]), room_report=_d["report"])
+except (OSError, ValueError, KeyError):
     pass
+threading.Thread(target=room_watch, daemon=True).start()
 
 threading.Thread(target=receiver, daemon=True).start()
 threading.Thread(target=pinger, daemon=True).start()

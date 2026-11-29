@@ -2146,7 +2146,9 @@ async function ws3d() {
   loop();
 }
 function wsPaint(r) {
-  const p = WS.plan, G = r.guess, L = r.links || {}, g = G && G.x != null && G.here > .5 ? G : null;
+  // the room by motion (sense.py rooms.py): the person stays where he was last seen moving
+  const p = WS.plan, L = r.links || {}, Q = r.room, spot = Q && Q.place ? p.spots.find(s => s.name === Q.place) : null;
+  const ago = Q && Q.moved ? Math.max(0, r.t - Q.moved) : null, g = spot && ago < 900 ? { x: spot.x, y: spot.y, far: 1 } : null;
   // the links: the pair's two directions as one line, brighter when the channel bends
   const seen = {};
   for (const [k, v] of Object.entries(L)) { const [a, b] = k.split(">"), id = [a, b].sort().join("-"); if (!seen[id] || seen[id].motion < v.motion) seen[id] = { a, b, motion: v.motion, rate: v.rate }; }
@@ -2161,7 +2163,7 @@ function wsPaint(r) {
     return q > 0 ? `<circle cx="${x}" cy="${y}" r="${30 + 70 * q}" fill="#d9822b" opacity="${(.12 + .28 * q).toFixed(2)}"/>` : ""; }).join("");
   if (g) { WS.trail.push([g.x, g.y, r.t]); WS.trail = WS.trail.filter(q => r.t - q[2] < 12); }
   if (svg) $("#ws-trail").innerHTML = WS.trail.map(q => { const [x, y] = wsXY(q[0], q[1]), a = 1 - (r.t - q[2]) / 12; return `<circle cx="${x}" cy="${y}" r="${4 + 4 * a}" fill="var(--accent)" opacity="${(.35 * a).toFixed(2)}"/>`; }).join("");
-  const far = G ? G.far : null, sure = g && far < 3.8 ? 1 : g && far < 6 ? .6 : .3;
+  const sure = !g ? 0 : Q.moving ? 1 : ago < 60 ? .75 : .45;
   if (!g) WS.pos = null;
   // one dot for one person: smoothed, fading when the channel is unlike anything learnt
   if (g) { WS.pos = WS.pos ? [WS.pos[0] + .5 * (g.x - WS.pos[0]), WS.pos[1] + .5 * (g.y - WS.pos[1])] : [g.x, g.y]; }
@@ -2176,17 +2178,14 @@ function wsPaint(r) {
   else if (svg) $("#ws-truth-g").innerHTML = "";
   const med = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : null, e = med(WS.errs);
   const near = WS.pos && p.spots.length ? p.spots.reduce((b, s) => { const d = Math.hypot((s.x - WS.pos[0]) * (p.aspect || 2), s.y - WS.pos[1]); return !b || d < b.d ? { d, n: s.name } : b; }, null) : null;
-  $("#ws-side").innerHTML = `<div class="big">${!r.model ? "места не выучены" : !G ? "мало данных" : far >= 6 ? "не узнаю картину" : !g ? "никого" : esc(near ? near.n : "—")}</div>
-    <div class="help">${r.model && G ? (far < 3.8 ? "похоже на то, что она выучила" : far < 6 ? "похоже, но не очень" : "канал не похож на записи: мебель, дверь или другой день — обучи заново") : ""}</div>
-    <div class="kv"><span>человек в комнате</span><b>${G ? Math.round(G.here * 100) + " %" : "—"}</b></div>
-    <div class="kv"><span>движение</span><b>${r.moving == null ? "—" : r.moving > 2.5 ? "есть" : "тихо"} ${r.moving ?? ""}</b></div>
-    <div class="kv"><span>непохожесть на записи</span><b>${far == null ? "—" : "×" + far.toFixed(1)}</b></div>
+  const R = r.rooms, dur = a => a < 90 ? Math.round(a) + " с" : Math.round(a / 60) + " мин";
+  $("#ws-side").innerHTML = `<div class="big">${!R ? "места не выучены" : !g ? "никого не видно" : esc(Q.place)}</div>
+    <div class="help">${!R ? "выбери место и нажми «Я тут, запомни»" : !Q || ago == null ? "движения ещё не было" : Q.moving ? "движется сейчас" : "последнее движение " + dur(ago) + " назад"}</div>
+    ${R && Q ? Object.entries(Q.p).sort((a, b) => b[1] - a[1]).map(([n, v]) => `<div class="kv"><span>${esc(n)}</span><b>${Math.round(v * 100)} %</b></div>`).join("") : ""}
+    <div class="kv"><span>сила движения</span><b>${Q ? Q.strength : "—"}</b></div>
     <div class="kv"><span>живых линий</span><b>${Object.keys(L).length}</b></div>
-    ${$("#ws-truth").checked ? `<div class="kv"><span>ошибка к камере (медиана)</span><b>${e == null ? "—" : e.toFixed(2)}</b></div><div class="help">в долях высоты комнаты, за последнюю минуту${r.truth ? "" : " · камера человека не видит" + (r.truth_error ? ": " + esc(r.truth_error) : "")}</div>` : ""}
-    <div style="height:10px"></div>
-    ${r.model ? `<div class="kv"><span>обучена</span><b>${esc(r.model.made)}</b></div><div class="kv"><span>окон · линий</span><b>${r.model.windows} · ${r.model.links}</b></div>
-    <div class="kv"><span>ошибка на чужой записи</span><b>${r.model.error ?? "—"}</b></div><div class="kv"><span>у угадывания</span><b>${r.model.guess_error ?? "—"}</b></div>
-    <div class="kv"><span>человека видит</span><b>${r.model.seen != null ? Math.round(r.model.seen * 100) + " %" : "—"}</b></div>` : ""}
+    ${R ? `<div class="kv"><span>выучено</span><b>${esc(R.made)}</b></div>${Object.entries(R.right || {}).map(([n, v]) => `<div class="kv" title="вторая половина своей записи"><span>проверка: ${esc(n)}</span><b>${Math.round(v * 100)} %</b></div>`).join("")}
+      ${R.weak && R.weak.length ? `<div class="help" style="color:var(--danger)">движения почти не видно: ${esc(R.weak.join(", "))}</div>` : ""}` : ""}
     <div id="ws-nodes"></div>
     ${r.busy ? '<div class="help">обучаюсь…</div>' : ""}${r.error ? `<div class="help" style="color:var(--danger)">${esc(r.error)}</div>` : ""}`;
 }
