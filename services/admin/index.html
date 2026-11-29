@@ -2175,7 +2175,7 @@ function wsPaint(r) {
     <div class="kv"><span>живых линий</span><b>${Object.keys(L).length}</b></div>
     ${R ? `<div class="kv"><span>выучено</span><b>${esc(R.made)}</b></div>${Object.entries(R.right || {}).map(([n, v]) => `<div class="kv" title="вторая половина своей записи"><span>проверка: ${esc(n)}</span><b>${Math.round(v * 100)} %</b></div>`).join("")}
       ${R.weak && R.weak.length ? `<div class="help" style="color:var(--danger)">движения почти не видно: ${esc(R.weak.join(", "))}</div>` : ""}` : ""}
-    <div id="ws-nodes"></div>
+    <div id="ws-phones"></div><div id="ws-nodes"></div>
     ${r.busy ? '<div class="help">обучаюсь…</div>' : ""}${r.error ? `<div class="help" style="color:var(--danger)">${esc(r.error)}</div>` : ""}`;
 }
 // the network of one sensor: chosen here, joined by the sensor itself (sense.py /networks, /nodes)
@@ -2224,7 +2224,17 @@ async function wsNodes() {
   try {
     WS.nodes = await api("/api/sense/nodes");
   } catch (e) { WS.nodes = null; }
+  try { WS.phones = await api("/api/sense/phones"); } catch (e) { WS.phones = null; }
   setTimeout(wsNodes, 4000);
+}
+function wsPhonesPaint() {
+  const el = $("#ws-phones"), v = WS.phones; if (!el || !v) return;
+  const tm = t => new Date(t * 1000).toLocaleString("ru", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const open = !!el.querySelector("details[open]");
+  el.innerHTML = `<div style="height:12px"></div><div style="font-weight:600;margin-bottom:4px">Телефоны</div>` +
+    v.phones.map(p => `<div class="kv" title="${p.ago == null ? "" : "ответил " + p.ago + " с назад; самое долгое молчание дома " + p.gap + " с"}"><span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${p.home ? "#3fa35a" : "#c9ced6"}"></i> ${esc(p.name)}</span><b>${!p.known ? "не представлен" : p.home ? "дома с " + tm(p.since) : p.since ? "нет с " + tm(p.since) : "—"}</b></div>`).join("") +
+    (v.phones.some(p => !p.known) ? `<div class="help">на самом телефоне открыть<br><b>http://${esc(location.hostname)}:8915/phone</b></div>` : "") +
+    (v.log.length ? `<details ${open ? "open" : ""}><summary class="help" style="cursor:pointer">журнал</summary>${v.log.map(l => `<div class="kv"><span>${tm(l.t)}</span><b>${esc(l.name)}: ${l.what === "came" ? "появился" : "пропал"}</b></div>`).join("")}</details>` : "");
 }
 function wsNodesPaint() {
   const el = $("#ws-nodes"); if (!el || !WS.nodes) return;
@@ -2246,7 +2256,7 @@ function wsNodesPaint() {
 async function wsPoll() {
   clearTimeout(WS.timer);
   if ($("#ws").hidden) return;
-  try { const r = await api("/api/sense/position" + ($("#ws-truth").checked ? "?truth=1" : "")); if (!WS.drag) { wsPaint(r); wsNodesPaint(); } }
+  try { const r = await api("/api/sense/position" + ($("#ws-truth").checked ? "?truth=1" : "")); if (!WS.drag) { wsPaint(r); wsNodesPaint(); wsPhonesPaint(); } }
   catch (e) { $("#ws-side").innerHTML = `<div class="help" style="color:var(--danger)">${esc(e.message)}</div>`; }
   WS.timer = setTimeout(wsPoll, 350);
 }

@@ -15,6 +15,7 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
     GET/POST /plan                      the home's plan (position.py; POST with the rev it was read at)
     GET  /home                          the home's clean model (DATA/flat/home.json, metres, made from a scan)
     POST /train {"files"?}              learn the positions from recordings with poses (all of them)
+    GET  /phones; /phone; POST /phone/hi {"name"}   the family's phones at home (phones.py); the page a phone says whose it is
     GET  /position?truth=1              where the person is now; truth: the camera's word next to it
 
 A recording: "<tx>><rx>/t", "/rssi", "/amp" (as csi_record.py), and with teach "pose/t", "pose/kp" (people x 17 x
@@ -42,6 +43,7 @@ import urllib.request
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 
+import phones
 import position
 import rooms
 
@@ -504,6 +506,28 @@ async def plan_post(request: Request):
     return plan()
 
 
+@app.get("/phones")
+def phones_get():
+    return phones.view()
+
+
+@app.get("/phone")
+def phone_page():
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(phones.PAGE.replace("__NAMES__", json.dumps(list(phones.P), ensure_ascii=False).replace("<", "")))
+
+
+@app.post("/phone/hi")
+async def phone_hi(request: Request):
+    """The caller's own address is the phone's: nobody names another one's. Only the names already in phones.json."""
+    ip, name = request.client.host, str((await request.json()).get("name", ""))
+    if name not in phones.P:
+        raise HTTPException(404, "нет такого имени")
+    if not ip.startswith("192.168."):
+        raise HTTPException(403, "не из домашней сети")
+    return await asyncio.to_thread(phones.hello, name, ip)
+
+
 @app.get("/home")
 def home_get():
     """rooms [{name, poly, area, c}], walls / lintels / windows [{o: outline, h: holes}], doors [{a, b, leaf}], metres."""
@@ -602,5 +626,6 @@ except (OSError, ValueError, KeyError):
     pass
 threading.Thread(target=room_watch, daemon=True).start()
 
+threading.Thread(target=phones.watch, daemon=True).start()
 threading.Thread(target=receiver, daemon=True).start()
 threading.Thread(target=pinger, daemon=True).start()
