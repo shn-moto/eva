@@ -30,7 +30,7 @@
 #define BOARD_NAME "bare"
 #endif
 
-static const int VERSION = 7;
+static const int VERSION = 8;
 static const int RATE = 40, NC = 51, MAX_TX = 24, HTTP_PORT = 8915, UDP_PORT = 8916;
 static const uint8_t ALL[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
@@ -449,6 +449,10 @@ void setup() {
   prefs.putBool("portal", false);
   int known = nets_load(), tries = 0;
   String prefer = prefs.getString("prefer", "");
+  if (prefs.getBool("skip", false)) {                     // it let us in but the hub was not behind it: the others this once
+    prefs.putBool("skip", false);
+    prefer = "";
+  }
   bool trying = prefs.getString("join", "") == "try";
   if (!ask && prefer.length()) {                          // the assigned network first, whatever its level
     for (int n = 0; n < 4; n++)
@@ -469,8 +473,10 @@ void setup() {
   if (!trying) join_state = prefs.getString("join", "");
   while (!ask && known && WiFi.status() != WL_CONNECTED && tries++ < 3 && multi.run(15000) != WL_CONNECTED) delay(500);
   if (ask || !known || WiFi.status() != WL_CONNECTED) {
-    // the networks kept stay: after 4 minutes with nobody at the page the node starts again and tries them
+    // the networks kept stay: with nobody at the page the node starts again and tries them - a minute when it knows
+    // some (a router's restart cost 5 minutes of deafness, 2026-11-29), 4 when it knows none or was asked
     wm.setConnectTimeout(25);
+    wm.setConfigPortalTimeout(known && !ask ? 60 : 240);
     if (!wm.startConfigPortal(ap, "evasetup")) ESP.restart();
     nets_add(WiFi.SSID(), WiFi.psk());
   }
@@ -482,7 +488,7 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t told = 0, next_tx = 0, next_hello = 0, next_find = 0, seq = 0, held = 0, h0 = 0, s0 = 0, beat = 0, pkt_at = 0, down = 0;
+  static uint32_t told = 0, next_tx = 0, next_hello = 0, next_find = 0, seq = 0, held = 0, h0 = 0, s0 = 0, beat = 0, pkt_at = 0, down = 0, no_hub = millis();
   static uint8_t pkt[sizeof(Head) + PER_PACKET * sizeof(Rec)];
   static int in_pkt = 0;
   static Raw r;
@@ -510,6 +516,12 @@ void loop() {
     return;
   }
   down = 0;
+  if (have_hub) {
+    no_hub = millis();
+  } else if (millis() - no_hub > 180000) {                // in the Wi-Fi but the hub is not there: a repeater cut off
+    prefs.putBool("skip", true);
+    ESP.restart();
+  }
 
   while (in_pkt < PER_PACKET && xQueueReceive(q, &r, 0) == pdTRUE) {
     Rec *o = (Rec *)(pkt + sizeof(Head) + in_pkt * sizeof(Rec));
