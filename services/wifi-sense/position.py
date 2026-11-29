@@ -129,6 +129,8 @@ def windows(rec, links, spots, step=.4):
 def train(files, spots):
     """files: recordings with poses (somebody) and without (nobody) -> (Model, report). The report's error: each
     recording with poses asked by a model learnt on the others."""
+    if not files:
+        raise ValueError("записей мест ещё нет")
     recs = {p: load_recording(p) for p in files}
     links = sorted(set.intersection(*[set(r[0]) for r in recs.values()]))
     if not links or not spots:

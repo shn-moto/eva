@@ -513,6 +513,9 @@ async def train_post(request: Request):
     files = b.get("files") or [f for f in position.usable(DATA) if not f.startswith("probe")]
     if any("/" in f or not f.endswith(".npz") for f in files):
         raise HTTPException(400, "files")
+    if not files:                                  # a plan saved before any place was taught: nothing to learn yet
+        POS.update(error=None)
+        return {"started": False, "files": []}
     POS.update(busy=True, error=None)
 
     def work():
