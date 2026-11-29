@@ -4,7 +4,8 @@ camera of the eyes as the teacher (where the person is) while a recording asks f
 
     GET  /health                        port, frames a second, the links alive, the recording going on
     GET  /links                         every link: rate, level, motion now (the bend against its quiet floor)
-    POST /record {"label", "seconds", "delay"?, "teach"?, "camera"?}   -> DATA/<label>-<time>.npz (+ pose)
+    POST /record {"label", "seconds", "delay"?, "teach"?, "camera"?, "place"?}   -> DATA/<label>-<time>.npz
+                                        (+ poses with teach; place: the person stays at that spot of the plan)
     POST /stop                          ends the recording, what was got is kept
     GET  /recordings                    the files (+ which have poses)
     GET/POST /plan                      the room's plan (position.py; POST with the rev it was read at)
@@ -185,7 +186,7 @@ def teach(camera, stop):
     return out
 
 
-def run(label, seconds, delay, do_teach, camera):
+def run(label, seconds, delay, do_teach, camera, place=None):
     stop, res = threading.Event(), []
     if do_teach:
         body()                                   # the model is loaded before the clock starts
@@ -206,6 +207,8 @@ def run(label, seconds, delay, do_teach, camera):
     out = {}
     for k, (t, r, a) in d.items():
         out.update({f"{k}/t": np.array(t), f"{k}/rssi": np.array(r), f"{k}/amp": np.array(a)})
+    if place:
+        out["place"] = np.array(place)
     if res:
         n = max(1, max(len(p) for _, p in res))
         kp = np.full((len(res), n, 17, 3), np.nan, np.float32)
@@ -243,7 +246,7 @@ async def record(request: Request):
         raise HTTPException(409, "a recording is going on")
     REC["busy"] = True
     threading.Thread(target=run, daemon=True, args=(label, min(3600, float(b.get("seconds", 60))), min(600, float(b.get("delay", 0))),
-                                                    bool(b.get("teach")), str(b.get("camera", "cam2")))).start()
+                                                    bool(b.get("teach")), str(b.get("camera", "cam2")), str(b["place"])[:30] if b.get("place") else None)).start()
     return {"started": True}
 
 
@@ -316,7 +319,7 @@ async def plan_post(request: Request):
                "items": [{"id": str(i["id"])[:20], "name": str(i["name"])[:30], "kind": str(i["kind"])[:10],
                           "x": num(i["x"]), "y": num(i["y"])} for i in b["items"]][:40],
                "spots": [{"name": str(s["name"])[:30], "x": num(s["x"]), "y": num(s["y"]),
-                          "f": [float(v) for v in s["f"]][:3]} for s in b["spots"]][:40]}
+                          "f": [float(v) for v in s["f"]][:3] if s.get("f") else None} for s in b["spots"]][:40]}
     except (KeyError, TypeError, ValueError) as e:
         raise HTTPException(400, f"план: {e}")
     with open(PLAN + ".tmp", "w", encoding="utf-8") as f:

@@ -4,8 +4,8 @@ DATA/plan.json, edited on the admin page «Датчики» (parts of the room's
     {"room": [[x, y], ...],  the walls      "aspect": width / height,
      "items": [{"id", "name", "kind": node|router|camera|hub|thing, "x", "y"}],
      "spots": [{"name", "x", "y", "f": [shoulders x, shoulders y, torso] }]}
-spots: places the person stood at on request, as the camera saw them (f, parts of the frame) and where they are
-on the plan. A camera sees a person in its picture, not on the floor: a pose becomes a place on the plan by its
+spots: places the person stood at on request, as the camera saw them (f, parts of the frame; absent for a place
+the camera does not see) and where they are on the plan. A recording made AT a spot (no camera) is that place. A camera sees a person in its picture, not on the floor: a pose becomes a place on the plan by its
 likeness to the spots, so moving a spot on the page and training again moves the map.
 
 The model: the most alike learnt windows (each link's mean channel shape over 1 s) answer. The shape drifts within hours (an empty
@@ -39,6 +39,7 @@ SCALE = np.array([1.0, 1.5, 2.0], np.float32)       # a part of the frame in x, 
 
 def to_plan(f, spots):
     """A pose's features -> the place on the plan: the spots weighed by likeness."""
+    spots = [s for s in spots if s.get("f")]
     if not spots:
         return None
     d2 = np.array([(((f - np.array(s["f"])) * SCALE) ** 2).sum() for s in spots])
@@ -91,27 +92,31 @@ class Model:
 
 
 def load_recording(p):
-    """-> links, pose times, poses (None, None: nobody was there - a recording without the teacher)."""
+    """-> links, pose times, poses, place (poses and place None: nobody was there)."""
     d = np.load(p)
     links = {}
     for k in {n.split("/")[0] for n in d.files if ">" in n}:
         t, a = d[k + "/t"], d[k + "/amp"].astype(np.float32)
         if len(t) / max(1, t[-1] - t[0]) > 8:
             links[k] = (t, a / np.maximum(a.mean(1, keepdims=True), 1))
-    return (links, d["pose/t"], d["pose/kp"]) if "pose/kp" in d.files else (links, None, None)
+    place = str(d["place"]) if "place" in d.files else None
+    return (links, d["pose/t"], d["pose/kp"], place) if "pose/kp" in d.files else (links, None, None, place)
 
 
 def windows(rec, links, spots, step=.4):
     """-> (windows x features, their places; NaN place = nobody)"""
-    lk, t, kp = rec
+    lk, t, kp, place = rec
     X, Y = [], []
+    spot = next((s for s in spots if s["name"] == place), None) if place else None
+    if place and not spot:
+        return np.array(X), np.array(Y)                # the place was taken off the plan
     if t is None:
         a, b = max(v[0][0] for v in lk.values()), min(v[0][-1] for v in lk.values())
     else:
         a, b = t[0], t[-1]
     for c in np.arange(a + 1, b - 1, step):
-        y = np.array([np.nan, np.nan])
-        if t is not None:
+        y = np.array([spot["x"], spot["y"]] if spot else [np.nan, np.nan])
+        if t is not None and not spot:
             fs = [f for i in np.where(np.abs(t - c) < .5)[0] if (f := pose_features(kp[i])) is not None]
             if not fs:
                 continue
@@ -149,7 +154,7 @@ def train(files, spots):
         m = build(others)
         mean = np.nanmean(np.concatenate([D[q][1] for q in others]), 0)
         nobody_known = any(not np.isfinite(D[q][1]).all() for q in others)
-        for x, y in zip(*D[p]):
+        for x, y in list(zip(*D[p]))[::3]:
             g = m.guess({k: x[i * NC:(i + 1) * NC] for i, k in enumerate(links)})
             if g is None:
                 continue
@@ -181,7 +186,7 @@ def usable(data):
     """The recordings a model is learnt on: with poses, or labelled empty* (nobody there)."""
     poses = set(recordings_with_pose(data))
     return [f for f in (os.path.basename(p) for p in sorted(glob.glob(os.path.join(data, "*.npz"))))
-            if f.startswith("empty") or f in poses]
+            if f.startswith(("empty", "at_")) or f in poses]
 
 
 def recordings_with_pose(data):

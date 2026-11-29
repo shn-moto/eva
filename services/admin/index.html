@@ -473,7 +473,9 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <label class="tog" title="Второй кружок — где человека видит камера; кадры не сохраняются"><input type="checkbox" id="ws-truth"> сверять с камерой</label>
       <label class="tog" title="Линии между платами и роутерами, по которым меряется канал"><input type="checkbox" id="ws-lines"> линии</label>
       <label class="tog" title="Перетаскивать платы, мебель и опорные места"><input type="checkbox" id="ws-edit"> править план</label>
-      <button class="btn" id="ws-train" title="Выучить заново на записях с камерой">Обучить</button>
+      <select id="ws-spot" title="Место, которое доучить"></select>
+      <button class="btn" id="ws-rec" title="Встань на это место и не уходи 40 секунд: сеть запомнит его без камеры">Я тут, запомни</button>
+      <button class="btn" id="ws-add" style="display:none" title="Новое место на плане">+ место</button>
       <button class="btn primary" id="ws-save">Сохранить план</button>
       <button class="btn" id="ws-close">Закрыть</button></div>
     <div id="ws-body"><div id="ws-map"></div><div id="ws-side"></div></div>
@@ -2041,7 +2043,7 @@ function wsRender() {
         : `<circle r="${i.kind === "thing" ? 7 : 11}" fill="${WSK[i.kind] || WSK.thing}" opacity="${edit ? 1 : .55}"/>`}
       <text y="-18" text-anchor="middle" font-size="20" fill="var(--mute)">${esc(i.name)}</text></g>`; }).join("")}</g>
     <g>${p.spots.map((s, n) => { const [x, y] = wsXY(s.x, s.y); return `<g class="${edit ? "ws-grab" : ""}" data-s="${n}" transform="translate(${x},${y})" opacity="${edit ? 1 : .45}">
-      <rect x="-9" y="-9" width="18" height="18" transform="rotate(45)" fill="none" stroke="var(--accent)" stroke-width="3"/><text y="32" text-anchor="middle" font-size="18" fill="var(--accent)">${esc(s.name)}</text></g>`; }).join("")}</g>
+      <rect x="-9" y="-9" width="18" height="18" transform="rotate(45)" fill="none" stroke="var(--accent)" stroke-width="3"/><text y="32" text-anchor="middle" font-size="18" fill="var(--accent)">${esc(s.name)}${s.f ? "" : " ·"}</text></g>`; }).join("")}</g>
     <g id="ws-truth-g"></g><g id="ws-dot"></g></svg>`;
   if (edit) document.querySelectorAll("#ws-map .ws-grab").forEach(g => g.onpointerdown = e => {
     e.preventDefault(); WS.drag = g; g.setPointerCapture(e.pointerId);
@@ -2053,6 +2055,10 @@ function wsRender() {
     g.onpointerup = () => { g.onpointermove = g.onpointerup = null; WS.drag = null; };
   });
   WS.num = byNum;
+  $("#ws-spot").innerHTML = p.spots.map(s => `<option>${esc(s.name)}</option>`).join("");
+  $("#ws-add").style.display = edit ? "" : "none";
+  if (edit) document.querySelectorAll("#ws-map [data-s]").forEach(g => g.ondblclick = () => {
+    const s = p.spots[+g.dataset.s]; if (confirm(`Убрать место «${s.name}»? (сохранится по «Сохранить план»)`)) { p.spots.splice(+g.dataset.s, 1); wsRender(); } });
 }
 function wsPaint(r) {
   const p = WS.plan, G = r.guess, L = r.links || {}, g = G && G.x != null && G.here > .5 ? G : null;
@@ -2105,8 +2111,20 @@ $("#ws-open").onclick = async () => {
 $("#ws-close").onclick = () => { $("#ws").hidden = true; clearTimeout(WS.timer); };
 $("#ws-edit").onchange = () => { if (WS.plan) wsRender(); };
 $("#ws-truth").onchange = () => { WS.errs = []; };
-$("#ws-save").onclick = async () => { try { WS.plan = await api("/api/sense/plan", WS.plan); wsRender(); toast("План сохранён — нажми «Обучить», чтобы карта пересчиталась"); } catch (e) { toast(e.message); } };
-$("#ws-train").onclick = async () => { try { const r = await api("/api/sense/train", {}); toast(`Обучаю на записях: ${r.files.length}`); } catch (e) { toast(e.message); } };
+$("#ws-save").onclick = async () => { try { WS.plan = await api("/api/sense/plan", WS.plan); wsRender(); await api("/api/sense/train", {}); toast("План сохранён, карта пересчитывается (минуту-две)"); } catch (e) { toast(e.message); } };
+$("#ws-add").onclick = () => { const n = prompt("Название места (диван, полка…)"); if (n && n.trim()) { WS.plan.spots.push({ name: n.trim(), x: .5, y: .5, f: null }); wsRender(); } };
+$("#ws-rec").onclick = async () => {
+  const name = $("#ws-spot").value, b = $("#ws-rec"), old = b.textContent; if (!name) return;
+  if (!WS.plan.spots.some(s => s.name === name)) return toast("Сначала сохрани план с этим местом");
+  b.disabled = true;
+  try {
+    for (let i = 8; i > 0; i--) { b.textContent = `встань на «${name}»: ${i}`; await new Promise(r => setTimeout(r, 1000)); }
+    await api("/api/sense/record", { label: "at_" + Date.now().toString(36), seconds: 40, place: name });
+    for (let i = 42; i > 0; i--) { b.textContent = `стой: ${i} с`; await new Promise(r => setTimeout(r, 1000)); }
+    await api("/api/sense/train", {}); toast(`«${name}» запомнила, карта пересчитывается (минуту-две)`);
+  } catch (e) { toast(e.message); }
+  b.textContent = old; b.disabled = false;
+};
 // ---- «Команды» (admin.py /api/commands -> app/core/commands.py) ----
 const CM = { items: [], places: [] };
 const CACT = { say: "сказать вслух", telegram: "в Телеграм", where: "где человек" };
