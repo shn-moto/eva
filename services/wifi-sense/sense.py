@@ -477,19 +477,36 @@ def place_of(x, y):
     return room["name"]
 
 
-def lively(now):
-    """Does anything in the home move: some link far off its quiet."""
+def links_by(x, y, reach=2.5):
+    """The links that pass within reach metres of a point of the plan: the ones a person there can bend."""
+    p = plan()
+    size = np.array(home_get()["size"])
+    at = {i["id"][1:]: np.array([i["x"], i["y"]]) * size for i in p["items"] if i["kind"] in ("node", "router")}
+    q, out = np.array([x, y]) * size, set()
+    for k in list(LINKS):
+        a, b = (at.get(n) for n in k.split(">"))
+        if a is not None and b is not None:
+            t = np.clip((q - a) @ (b - a) / max((b - a) @ (b - a), 1e-6), 0, 1)
+            if np.linalg.norm(q - a - t * (b - a)) < reach:
+                out.add(k)
+    return out
+
+
+def lively(now, by):
+    """Does anything move there: one of the links by the point is far off its quiet."""
     m = POS["rooms"]
     with LOCK:
         if m:
             f = [LINKS[k].numbers(now) if k in LINKS else [np.nan] * 3 for k in m.links]
         else:
-            return any(v.ratios and now - v.ratios[-1][0] < .5 and v.ratios[-1][1] > 2.5 for v in LINKS.values())
-    return bool(m.norm(np.array(f, float)).max() > rooms.ACTIVE)
+            return any(v.ratios and now - v.ratios[-1][0] < .5 and v.ratios[-1][1] > 2.5 for k, v in LINKS.items() if not by or k in by)
+    z = m.norm(np.array(f, float)).max(1)
+    use = [i for i, k in enumerate(m.links) if k in by]
+    return bool((z[use] if use else z).max() > rooms.ACTIVE)
 
 
 def teach_point(x, y, place, alone):
-    end = time.time() + READY
+    end, by = time.time() + READY, links_by(x, y)
     while time.time() < end and not TEACH["cancel"]:
         TEACH.update(phase="ready", left=round(end - time.time(), 1))
         time.sleep(.1)
@@ -503,7 +520,7 @@ def teach_point(x, y, place, alone):
         while got < NEED and time.time() - t0 < LIMIT and not TEACH["cancel"]:
             time.sleep(.1)
             now = time.time()
-            on = lively(now)
+            on = lively(now, by)
             got += (now - last) if on else 0
             last = now
             TEACH.update(phase="rec", got=round(min(1, got / NEED), 3), moving=on, left=round(LIMIT - (now - t0), 1))
