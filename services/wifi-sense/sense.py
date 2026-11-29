@@ -4,7 +4,7 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
 
     GET  /health                        frames a second, the nodes, the recording going on
     GET  /node/hello, /node/firmware/<board>.bin     for the nodes: their number and settings, the new firmware
-    GET  /nodes; POST /nodes {"mac", "name"}          the nodes as they are; a name
+    GET  /nodes; POST /nodes {"mac", "name"?, "cmd"? wifi | restart}   the nodes as they are; a name; its setup page
     GET  /links                         every link: rate, level, motion now (the bend against its quiet floor)
     POST /record {"label", "seconds", "delay"?, "teach"?, "camera"?, "place"?}   -> DATA/<label>-<time>.npz
                                         (+ poses with teach; place: the person stays at that spot of the plan)
@@ -274,6 +274,7 @@ def links():
 
 # ---- the nodes ----
 FREE = list(range(1, 6)) + list(range(10, 32))
+CMDS = {}                                         # mac -> what the node is told at its next word
 
 
 @app.get("/node/hello")
@@ -295,7 +296,10 @@ def node_hello(request: Request):
         n.update({k: q.get(k) for k in ("board", "ip", "bssid", "ch", "rssi", "up", "heard", "lost_tx", "drop")}, hello=time.time())
     tx = [[v["id"], m] for m, v in d.items() if v["id"] != me["id"]]
     tx += [[int(i), t["mac"].lower()] for i, t in c.get("transmitters", {}).items()]
-    return {"id": me["id"], "name": me["name"], "tx": tx, "fw": int(c.get("fw", 0))}
+    out = {"id": me["id"], "name": me["name"], "tx": tx, "fw": int(c.get("fw", 0))}
+    if mac in CMDS:
+        out["cmd"] = CMDS.pop(mac)
+    return out
 
 
 @app.get("/node/firmware/{board}.bin")
@@ -329,8 +333,11 @@ async def nodes_post(request: Request):
         d = nodes_file()
         if b.get("mac") not in d:
             raise HTTPException(404, "no such node")
-        d[b["mac"]]["name"] = str(b.get("name", ""))[:16]
-        nodes_save(d)
+        if "name" in b:
+            d[b["mac"]]["name"] = str(b["name"])[:16]
+            nodes_save(d)
+    if b.get("cmd") in ("wifi", "restart"):
+        CMDS[b["mac"]] = b["cmd"]
     return {"ok": True}
 
 

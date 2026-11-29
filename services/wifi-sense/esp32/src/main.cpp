@@ -1,13 +1,14 @@
-// Wi-Fi sensing, a node (v5): a station of the home Wi-Fi. It measures the channel (CSI) of the frames of the
+// Wi-Fi sensing, a node (v6): a station of the home Wi-Fi. It measures the channel (CSI) of the frames of the
 // transmitters the hub names - the other nodes and the home's routers - and sends every measurement to the hub
 // by UDP. No cable after the first flash: the settings come from the hub, the new firmware too. Frames of
 // anybody else are dropped at once, nothing of them is kept or sent (the neighbours' air).
 //
 //   Wi-Fi     chosen by the user on the node's own page: the access point «eva-sense-xxxx» (password evasetup),
-//             http://192.168.4.1. One network per node; the node also MAKES that router talk (the hub pings it),
-//             so a node next to a router is how that router becomes a transmitter. Hold BOOT/PRG 4 s: forget it.
+//             http://192.168.4.1. Up to 4 networks are remembered, the strongest is taken at every start; the node also
+//             MAKES that router talk (the hub pings it), so a node next to a router is how that router becomes a
+//             transmitter. The page again: hold BOOT/PRG 4 s, or the hub's word (admin, «Wi-Fi»); nothing is forgotten.
 //   the hub   found by a broadcast, asked every 30 s: GET :8915/node/hello?mac&board&ver&ip&ssid&bssid&rssi&up
-//             -> {"id", "name", "fw", "tx": [[id, "mac"], ...]}; fw newer than VERSION -> :8915/node/firmware/<board>.bin
+//             -> {"id", "name", "fw", "cmd"?, "tx": [[id, "mac"], ...]}; fw newer than VERSION -> :8915/node/firmware/<board>.bin
 //   the data  UDP :8916, little-endian: "EVS5", u8 id, u8 version, u8 count, u8 0, u32 seq, u32 us of the packet,
 //             then count x {u8 tx, i8 rssi, u32 us, u8 amplitude[51]}
 //   the beat  a broadcast ESP-NOW frame RATE times a second: what the other nodes measure this one by
@@ -18,6 +19,7 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
+#include <WiFiMulti.h>
 #include <WiFiUdp.h>
 #include "esp_now.h"
 #include "esp_wifi.h"
@@ -26,7 +28,7 @@
 #define BOARD_NAME "bare"
 #endif
 
-static const int VERSION = 5;
+static const int VERSION = 6;
 static const int RATE = 40, NC = 51, MAX_TX = 24, HTTP_PORT = 8915, UDP_PORT = 8916;
 static const uint8_t ALL[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
@@ -39,6 +41,7 @@ struct Live { float fast[NC], slow[NC], quiet, motion, level; uint32_t seen, las
 static const int PER_PACKET = 22;                 // 16 + 22 * 57 < 1400
 static Preferences prefs;
 static WiFiManager wm;
+static WiFiMulti multi;
 static WiFiUDP udp;
 static QueueHandle_t q;
 static int node = 0;
@@ -269,6 +272,12 @@ static void read_config(const String &body) {
   }
   n_tx = n;
   hub_seen = millis();
+  String cmd = d["cmd"] | "";
+  if (cmd == "wifi" || cmd == "restart") {
+    if (cmd == "wifi") prefs.putBool("portal", true);
+    delay(300);
+    ESP.restart();
+  }
   int fw = d["fw"] | 0;
   if (fw > VERSION) {
     WiFiClient c;
@@ -343,6 +352,31 @@ static void start_radio() {
   esp_wifi_set_csi(true);
 }
 
+// ---- the networks this node knows: ssid 0..3 / pass 0..3 in NVS ----
+static int nets_add(const String &ssid, const String &pass) {
+  if (!ssid.length()) return 0;
+  int n = 0;
+  for (; n < 4; n++) {
+    String k = "ssid" + String(n);
+    if (!prefs.isKey(k.c_str())) break;
+    if (prefs.getString(k.c_str()) == ssid) break;        // known: the new password replaces the old
+  }
+  if (n == 4) n = 3;                                      // full: the last one gives way
+  prefs.putString(("ssid" + String(n)).c_str(), ssid);
+  prefs.putString(("pass" + String(n)).c_str(), pass);
+  return 1;
+}
+
+static int nets_load() {
+  int n = 0;
+  for (; n < 4; n++) {
+    String k = "ssid" + String(n);
+    if (!prefs.isKey(k.c_str())) break;
+    multi.addAP(prefs.getString(k.c_str()).c_str(), prefs.getString(("pass" + String(n)).c_str()).c_str());
+  }
+  return n;
+}
+
 static void on_portal(WiFiManager *) { in_portal = true; Serial.println("# portal open"); }
 
 void setup() {
@@ -365,7 +399,20 @@ void setup() {
   wm.setAPCallback(on_portal);
   wm.setConfigPortalTimeout(240);                         // a router slower than the node after an outage: again
   wm.setConnectTimeout(25);
-  if (!wm.autoConnect(ap, "evasetup")) ESP.restart();
+  if (!prefs.isKey("ssid0")) {                            // v5 kept one network in the Wi-Fi library's own store
+    wifi_config_t c = {};
+    if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK && c.sta.ssid[0]) nets_add(String((char *)c.sta.ssid), String((char *)c.sta.password));
+  }
+  bool ask = prefs.getBool("portal", false);
+  prefs.putBool("portal", false);
+  int known = nets_load(), tries = 0;
+  while (!ask && known && tries++ < 3 && multi.run(15000) != WL_CONNECTED) delay(500);
+  if (ask || !known || WiFi.status() != WL_CONNECTED) {
+    // the networks kept stay: after 4 minutes with nobody at the page the node starts again and tries them
+    wm.setConnectTimeout(25);
+    if (!wm.startConfigPortal(ap, "evasetup")) ESP.restart();
+    nets_add(WiFi.SSID(), WiFi.psk());
+  }
   in_portal = false;
   WiFi.setAutoReconnect(true);
   Serial.printf("# wifi %s ch %d %s\n", WiFi.SSID().c_str(), WiFi.channel(), WiFi.localIP().toString().c_str());
@@ -381,8 +428,8 @@ void loop() {
 
   if (digitalRead(0) == LOW) {
     if (!held) held = millis();
-    if (millis() - held > 4000) {                         // forget the Wi-Fi: the setup page again
-      wm.resetSettings();
+    if (millis() - held > 4000) {                         // the setup page again
+      prefs.putBool("portal", true);
       delay(300);
       ESP.restart();
     }
@@ -390,8 +437,13 @@ void loop() {
     held = 0;
   }
   if (!wifi_ok()) {
+    static uint32_t said = 0;
     if (!down) down = millis();
-    if (millis() - down > 180000) ESP.restart();          // the router is gone for 3 min: from scratch
+    if (millis() - said > 2000) {
+      said = millis();
+      Serial.printf("# no wifi for %u s\n", (unsigned)((millis() - down) / 1000));
+    }
+    if (millis() - down > 45000) ESP.restart();           // gone: from scratch, the strongest network known is taken
     delay(20);
     xQueueReset(q);
     return;

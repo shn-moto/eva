@@ -2111,8 +2111,12 @@ function wsNodesPaint() {
     const ok = n.age != null && n.age < 5;
     return `<div class="kv" data-mac="${esc(n.mac)}" title="${esc(n.mac)} · ${esc(n.board || "")} v${n.ver ?? "?"} · ${esc(n.ip || "")}&#10;слышит: ${esc(Object.entries(n.links).map(([k, v]) => k + " (" + v + ")").join(", "))}&#10;нажми — назвать" style="cursor:pointer">
       <span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${ok ? "#3fa35a" : "#c0392b"}"></i> ${n.id} ${esc(n.name || "без имени")}</span>
-      <b>${ok ? esc((n.wifi || "?") + " " + (n.rssi ?? "")) + " · " + Object.keys(n.links).length : n.age == null ? "не выходил" : "молчит " + Math.round(n.age) + " с"}</b></div>`;
+      <b>${ok ? `<button class="btn sm" data-wifi="${esc(n.mac)}" title="Открыть на узле страницу выбора Wi-Fi (сеть eva-sense, пароль evasetup)">Wi-Fi</button> ` : ""}${ok ? esc((n.wifi || "?") + " " + (n.rssi ?? "")) + " · " + Object.keys(n.links).length : n.age == null ? "не выходил" : "молчит " + Math.round(n.age) + " с"}</b></div>`;
   }).join("") : '<div class="help">узлов ещё нет</div>');
+  el.querySelectorAll("[data-wifi]").forEach(b => b.onclick = async e => {
+    e.stopPropagation();
+    if (!confirm("Узел откроет свою страницу выбора Wi-Fi (сеть eva-sense, пароль evasetup) на 4 минуты. Его прежние сети останутся.")) return;
+    try { await api("/api/sense/nodes", { mac: b.dataset.wifi, cmd: "wifi" }); toast("Откроет в течение полминуты"); } catch (er) { toast(er.message); } });
   el.querySelectorAll("[data-mac]").forEach(d => d.onclick = async () => {
     const cur = WS.nodes.find(n => n.mac === d.dataset.mac), v = prompt("Название узла (комната, место):", cur.name || "");
     if (v === null) return; try { await api("/api/sense/nodes", { mac: cur.mac, name: v }); WS.nodes = await api("/api/sense/nodes"); } catch (e) { toast(e.message); } });
