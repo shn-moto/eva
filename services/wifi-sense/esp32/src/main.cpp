@@ -318,7 +318,9 @@ void setup() {
     char key[4] = {'t', (char)('0' + k), 0, 0};
     ext_on[k] = prefs.getBytes(key, ext_mac[k], 6) == 6;
   }
+#if defined(SCREEN_OLED) || defined(SCREEN_TFT)
   xTaskCreatePinnedToCore(screen, "screen", 8192, NULL, 1, NULL, 0);
+#endif
   esp_netif_init();
   esp_event_loop_create_default();
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
