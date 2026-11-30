@@ -84,3 +84,10 @@ measured. Nothing is checked against an empty home - that recording is still to 
   room motion (listeners, watchers).
 - Phones in rooms: BLE (a paired key) - try on one node first, BLE and Wi-Fi share the radio.
 - A journal of the Wi-Fi itself (which router or node went and came back).
+
+## The home network's journal (`netwatch.py`, 2026-11-30)
+
+The provider's router hangs and keeps no log. Every 5 s the hub (wired to it) pings the router, the internet, DNS and
+the watched devices (`sense.json` "watch" {"name": "ip"}, else the pinged ones and the nodes); `DATA/netlog.jsonl` gets
+down / up (with how long) and the router «slow» over the cable (> 150 ms; it answered in 500 ms while choking).
+`GET /net` (admin `/api/sense/net`). 1.1.1.1 is answered by the router itself - not an internet check.
