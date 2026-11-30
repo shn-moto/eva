@@ -53,7 +53,7 @@ def name_ok():
 
 def targets(conf, nodes):
     """{name: ip}: sense.json "watch" ({"name": "ip"}), else the ones it pings, and the nodes."""
-    out = {"роутер": "192.168.1.1", "интернет": "1.1.1.1"}
+    out = {"роутер": "192.168.1.1", "интернет": "9.9.9.9"}    # 1.1.1.1 the router answers itself (0.5 ms)
     if conf.get("watch"):
         out.update(conf["watch"])
         return out
