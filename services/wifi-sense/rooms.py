@@ -32,7 +32,8 @@ WALK, RUN, FAR = 1.5, 4.0, 3.0  # m/s of a figure; farther behind than FAR metre
 GO, NEIGHBOURS, SLIDE = 5.0, 15, 1.2   # s to walk to the next point of a route; windows asked; s: how fast the point follows
 WEAK = 3.5                    # the same for a point taught on purpose: he moved there, however little is seen of it
 QUIET = 3.5                   # a mixture's weaker motion is taught as none
-NETS, HIDDEN, MIXED = 5, 12, 14000
+NETS, HIDDEN, MIXED = 5, 32, 30000
+VOTERS = 25                   # the nearest taught moments that vote
 
 
 def move(t, a, lo, hi):
@@ -139,32 +140,47 @@ def fill(Z, quiet, rng):
 
 
 def mix(pools, places, n, rng, quiet, ends):
-    """Moments of the home made of the recordings' windows -> (inputs, which places move)."""
-    shape = next(iter(pools.values())).shape[1:]
-    X, Y = np.zeros((n,) + shape), np.zeros((n, len(places)))
-    for i in range(n):
-        Z = np.full(shape, -9.0)
-        for k, p in enumerate(places):
-            if rng.random() > .35 or not len(pools[p]):
-                continue
-            z = fill(pools[p][rng.integers(len(pools[p]))].copy(), quiet, rng) * (1 if rng.random() < .5 else rng.uniform(.5, 1))
-            if rng.random() < .3:                      # only just begun: the longer windows know little of it yet
-                z = z * np.array([1, rng.uniform(.2, 1), rng.uniform(0, .8)])
-            Z = np.maximum(Z, z)
-            Y[i, k] = z.max() > QUIET
-        Z = np.maximum(Z, rng.normal(0, 1.2, shape))
-        if len(quiet):                             # the real quiet, not only the drawn one
-            Z = np.maximum(Z, fill(quiet[rng.integers(len(quiet))].copy(), quiet, rng))
-        Z[rng.random(shape[0]) < .06] = 0              # a link that is not heard now: the network sees it quiet
-        if rng.random() < .35:                         # a whole node or router is not
-            Z[(ends == ends.ravel()[rng.integers(ends.size)]).any(1)] = 0
-        X[i] = Z
+    """Moments of the home made of the recordings' windows -> (inputs, which places move). All at once, in arrays:
+    a loop of one moment at a time took minutes once the points were many (2026-11-30)."""
+    L = next(iter(pools.values())).shape[1]
+    have = [np.nonzero(np.isfinite(quiet[:, j, 0]))[0] if len(quiet) else np.array([], int) for j in range(L)]
+
+    def calm(m):
+        """m moments of real quiet, link by link (a silent link of a taught moment gets one of them)."""
+        out = rng.normal(0, 1, (m, L, 3))
+        for j, h in enumerate(have):
+            if len(h):
+                out[:, j] = quiet[h[rng.integers(len(h), size=m)], j]
+        return np.where(np.isfinite(out), out, rng.normal(0, 1, out.shape))   # a window without its longer numbers: a NaN
+                                                                               # made every label false (2026-11-30)
+
+    X, Y = np.full((n, L, 3), -9.0), np.zeros((n, len(places)))
+    for k, p in enumerate(places):
+        if not len(pools[p]):
+            continue
+        on = rng.random(n) < .35
+        z = pools[p][rng.integers(len(pools[p]), size=n)]
+        z = np.where(np.isfinite(z), z, calm(n))
+        z = z * np.where(rng.random(n) < .5, 1.0, rng.uniform(.5, 1, n))[:, None, None]
+        begun = rng.random(n) < .3                     # only just begun: the longer windows know little of it yet
+        z = np.where(begun[:, None, None], z * np.stack([np.ones(n), rng.uniform(.2, 1, n), rng.uniform(0, .8, n)], 1)[:, None, :], z)
+        z = np.where(on[:, None, None], z, -9.0)
+        X = np.maximum(X, z)
+        Y[:, k] = on & (z.max((1, 2)) > QUIET)
+    X = np.maximum(X, rng.normal(0, 1.2, X.shape))
+    if len(quiet):                                     # the real quiet, not only the drawn one
+        X = np.maximum(X, calm(n))
+    X[rng.random((n, L)) < .06] = 0                    # a link that is not heard now: the network sees it quiet
+    e = ends.ravel()[rng.integers(ends.size, size=n)]  # a whole node or router is not
+    gone = ((ends[None, :, 0] == e[:, None]) | (ends[None, :, 1] == e[:, None])) & (rng.random(n) < .35)[:, None]
+    X[gone] = 0
     return asked(X), Y
 
 
 class Rooms:
-    def __init__(self, links, base, spread, places, nets, routes=None):
+    def __init__(self, links, base, spread, places, nets, routes=None, memo=None):
         self.routes, self.xy = routes or {}, {}
+        self.memo = memo                       # (taught moving moments as asked, their place's index)
         self.marks, self.floors, self.walker, self.vote, self.size = {}, {}, {}, {}, np.ones(2)
         self.links, self.base, self.spread, self.places, self.nets = links, base, spread, places, nets
         n = len(places)
@@ -217,6 +233,9 @@ class Rooms:
                 y = np.mean([net_ask(n, asked(Z)) for n in half], 0) > .5
                 right[p] = round(float((y[:, k] & (y.sum(1) == 1)).mean()), 2)
         r = cls(links, base, spread, places, teach(lambda T: T >= 0, NETS))
+        moving = [(Z[m], places.index(p)) for p, T, Z, m in rows if p in places and m.any()]
+        r.memo = (np.round(np.concatenate([asked(Z) for Z, _ in moving]), 2),
+                  np.concatenate([np.full(len(Z), k) for Z, k in moving]))
         for (p, L), path in zip(recs, paths):
             if not L or path is None or not len(path) or p not in places:
                 continue
@@ -231,9 +250,19 @@ class Rooms:
         return r, {"routes": {p: len(v[0]) for p, v in r.routes.items()}, "places": count, "right": right, "links": len(links), "windows": len(A), "weak": sorted(set(count) - set(places))}
 
     def shares(self, f):
-        """The network's word of each place. f: links x 3 (numbers())."""
-        x = asked(self.norm(np.asarray(f, float))[None])
-        return np.mean([net_ask(n, x)[0] for n in self.nets], 0)
+        """Each place's word for this moment. f: links x 3 (numbers()). The network (trained on rooms mixed together,
+        it knows several at once) half, the nearest taught moments the other half - one moving moment goes where the
+        most alike were. Held-out points were named right 56-76 % so, 27-67 % by the network alone (2026-11-30)."""
+        z = self.norm(np.asarray(f, float))[None]
+        x = asked(z)
+        y = np.mean([net_ask(n, x)[0] for n in self.nets], 0)
+        if self.memo is None or not len(self.memo[1]) or np.nan_to_num(z, nan=-9).max() <= WEAK:
+            return y
+        Z, k = self.memo
+        near = k[np.argpartition(((Z - x) ** 2).sum(1), min(VOTERS, len(k) - 1))[:VOTERS]]
+        prior = np.bincount(k, minlength=len(self.places)) / len(k)
+        v = np.bincount(near, minlength=len(self.places)) / len(near) / np.maximum(prior, 1e-3)
+        return .5 * y + .5 * v / max(v.sum(), 1e-9)
 
     def on_plan(self, home):
         """The free floor of the places walked by a route: home.json (metres; the routes are in parts of the plan)."""
@@ -302,9 +331,11 @@ class Rooms:
     def dump(self):
         return {"links": self.links, "base": self.base.tolist(), "spread": self.spread.tolist(), "places": self.places,
                 "nets": [[q.tolist() for q in n] for n in self.nets],
-                "routes": {p: [z.tolist(), xy.tolist()] for p, (z, xy) in self.routes.items()}}
+                "routes": {p: [z.tolist(), xy.tolist()] for p, (z, xy) in self.routes.items()},
+                "memo": None if self.memo is None else [self.memo[0].tolist(), self.memo[1].tolist()]}
 
     @classmethod
     def restore(cls, d):
         return cls(d["links"], np.array(d["base"]), np.array(d["spread"]), d["places"], [[np.array(q) for q in n] for n in d["nets"]],
-                   {p: (np.array(z), np.array(xy)) for p, (z, xy) in d.get("routes", {}).items()})
+                   {p: (np.array(z), np.array(xy)) for p, (z, xy) in d.get("routes", {}).items()},
+                   (np.array(d["memo"][0]), np.array(d["memo"][1], int)) if d.get("memo") else None)

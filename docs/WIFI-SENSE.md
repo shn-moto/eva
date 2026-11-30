@@ -22,9 +22,10 @@ tablet page `/teach`). The household's half (addresses, MACs, plan, recordings) 
    (one wave of a hand), motion over 1.5 s and 3 s (`rooms.py`).
 3. **Rooms.** A small network (numpy, 5 x 12 hidden, ~40 s to teach) over all the links, taught on mixtures of the
    recordings (any rooms together). A link that is not heard is **unknown, not quiet** - see the traps.
-4. **The point in the room.** The 15 most alike moments of the taught points vote; the figure stands at their middle
+4. **One moving moment** goes where the 25 nearest taught moments were (half of each place's word; the network is the other half). Points are taught as the room of the plan they stand in (a kitchen spot in the hall is the hall).
+5. **The point in the room.** The 15 most alike moments of the taught points vote; the figure stands at their middle
    measured along the free floor and walks there around the cupboards (`floor.py`, from the home's model).
-5. **The figure** appears at once and fades to nothing in 45 s; 15 s if an empty room lights up right after.
+6. **The figure** appears at once and fades to nothing in 45 s; 15 s if an empty room lights up right after.
 
 ## Teaching (the tablet page `http://<hub>:8908/teach`)
 

@@ -511,6 +511,25 @@ def lively(now, by):
     return sorted(out & by if by else out)
 
 
+def room_name(place, path):
+    """What a recording is taught as: the room of the home its point stands in, not the spot's name. A kitchen spot
+    inside the hall and three names within 1.5 m at a doorway taught the network things that cannot all be true; the
+    point in the room tells the kitchen from the hall (2026-11-30)."""
+    try:
+        h = home_get()
+    except HTTPException:
+        return place
+    size = np.array(h["size"])
+    if path is not None and len(path) == 1:
+        at = np.array([[path[0][1], path[0][2]]]) * size
+    else:
+        sp = next((s for s in plan()["spots"] if s["name"] == place), None)
+        if not sp:
+            return place
+        at = np.array([[sp["x"], sp["y"]]]) * size
+    return next((r["name"] for r in h["rooms"] if rooms.inside(np.array(r["poly"], float), at)[0]), place)
+
+
 def needed(x, y, far=6.5):
     """The nodes that matter at a point of the plan, {id: name}: the near ones (a bedroom's node off across the home
     is no harm to a point of the study, 2026-11-29)."""
@@ -786,6 +805,7 @@ async def train_post(request: Request):
                 if kp is None:
                     with np.load(os.path.join(DATA, f)) as z:
                         path = z["path"] if "path" in z.files else None
+                    place = room_name(place, path)
                     recs.append((place, {k: v for k, v in links.items() if all(v[0][0] > moved.get(n, 0) for n in k.split(">"))}, path,
                                  os.path.basename(f).startswith(("mix_", "pm_"))))
             m, rep = rooms.Rooms.learn(recs)
