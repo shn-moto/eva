@@ -119,10 +119,23 @@ def squash(Z):
 
 
 def asked(Z):
-    """What the network is asked: the numbers and which links are heard at all. A silent link is unknown, not quiet: a
-    node that was off while the bedroom was taught made «that node is off» the bedroom (2026-11-29)."""
-    heard = np.isfinite(Z).any(2)
-    return np.concatenate([squash(np.nan_to_num(Z)), heard.astype(float)], 1)
+    """What the network is asked: the links' numbers; a link not heard is its quiet (0). Which links are heard is
+    NOT shown to it: that told the recordings' dates apart - after a router moved, only today's had its links, and
+    «its links are heard» became the hall while the study stayed dark (2026-11-30). Before, a node that was off while
+    the bedroom was taught made «that node is off» the bedroom (2026-11-29): the teaching fills a silent link with a
+    real quiet moment of it, never a zero (mix)."""
+    return squash(np.nan_to_num(Z))
+
+
+def fill(Z, quiet, rng):
+    """A silent link of a taught moment gets the numbers of a real quiet moment of that link."""
+    gap = ~np.isfinite(Z)
+    if gap.any() and len(quiet):
+        for j in np.unique(np.nonzero(gap)[0]):
+            have = np.nonzero(np.isfinite(quiet[:, j, 0]))[0]
+            if len(have):
+                Z[j] = np.where(gap[j], quiet[have[rng.integers(len(have))], j], Z[j])
+    return np.where(np.isfinite(Z), Z, rng.normal(0, 1, Z.shape))
 
 
 def mix(pools, places, n, rng, quiet, ends):
@@ -134,17 +147,17 @@ def mix(pools, places, n, rng, quiet, ends):
         for k, p in enumerate(places):
             if rng.random() > .35 or not len(pools[p]):
                 continue
-            z = pools[p][rng.integers(len(pools[p]))] * (1 if rng.random() < .5 else rng.uniform(.5, 1))
+            z = fill(pools[p][rng.integers(len(pools[p]))].copy(), quiet, rng) * (1 if rng.random() < .5 else rng.uniform(.5, 1))
             if rng.random() < .3:                      # only just begun: the longer windows know little of it yet
                 z = z * np.array([1, rng.uniform(.2, 1), rng.uniform(0, .8)])
             Z = np.maximum(Z, z)
-            Y[i, k] = np.nanmax(z) > QUIET if np.isfinite(z).any() else 0
+            Y[i, k] = z.max() > QUIET
         Z = np.maximum(Z, rng.normal(0, 1.2, shape))
         if len(quiet):                             # the real quiet, not only the drawn one
-            Z = np.maximum(Z, quiet[rng.integers(len(quiet))])
-        Z[rng.random(shape[0]) < .06] = np.nan         # a link that is not heard now
+            Z = np.maximum(Z, fill(quiet[rng.integers(len(quiet))].copy(), quiet, rng))
+        Z[rng.random(shape[0]) < .06] = 0              # a link that is not heard now: the network sees it quiet
         if rng.random() < .35:                         # a whole node or router is not
-            Z[(ends == ends.ravel()[rng.integers(ends.size)]).any(1)] = np.nan
+            Z[(ends == ends.ravel()[rng.integers(ends.size)]).any(1)] = 0
         X[i] = Z
     return asked(X), Y
 
