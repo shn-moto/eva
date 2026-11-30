@@ -17,6 +17,7 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
     GET/POST /plan                      the home's plan (position.py; POST with the rev it was read at)
     GET  /home                          the home's clean model (DATA/flat/home.json, metres, made from a scan)
     POST /train {"files"?}              learn the positions from recordings with poses (all of them)
+    GET  /net                           the home network's journal (netwatch.py: the router hangs, the hub writes it down)
     GET  /phones; /phone; POST /phone/hi {"name"}   the family's phones at home (phones.py); the page a phone says whose it is
     GET  /position?truth=1              where the person is now; truth: the camera's word next to it
 
@@ -45,6 +46,7 @@ import urllib.request
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 
+import netwatch
 import phones
 import position
 import rooms
@@ -705,6 +707,11 @@ async def plan_post(request: Request):
     return plan()
 
 
+@app.get("/net")
+def net_get():
+    return netwatch.view()
+
+
 @app.get("/phones")
 def phones_get():
     return phones.view()
@@ -851,5 +858,6 @@ except (OSError, ValueError, KeyError):
 threading.Thread(target=room_watch, daemon=True).start()
 
 threading.Thread(target=phones.watch, daemon=True).start()
+threading.Thread(target=netwatch.watch, args=(conf, lambda: [dict(NODES.get(v["id"], {}), id=v["id"], name=v["name"]) for v in nodes_file().values()]), daemon=True).start()
 threading.Thread(target=receiver, daemon=True).start()
 threading.Thread(target=pinger, daemon=True).start()
