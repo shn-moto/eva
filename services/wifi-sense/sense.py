@@ -762,6 +762,8 @@ async def train_post(request: Request):
         try:
             recs = []
             moved = {str(v["id"]): v["moved"] for v in nodes_file().values() if v.get("moved")}
+            # a router or a plug carried elsewhere: "moved" (a time) at its transmitter in sense.json (2026-11-30)
+            moved.update({str(i): t["moved"] for i, t in conf().get("transmitters", {}).items() if t.get("moved")})
             skipped = []
             for f in files:
                 links, t, kp, place = position.load_recording(os.path.join(DATA, f))
