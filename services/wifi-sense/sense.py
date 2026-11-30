@@ -834,6 +834,8 @@ def room_watch():
             with LOCK:
                 f = [LINKS[k].numbers(now) if k in LINKS else [np.nan] * 3 for k in m.links]
             POS["room"] = m.step(f, now)
+            if POS["error"] and "matmul" in POS["error"]:
+                POS["error"] = None            # the old model's shape, gone with the new one
         except Exception as e:
             POS["error"] = str(e)[:150]
 
