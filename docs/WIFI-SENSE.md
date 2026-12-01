@@ -21,13 +21,15 @@ tablet page `/teach`). The household's half (addresses, MACs, plan, recordings) 
    a link: the bend over 0.4 s (one wave of a hand), motion over 1.5 s and 3 s.
 3. **The zero** (`rooms.Quiet`, `quiet.json`): every night 3-5 o'clock the hub keeps each link's median, spread and how
    far it goes by itself (the 99th percentile); nobody leaves home for it, the cat and the birds are in it. Till the
-   first night - the calmest 40 % of the last hour. A node or router marked moved (⇄) loses its links' zero.
+   first night - by the calm side of the last hour. A node or router marked moved (⇄) loses its links' zero.
    `GET /zero`: each link's zero, how far off it is now, which rooms it sees.
 4. **Rooms: a rule, nothing taught** (the user, 2026-12-01: the taught network was of no use). A link sees the rooms its
    line lies in, its ends most; for every set of rooms that may move, links off their zero speak for it and silent
    ones against. So several rooms at once, and a long link through three rooms lights the one whose own links move.
    On the 36 old points, no teaching: the kids' room and the corridor lit most of the time, hall ~ half, study 40 %,
    bathroom never (the node layout of then; nobody knows who else walked). A room no link sees well is «рядом нет линий».
+   One link alone lights no room; a lone burst's figure fades in 4 s, each second of motion adds 5 (45 at most).
+   «I move here, it shows there»: `GET /trail` keeps the last ten minutes.
 5. **The point in the room**: the 15 most alike moments of the points taught in that room, by its own links only, vote; the
    figure walks there on the free floor (`floor.py`). No points - it stands at the room's marker. Crossings of the lines
    were tried: 1.72 m off against 1.83 m of the room's middle - reflections are stronger than the straight line.
