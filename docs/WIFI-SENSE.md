@@ -1,6 +1,6 @@
 # Wi-Fi sensing: where people move, without cameras
 
-State of 2026-11-29. Code: `services/wifi-sense` (hub service + firmware), `services/admin` (page «Датчики», the
+State of 2026-12-01 (rooms re-made that day: nothing taught). Code: `services/wifi-sense` (hub service + firmware), `services/admin` (page «Датчики», the
 tablet page `/teach`). The household's half (addresses, MACs, plan, recordings) is on the hub, not in git.
 
 ## What it does, and what it does not
@@ -17,25 +17,32 @@ tablet page `/teach`). The household's half (addresses, MACs, plan, recordings) 
    the other nodes (ESP-NOW, 40/s, MCS0: the default 1 Mbps carries no CSI), the home's routers (they talk because the
    hub pings devices behind them), **smart plugs** (they answer a ping). A link is `tx>rx`. Everything must sit on one
    2.4 GHz channel: the nodes listen only to it.
-2. **Motion, not shape.** The still shape of the channel drifts (a night changes it as much as a person); a model of it
-   put a man of one room into another. Used are three numbers a link, each against its own quiet: the bend over 0.4 s
-   (one wave of a hand), motion over 1.5 s and 3 s (`rooms.py`).
-3. **Rooms.** A small network (numpy, 5 x 12 hidden, ~40 s to teach) over all the links, taught on mixtures of the
-   recordings (any rooms together). A link that is not heard is **unknown, not quiet** - see the traps.
-4. **One moving moment** goes where the 25 nearest taught moments were (half of each place's word; the network is the other half). Points are taught as the room of the plan they stand in (a kitchen spot in the hall is the hall).
-5. **The point in the room.** The 15 most alike moments of the taught points vote; the figure stands at their middle
-   measured along the free floor and walks there around the cupboards (`floor.py`, from the home's model).
+2. **Motion, not shape.** The still shape of the channel drifts (a night changes it as much as a person). Three numbers
+   a link: the bend over 0.4 s (one wave of a hand), motion over 1.5 s and 3 s.
+3. **The zero** (`rooms.Quiet`, `quiet.json`): every night 3-5 o'clock the hub keeps each link's median, spread and how
+   far it goes by itself (the 99th percentile); nobody leaves home for it, the cat and the birds are in it. Till the
+   first night - the calmest 40 % of the last hour. A node or router marked moved (⇄) loses its links' zero.
+   `GET /zero`: each link's zero, how far off it is now, which rooms it sees.
+4. **Rooms: a rule, nothing taught** (the user, 2026-12-01: the taught network was of no use). A link sees the rooms its
+   line lies in, its ends most; for every set of rooms that may move, links off their zero speak for it and silent
+   ones against. So several rooms at once, and a long link through three rooms lights the one whose own links move.
+   On the 36 old points, no teaching: the kids' room and the corridor lit most of the time, hall ~ half, study 40 %,
+   bathroom never (the node layout of then; nobody knows who else walked). A room no link sees well is «рядом нет линий».
+5. **The point in the room**: the 15 most alike moments of the points taught in that room, by its own links only, vote; the
+   figure walks there on the free floor (`floor.py`). No points - it stands at the room's marker. Crossings of the lines
+   were tried: 1.72 m off against 1.83 m of the room's middle - reflections are stronger than the straight line.
 6. **The figure** appears at once and fades to nothing in 45 s; 15 s if an empty room lights up right after.
 
 ## Teaching (the tablet page `http://<hub>:8908/teach`)
 
 Stand on a point, tap it on the plan, move until the ring is full (12 s of motion by the near links, 60 s at most).
 4-6 points a room, 1.5-2 m apart, a second round on another day. Two beeps = kept; the model is re-made by itself 12 s
-after the last point. «Ходят другие»: somebody else walks, only the room's own node is used. A point needs the nodes
+after the last point - only the point in the room, rooms are not taught. A point is not taken when a link 3.5 m away
+moves more than the near ones a third of the time («ходит кто-то ещё»). Nodes silent for 5 min are not asked for. «Ходят другие»: somebody else walks, only the room's own node is used. A point needs the nodes
 within 6.5 m to be heard; a red point was recorded without one and is not taught. «Где я?» shows what is seen now.
 
 On «Датчики»: move the markers of nodes / routers / plugs on the plan («править план»); **⇄** at a node = it was moved,
-its links of older recordings are dropped; the Wi-Fi button assigns the node's network.
+its links' zeros and older recordings are dropped; nodes silent for 5 min are not drawn; the Wi-Fi button assigns the node's network.
 
 ## Traps (each cost an evening of 2026-11-29)
 
@@ -57,12 +64,12 @@ its links of older recordings are dropped; the Wi-Fi button assigns the node's n
 | file | what |
 |---|---|
 | `sense.py` | the hub service: receiver, pinger, nodes, networks, plan, recordings, `/position`, `/teach*` |
-| `rooms.py` | features, the network, the point, the figure's life |
+| `rooms.py` | features, the zero, the rooms' rule, the point, the figure's life |
 | `floor.py` | the free floor: cells, walking distance, the way |
 | `phones.py` | the family's phones at home; `/phone` - the page a phone says whose it is |
 | `position.py` | loads recordings; the old camera-taught model of the still shape (not used by the rooms) |
 | `esp32/` | firmware (platformio envs per board), `VERSION` up + `deploy/wifi-sense-fw.sh` = update by air |
-| hub `~/eva-data/wifi-sense/` | `sense.json` (transmitters, pings), `nodes.json`, `plan.json`, `rooms.json`, `phones.json`, `flat/home.json`, `*.npz` recordings (`old/` = deleted points) |
+| hub `~/eva-data/wifi-sense/` | `sense.json` (transmitters, pings), `nodes.json`, `plan.json`, `quiet.json`, `phones.json`, `flat/home.json`, `*.npz` recordings (`old/` = deleted points) |
 
 Recordings: `pt_` a tablet point, `pm_` the same with others walking, `at_` a walk of a place (or by a voice route),
 `mix_` a place taught by its own node only, `probe_` ours, never taught.
@@ -71,16 +78,15 @@ Numbers of transmitters: 1-5 and 10-31 nodes (20-29 are kept for plugs), 6-9 rou
 
 ## Quality, as measured
 
-Leaving one recording out of the teaching: a neighbouring room is named in a few per cent of the windows, a man sitting
-quietly is seen about a third to a half of the time. The point: 0.4-1.1 m within the same recording; other days are not
-measured. Nothing is checked against an empty home - that recording is still to be made (label `empty*`).
+See the rule above; live on 2026-12-01 with four nodes: quiet stays quiet, a man in the study lit seven links of its node
+and only the study. Nothing is checked with the night zero yet. All the teaching before is in `old/reset-1201`.
 
 ## Next
 
 - New nodes with an external antenna (ESP32-S3); port the firmware to S3, one more env. The ESP-NOW rate down to 20/s
   when there are more than five nodes. Teach the home anew after they stand.
 - A node for rooms no link crosses (measure: links closer than 1.5 m to the point).
-- The empty-home recording, a second round of points, the overnight check.
+- See what the night zero gives (`/zero`: top), a node for the rooms that are blind.
 - Walking between rooms through doors when it is clear who left; who is who (voice / faces / phones); scenarios from
   room motion (listeners, watchers).
 - Phones in rooms: BLE (a paired key) - try on one node first, BLE and Wi-Fi share the radio.
