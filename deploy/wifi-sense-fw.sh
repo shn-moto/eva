@@ -20,7 +20,7 @@ ver=$(sed -n 's/^static const int VERSION = \([0-9]*\);.*/\1/p' "$D/src/main.cpp
 [ "${1:-}" = --build ] && exit 0
 SSH=(ssh -i "$HUB_KEY" -o ConnectTimeout=10 "$HOST")
 "${SSH[@]}" 'mkdir -p ~/eva-data/wifi-sense/fw'
-for e in heltec tft bare; do
+for e in heltec tft bare s3; do
     "${SSH[@]}" "cat > ~/eva-data/wifi-sense/fw/$e.bin.new && mv ~/eva-data/wifi-sense/fw/$e.bin.new ~/eva-data/wifi-sense/fw/$e.bin" < "$D/.pio/build/$e/firmware.bin"
 done
 # the version last: only now do the nodes look for the files
@@ -30,4 +30,4 @@ p = '/home/eva/eva-data/wifi-sense/sense.json'
 d = json.load(open(p)); d['fw'] = $ver
 json.dump(d, open(p, 'w'), indent=1)
 PY"
-echo "firmware v$ver on the hub for heltec, tft, bare"
+echo "firmware v$ver on the hub for heltec, tft, bare, s3"
