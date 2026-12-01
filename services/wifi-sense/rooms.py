@@ -1,39 +1,47 @@
-"""In which places of the home somebody moves: a small network over ALL the links at once, every place on its own.
-
-The still shape of the channel remembered the recording, not the room (a man of one room was shown in another,
-2026-11-29), so only motion is looked at: a thing of now, the link next to him bends, the others do not. A rule of
-one link a room failed where links cross: the kids' room answered to the next one, and had four links of its own.
+"""In which rooms of the home somebody moves: how far every link is off its own quiet and where the link lies. Nothing
+about rooms is taught (the user, 2026-12-01: the taught network of 2026-11-29..30 was of no use live - it and the most
+alike taught moments looked at the whole home at once, so whoever walked elsewhere, then or now, moved the answer).
 
     move(t, shapes, lo, hi)   the link's motion in a window: log(slow change / frame to frame noise); ~0 = quiet
     Bend                      its bend against its quiet floor, frame by frame: one wave of a hand
-    Rooms.learn(recordings)   recordings made AT a place (90 s of walking about it), None = nobody at home
-    Rooms.step(features, now) -> {place: {"moving", "level" 1 .. 0, "ago"}}: several at once - people walk all over
-                              the home, one «where is the person» is a wrong question
+    Quiet                     the zero of every link: the night's (3-5 o'clock: a cat and birds are the home's usual
+                              background, nobody has to leave it), till the first night - the calmest of the last hour
+    Rooms(home, plan)         .step(numbers, now) -> {room: {"moving", "level" 1 .. 0, "ago", "xy"}}, several at once
+    Rooms.points(recordings)  the points taught from the tablet: only WHERE in a room that already moves
 
-The network sees three numbers a link (bend over FLASH, motion over FAST and W), each against its own quiet. It is
-taught on mixtures made of the recordings: any set of places together (the larger motion link by link), weaker and
-only just begun motions, links that are silent. A place's answer is its own, so the sum of people is not asked.
+The rule. A link sees a person by the line between its ends, at its ends most of all: SEES of every room is the mean
+over the room's floor of exp(-(how much longer the way over that spot is than the line) / LAMBDA). For every set of rooms
+(up to PEOPLE) that may move: each link off its quiet speaks for it, a link of it that keeps silent against it; a
+room's word is the sum of the sets it is in. So a long link through three rooms lights the one whose own links move
+too, and a man in the hall does not hide the one in the study.
 
-Where IN the room: a recording walked by a route (points of the plan by the second, "path") is remembered window by
-window; the point now is the middle of the points of the windows most like this moment, as one walks between them (floor.py). A
-room never walked by a route has its one marker."""
+Where IN the room: crossings of the lines were tried on the old points - 1.72 m off against 1.83 of the room's middle
+(2026-12-01), reflections are stronger than the straight line. So: the most alike moments of the points taught in
+that room, by the room's own links only; a room without points - its marker on the plan."""
+import itertools
+import json
+import os
+import time
+
 import numpy as np
 
 from floor import Floor, inside
 
 W, FAST, FLASH = 3.0, 1.5, .4  # s: the windows of the three numbers
-ON, OFF = .65, .4             # the network's word: moving above, quiet below
+ON, OFF = .6, .35             # the room's word: moving above, quiet below
 RISE, FALL = .25, 2.0         # s: a figure comes at once (the user, 2026-11-29); one lone sample is no motion
 FADE = 45.0                   # s: the figure fades away after the last motion, to nothing
 LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT of a place's last motion = he went
 #                               over there: the place he left fades in STAY
-ACTIVE = 5.0                  # a window of a place's recording counts as motion when some link is so far off its quiet
 WALK, RUN, FAR = 1.5, 4.0, 3.0  # m/s of a figure; farther behind than FAR metres - RUN
-GO, NEIGHBOURS, SLIDE = 5.0, 15, 1.2   # s to walk to the next point of a route; windows asked; s: how fast the point follows
-WEAK = 3.5                    # the same for a point taught on purpose: he moved there, however little is seen of it
-QUIET = 3.5                   # a mixture's weaker motion is taught as none
-NETS, HIDDEN, MIXED = 5, 32, 30000
-VOTERS = 25                   # the nearest taught moments that vote
+NEIGHBOURS, SLIDE = 15, 1.2   # moments asked; s: how fast the point follows
+WEAK = 3.0                    # a taught moment with the room's own links less off than this says nothing
+LAMBDA, GAIN = .3, 2.0        # of SEES (fitted on 36 points of 2026-11-30, with the next four)
+OFFZERO, CAP, AGAINST = 3.0, 5.0, .5   # a link counts from so many spreads off its zero; its word for and against
+LEAK, PRIOR, PEOPLE = .01, .15, 4      # a link moves for no reason; a room moves at all; rooms at once
+OWN = .1                      # a link sees a room so much: it is one of the room's own
+BLIND = .35                   # a room no link sees better is said to be blind
+NIGHT = (3, 5)                # o'clock
 
 
 def move(t, a, lo, hi):
@@ -94,220 +102,203 @@ def features(L, links, step=.2, since=None):
     return T - T[0] if len(T) else T, X
 
 
-def net_make(X, Y, rng, rounds=1500, lr=.01, l2=2e-4):
-    d, o = X.shape[1], Y.shape[1]
-    p = [rng.normal(0, 1 / np.sqrt(d), (d, HIDDEN)), np.zeros(HIDDEN), rng.normal(0, 1 / np.sqrt(HIDDEN), (HIDDEN, o)), np.zeros(o)]
-    m, v = [0 * q for q in p], [0 * q for q in p]
-    for t in range(1, rounds + 1):
-        i = rng.integers(0, len(X), 256)
-        h = np.tanh(X[i] @ p[0] + p[1])
-        g = (1 / (1 + np.exp(-(h @ p[2] + p[3]))) - Y[i]) / len(i)
-        gh = g @ p[2].T * (1 - h ** 2)
-        G = [X[i].T @ gh + l2 * p[0], gh.sum(0), h.T @ g + l2 * p[2], g.sum(0)]
-        for k in range(4):
-            m[k] = .9 * m[k] + .1 * G[k]
-            v[k] = .999 * v[k] + .001 * G[k] ** 2
-            p[k] = p[k] - lr * (m[k] / (1 - .9 ** t)) / (np.sqrt(v[k] / (1 - .999 ** t)) + 1e-8)
-    return p
-
-
-def net_ask(p, X):
-    return 1 / (1 + np.exp(-(np.tanh(X @ p[0] + p[1]) @ p[2] + p[3])))
-
-
 def squash(Z):
     return (np.sign(Z) * np.log1p(np.abs(Z))).reshape(len(Z), -1)
 
 
-def asked(Z):
-    """What the network is asked: the links' numbers; a link not heard is its quiet (0). Which links are heard is
-    NOT shown to it: that told the recordings' dates apart - after a router moved, only today's had its links, and
-    «its links are heard» became the hall while the study stayed dark (2026-11-30). Before, a node that was off while
-    the bedroom was taught made «that node is off» the bedroom (2026-11-29): the teaching fills a silent link with a
-    real quiet moment of it, never a zero (mix)."""
-    return squash(np.nan_to_num(Z))
+class Quiet:
+    """Every link's zero and spread of the three numbers, and how far off it goes by itself (top)."""
 
+    def __init__(self, path):
+        self.path, self.night, self.day, self.n_acc, self.d_acc = path, {}, {}, {}, {}
+        self.at = self.made = 0.0
+        self.saved = time.time()
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            self.night, self.day = d["night"], d["day"]
+        except (OSError, ValueError, KeyError):
+            pass
 
-def fill(Z, quiet, rng):
-    """A silent link of a taught moment gets the numbers of a real quiet moment of that link."""
-    gap = ~np.isfinite(Z)
-    if gap.any() and len(quiet):
-        for j in np.unique(np.nonzero(gap)[0]):
-            have = np.nonzero(np.isfinite(quiet[:, j, 0]))[0]
-            if len(have):
-                Z[j] = np.where(gap[j], quiet[have[rng.integers(len(have))], j], Z[j])
-    return np.where(np.isfinite(Z), Z, rng.normal(0, 1, Z.shape))
+    def add(self, numbers, now):
+        """{link: three numbers}, at most once a second."""
+        if now - self.at < 1:
+            return
+        self.at = now
+        hour = time.localtime(now).tm_hour
+        for k, v in numbers.items():
+            if np.isfinite(v).all():
+                self.d_acc.setdefault(k, []).append(v)
+                del self.d_acc[k][:-3600]
+                if NIGHT[0] <= hour < NIGHT[1]:
+                    self.n_acc.setdefault(k, []).append(v)
+        if self.n_acc and hour >= NIGHT[1]:
+            for k, v in self.n_acc.items():
+                if len(v) >= 1800:
+                    v = np.array(v)
+                    base = np.median(v, 0)
+                    spread = np.maximum(1.48 * np.median(np.abs(v - base), 0), .15)
+                    top = np.percentile(((v - base) / spread).max(1), 99)
+                    self.night[k] = {"base": base.tolist(), "spread": spread.tolist(), "top": float(min(top, 8.0)), "t": now, "n": len(v)}
+            self.n_acc = {}
+            self.save(now)
+        if now - self.made > 30:
+            self.made = now
+            for k, v in self.d_acc.items():
+                if len(v) >= 60:
+                    v = np.sort(np.array(v), 0)[:max(24, int(len(v) * .4))]
+                    self.day[k] = {"base": np.median(v, 0).tolist(), "spread": np.maximum(v.std(0), .15).tolist(), "top": 0.0, "t": now}
+            if now - self.saved > 600:
+                self.save(now)
 
+    def forget(self, ends):
+        """These nodes or routers were carried elsewhere."""
+        for d in (self.night, self.day, self.n_acc, self.d_acc):
+            for k in [k for k in d if set(k.split(">")) & ends]:
+                del d[k]
 
-def mix(pools, places, n, rng, quiet, ends):
-    """Moments of the home made of the recordings' windows -> (inputs, which places move). All at once, in arrays:
-    a loop of one moment at a time took minutes once the points were many (2026-11-30)."""
-    L = next(iter(pools.values())).shape[1]
-    have = [np.nonzero(np.isfinite(quiet[:, j, 0]))[0] if len(quiet) else np.array([], int) for j in range(L)]
+    def save(self, now):
+        self.saved = now
+        with open(self.path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"night": self.night, "day": self.day}, f)
+        os.replace(self.path + ".tmp", self.path)
 
-    def calm(m):
-        """m moments of real quiet, link by link (a silent link of a taught moment gets one of them)."""
-        out = rng.normal(0, 1, (m, L, 3))
-        for j, h in enumerate(have):
-            if len(h):
-                out[:, j] = quiet[h[rng.integers(len(h), size=m)], j]
-        return np.where(np.isfinite(out), out, rng.normal(0, 1, out.shape))   # a window without its longer numbers: a NaN
-                                                                               # made every label false (2026-11-30)
-
-    X, Y = np.full((n, L, 3), -9.0), np.zeros((n, len(places)))
-    for k, p in enumerate(places):
-        if not len(pools[p]):
-            continue
-        on = rng.random(n) < .35
-        z = pools[p][rng.integers(len(pools[p]), size=n)]
-        z = np.where(np.isfinite(z), z, calm(n))
-        z = z * np.where(rng.random(n) < .5, 1.0, rng.uniform(.5, 1, n))[:, None, None]
-        begun = rng.random(n) < .3                     # only just begun: the longer windows know little of it yet
-        z = np.where(begun[:, None, None], z * np.stack([np.ones(n), rng.uniform(.2, 1, n), rng.uniform(0, .8, n)], 1)[:, None, :], z)
-        z = np.where(on[:, None, None], z, -9.0)
-        X = np.maximum(X, z)
-        Y[:, k] = on & (z.max((1, 2)) > QUIET)
-    X = np.maximum(X, rng.normal(0, 1.2, X.shape))
-    if len(quiet):                                     # the real quiet, not only the drawn one
-        X = np.maximum(X, calm(n))
-    X[rng.random((n, L)) < .06] = 0                    # a link that is not heard now: the network sees it quiet
-    e = ends.ravel()[rng.integers(ends.size, size=n)]  # a whole node or router is not
-    gone = ((ends[None, :, 0] == e[:, None]) | (ends[None, :, 1] == e[:, None])) & (rng.random(n) < .35)[:, None]
-    X[gone] = 0
-    return asked(X), Y
+    def zero(self, k, moved=()):
+        """The zero of a link now, None - not known; moved: {end: when}: an older one is not it."""
+        since = max([moved.get(e, 0) for e in k.split(">")] if moved else [0])
+        for d in (self.night.get(k), self.day.get(k)):
+            if d and d["t"] > since:
+                return d
+        return None
 
 
 class Rooms:
-    def __init__(self, links, base, spread, places, nets, routes=None, memo=None):
-        self.routes, self.xy = routes or {}, {}
-        self.memo = memo                       # (taught moving moments as asked, their place's index)
-        self.marks, self.floors, self.walker, self.vote, self.size = {}, {}, {}, {}, np.ones(2)
-        self.links, self.base, self.spread, self.places, self.nets = links, base, spread, places, nets
-        n = len(places)
+    def __init__(self, home, plan, quiet, moved=None):
+        self.quiet, self.moved, self.size = quiet, moved or {}, np.array(home["size"], float)
+        self.places = [r["name"] for r in home["rooms"]]
+        self.ends = {i["id"][1:]: np.array([i["x"], i["y"]]) * self.size for i in plan["items"] if i["kind"] in ("node", "router")}
+        self.floors, self.cells, self.mid = {}, {}, {}
+        for r in home["rooms"]:
+            self.floors[r["name"]] = f = Floor(r["poly"], [b["poly"] for b in home.get("builtins", []) if b.get("room") == r["name"]])
+            self.cells[r["name"]] = f.xy[::5]
+            spot = next((s for s in plan["spots"] if s["name"] == r["name"]), None)
+            self.mid[r["name"]] = np.array([spot["x"], spot["y"]]) if spot else np.array(r["c"]) / self.size
+        n = len(self.places)
+        self.sets = np.array([s for s in itertools.product([0, 1], repeat=n) if sum(s) <= PEOPLE], float)
+        self.prior = self.sets.sum(1) * np.log(PRIOR)
+        self.seen, self.routes, self.marks, self.walker, self.vote, self.xy = {}, {}, {}, {}, {}, {}
         self.act, self.on, self.last, self.at = np.zeros(n), np.zeros(n, bool), [None] * n, None
-        self.fade, self.level = [FADE] * n, np.zeros(n)
+        self.fade, self.level, self.off = [FADE] * n, np.zeros(n), {}
 
-    def norm(self, X):
-        Z = (X - self.base) / self.spread
-        return np.where(np.isfinite(Z), np.clip(Z, -2, 25), np.nan)
+    def like(self, old):
+        """The life of the figures goes on when the plan is saved anew."""
+        if old is not None and old.places == self.places:
+            self.act, self.on, self.last, self.at, self.fade, self.level = old.act, old.on, old.last, old.at, old.fade, old.level
+            self.routes = old.routes
+        return self
 
-    @classmethod
-    def learn(cls, recs):
-        """recs: [(place or None, {link: (t, shapes)}, path?, own?)] -> (Rooms, report); path: [(time, x, y)], each held till
-        the next; own: only the place's own links were left of it, the others say nothing of it"""
-        paths = [r[2] if len(r) > 2 else None for r in recs]
-        own = [len(r) > 3 and bool(r[3]) for r in recs]
-        recs = [r[:2] for r in recs]
-        rng = np.random.default_rng(1)
-        links = sorted(set().union(*[set(L) for _, L in recs]))
-        if not links:
-            raise ValueError("ни одной живой линии в записях")
-        R = [(p, *features(L, links, since=None if path is None or not len(path) else path[0][0])) for (p, L), path in zip(recs, paths) if L]
-        A = np.concatenate([X for _, _, X in R])
-        base, spread = np.zeros(A.shape[1:]), np.ones(A.shape[1:])
-        for j in np.ndindex(*base.shape):
-            v = np.sort(A[(slice(None),) + j][np.isfinite(A[(slice(None),) + j])])
-            v = v[:max(20, int(len(v) * .4))]
-            if len(v):
-                base[j], spread[j] = np.median(v), max(v.std(), .15)
-        r = cls(links, base, spread, [], [])
-        rows = [(p, T, np.nan_to_num(r.norm(X)) if o else r.norm(X)) for (p, T, X), o in zip(R, [o for o, (_, L) in zip(own, recs) if L])]
-        point = [path is not None and len(path) == 1 for (_, L), path in zip(recs, paths) if L]
-        rows = [(p, T, Z, np.nan_to_num(Z, nan=-9.0).max((1, 2)) > (WEAK if o else ACTIVE)) for (p, T, Z), o in zip(rows, point)]
-        ends = np.array([k.split(">") for k in links])
-        count = {p: int(sum(m.sum() for q, _, _, m in rows if q == p)) for p in dict.fromkeys(p for p, *_ in rows if p)}
-        places = [str(p) for p, n in count.items() if n >= 15]
-        if not places:
-            raise ValueError("в записях мест не видно движения")
+    def sees(self, k):
+        """How much a link sees of every room, 0 .. .95; None - an end is not on the plan."""
+        if k not in self.seen:
+            a, b = (self.ends.get(e) for e in k.split(">"))
+            if a is None or b is None:
+                self.seen[k] = None
+            else:
+                d = np.linalg.norm(a - b)
+                self.seen[k] = np.array([min(.95, GAIN * np.mean(np.exp(-2 * (np.linalg.norm(c - a, axis=1) + np.linalg.norm(c - b, axis=1) - d) / LAMBDA)) ** .5)
+                                         for c in (self.cells[p] for p in self.places)])
+        return self.seen[k]
 
-        def teach(part, nets):
-            pools = {p: np.concatenate([Z[m & part(T)] for q, T, Z, m in rows if q == p]) for p in places}
-            return [net_make(*mix(pools, places, MIXED, rng, quiet, ends), rng) for _ in range(nets)]
-        quiet = np.concatenate([Z[~m] for _, _, Z, m in rows])
+    def offs(self, numbers):
+        """{link: how many spreads off its zero, the most of its three numbers}, over what it does by itself at night."""
+        out = {}
+        for k, v in numbers.items():
+            z, v = self.quiet.zero(k, self.moved), np.asarray(v, float)
+            if z is not None and np.isfinite(v).any():
+                e = np.nanmax((v - z["base"]) / z["spread"])
+                out[k] = float(e - max(0.0, z["top"] - OFFZERO))
+        return out
 
-        # each place learnt on the first halves of its recordings, asked on the second ones: it and nobody else
-        half, right = teach(lambda T: T < .5 * T[-1], 2), {}
-        for k, p in enumerate(places):
-            Z = np.concatenate([Z[m & (T > .56 * T[-1])] for q, T, Z, m in rows if q == p])
-            if len(Z):
-                y = np.mean([net_ask(n, asked(Z)) for n in half], 0) > .5
-                right[p] = round(float((y[:, k] & (y.sum(1) == 1)).mean()), 2)
-        r = cls(links, base, spread, places, teach(lambda T: T >= 0, NETS))
-        moving = [(Z[m], places.index(p)) for p, T, Z, m in rows if p in places and m.any()]
-        r.memo = (np.round(np.concatenate([asked(Z) for Z, _ in moving]), 2),
-                  np.concatenate([np.full(len(Z), k) for Z, k in moving]))
-        for (p, L), path in zip(recs, paths):
-            if not L or path is None or not len(path) or p not in places:
+    def words(self, off):
+        """Every room's word, 0 .. 1, of the links' offs."""
+        ks = [k for k in off if self.sees(k) is not None]
+        if not ks:
+            return np.zeros(len(self.places))
+        ll = np.clip([off[k] - OFFZERO for k in ks], -AGAINST, CAP)
+        q = 1 - (1 - LEAK) * np.exp(self.sets @ np.log(1 - np.array([self.sees(k) for k in ks])).T)
+        lik = np.log(1 - q + q * np.exp(ll)).sum(1) + self.prior
+        see = np.max([self.sees(k) for k in ks], 0) >= BLIND          # what no link sees cannot be said to move
+        p = np.exp(lik - lik.max()) * (self.sets[:, ~see].sum(1) == 0)
+        return (p @ self.sets) / p.sum()
+
+    def blind(self, live):
+        """The rooms no living link sees well."""
+        s = [self.sees(k) for k in live if self.sees(k) is not None]
+        return [p for i, p in enumerate(self.places) if not s or max(v[i] for v in s) < BLIND]
+
+    def points(self, recs):
+        """recs: [(room, {link: (t, shapes, quiet?)}, (time, x, y))] - the taught points -> {room: moments}."""
+        self.routes, self.marks, self.vote = {}, {}, {}
+        for p, L, (t0, x, y) in recs:
+            if p not in self.places or not L:
                 continue
-            T, X = features(L, links, since=path[0][0])
-            T = T + max(path[0][0], min(v[0][0] for v in L.values()) + 3)
-            at = np.searchsorted(path[:, 0], T, side="right") - 1
-            ok = (at >= 0) & ((T - path[np.maximum(at, 0), 0] > GO) | (len(path) == 1))     # one point: he stands there already
-            z = squash(r.norm(X[ok]))
-            was = r.routes.get(p)
-            z, xy = np.round(z, 2), path[at[ok], 1:]
-            r.routes[p] = (z, xy) if was is None else (np.concatenate([was[0], z]), np.concatenate([was[1], xy]))
-        return r, {"routes": {p: len(v[0]) for p, v in r.routes.items()}, "places": count, "right": right, "links": len(links), "windows": len(A), "weak": sorted(set(count) - set(places))}
+            i = self.places.index(p)
+            links = [k for k in sorted(L) if self.sees(k) is not None and self.sees(k)[i] >= OWN]
+            if links:
+                _, X = features({k: L[k] for k in links}, links, since=t0)
+                for f in X:
+                    f = {k: v for k, v in zip(links, f) if np.isfinite(v).any()}
+                    o = self.offs(f)
+                    if o and max(o.values()) > WEAK:
+                        self.routes.setdefault(p, []).append((f, (x, y)))
+        return {p: len(v) for p, v in self.routes.items()}
 
-    def shares(self, f):
-        """Each place's word for this moment. f: links x 3 (numbers()). The network (trained on rooms mixed together,
-        it knows several at once) half, the nearest taught moments the other half - one moving moment goes where the
-        most alike were. Held-out points were named right 56-76 % so, 27-67 % by the network alone (2026-11-30)."""
-        z = self.norm(np.asarray(f, float))[None]
-        x = asked(z)
-        y = np.mean([net_ask(n, x)[0] for n in self.nets], 0)
-        if self.memo is None or not len(self.memo[1]) or np.nan_to_num(z, nan=-9).max() <= WEAK:
-            return y
-        Z, k = self.memo
-        near = k[np.argpartition(((Z - x) ** 2).sum(1), min(VOTERS, len(k) - 1))[:VOTERS]]
-        prior = np.bincount(k, minlength=len(self.places)) / len(k)
-        v = np.bincount(near, minlength=len(self.places)) / len(near) / np.maximum(prior, 1e-3)
-        return .5 * y + .5 * v / max(v.sum(), 1e-9)
+    def table(self, p):
+        """The taught moments of a room as arrays, against the zeros of now."""
+        if p not in self.marks or time.time() - self.marks[p][-1] > 600:
+            links = sorted(set().union(*[f.keys() for f, _ in self.routes[p]]))
+            zero = {k: self.quiet.zero(k, self.moved) for k in links}
+            links = [k for k in links if zero[k]]
+            b, s = np.array([zero[k]["base"] for k in links]), np.array([zero[k]["spread"] for k in links])
+            Z = np.array([[f.get(k, [np.nan] * 3) for k in links] for f, _ in self.routes[p]])
+            pts, which = np.unique(np.array([xy for _, xy in self.routes[p]]), axis=0, return_inverse=True)
+            self.marks[p] = links, b, s, squash((Z - b) / s) if links else None, pts, which.reshape(-1), time.time()
+        return self.marks[p]
 
-    def on_plan(self, home):
-        """The free floor of the places walked by a route: home.json (metres; the routes are in parts of the plan)."""
-        self.size = np.array(home["size"], float)
-        for p, (_, xy) in self.routes.items():
-            mid = np.median(xy, 0)[None] * self.size
-            r = next((r for r in home["rooms"] if r["name"] == p), None) or \
-                next((r for r in home["rooms"] if inside(np.array(r["poly"], float), mid)[0]), None)
-            if r:
-                self.floors[p] = Floor(r["poly"], [b["poly"] for b in home.get("builtins", []) if b.get("room") == r["name"]])
-
-    def point(self, p, f, dt, fresh, moving):
-        """The point in the place p now: where the moments most like this one were, walked to over the free floor."""
+    def point(self, p, numbers, dt, fresh, moving):
+        """The point in the room now: where the taught moments most like this one were, walked to over the free floor."""
         if p not in self.routes:
+            self.xy[p] = self.mid[p]
             return
-        Z, xy = self.routes[p]
-        if p not in self.marks:
-            pts, which = np.unique(xy, axis=0, return_inverse=True)
-            self.marks[p] = pts, which.reshape(-1)
-        pts, which = self.marks[p]
-        if moving or fresh:
-            d = (Z - squash(self.norm(np.asarray(f, float))[None])) ** 2
+        links, b, s, Z, pts, which, _ = self.table(p)
+        if (moving or fresh) and links:
+            z = squash(((np.array([numbers.get(k, [np.nan] * 3) for k in links], float) - b) / s)[None])
+            d = (Z - z) ** 2
             both = np.isfinite(d)                      # the links heard both then and now
-            d = np.where(both, d, 0).sum(1) * d.shape[1] / np.maximum(both.sum(1), 6)
-            i = np.argpartition(d, min(NEIGHBOURS, len(d) - 1))[:NEIGHBOURS]
-            w = np.bincount(which[i], 1 / (d[i] + 1), len(pts))
-            w = w / w.sum()
-            self.vote[p] = w if fresh or p not in self.vote else self.vote[p] + min(1.0, dt / SLIDE) * (w - self.vote[p])
+            d = np.where(both.sum(1) >= 3, np.where(both, d, 0).sum(1) / np.maximum(both.sum(1), 1), np.inf)
+            if np.isfinite(d).any():
+                i = np.argsort(d)[:NEIGHBOURS]
+                i = i[np.isfinite(d[i])]
+                w = np.bincount(which[i], 1 / (d[i] + .05), len(pts))
+                w = w / w.sum()
+                old = self.vote.get(p)
+                self.vote[p] = w if fresh or old is None or len(old) != len(w) else old + min(1.0, dt / SLIDE) * (w - old)
         w = self.vote.get(p)
-        if w is None:
+        if w is None or len(w) != len(pts):
+            self.xy[p] = self.mid[p]
             return
-        fl = self.floors.get(p)
-        if not fl:
-            self.xy[p] = w @ pts
-            return
+        fl = self.floors[p]
         to = fl.middle(pts * self.size, w)
         at, left = (to, 0.0) if fresh or p not in self.walker else self.walker[p]
         far = fl.field(to)[at]
         self.walker[p] = fl.walk(at, to, min(left, .2) + dt * (RUN if far > FAR else WALK))
         self.xy[p] = fl.xy[self.walker[p][0]] / self.size
 
-    def step(self, f, now):
+    def step(self, numbers, now):
         dt = .1 if self.at is None else min(2.0, max(.02, now - self.at))
         self.at = now
-        got = self.shares(f)
+        self.off = self.offs(numbers)
+        got = self.words(self.off)
         self.act += np.minimum(1.0, dt / np.where(got > self.act, RISE, FALL)) * (got - self.act)
         out, was = {}, [v > 0 for v in self.level]
         for k, p in enumerate(self.places):
@@ -320,22 +311,10 @@ class Rooms:
                         self.fade[max(q, key=lambda i: self.last[i])] = STAY
         for k, p in enumerate(self.places):
             if self.on[k] or was[k]:
-                self.point(p, f, dt, not was[k], self.on[k])
+                self.point(p, numbers, dt, not was[k], self.on[k])
             ago = None if self.last[k] is None else now - self.last[k]
             self.level[k] = 0.0 if ago is None else max(0.0, 1 - ago / self.fade[k])
             out[p] = {"act": round(float(self.act[k]), 2), "moving": bool(self.on[k]), "here": bool(self.level[k] > 0),
                       "level": round(float(self.level[k]), 3),
                       "xy": [round(float(v), 4) for v in self.xy[p]] if p in self.xy else None, "ago": None if ago is None else round(ago, 1)}
         return out
-
-    def dump(self):
-        return {"links": self.links, "base": self.base.tolist(), "spread": self.spread.tolist(), "places": self.places,
-                "nets": [[q.tolist() for q in n] for n in self.nets],
-                "routes": {p: [z.tolist(), xy.tolist()] for p, (z, xy) in self.routes.items()},
-                "memo": None if self.memo is None else [self.memo[0].tolist(), self.memo[1].tolist()]}
-
-    @classmethod
-    def restore(cls, d):
-        return cls(d["links"], np.array(d["base"]), np.array(d["spread"]), d["places"], [[np.array(q) for q in n] for n in d["nets"]],
-                   {p: (np.array(z), np.array(xy)) for p, (z, xy) in d.get("routes", {}).items()},
-                   (np.array(d["memo"][0]), np.array(d["memo"][1], int)) if d.get("memo") else None)

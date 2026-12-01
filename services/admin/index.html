@@ -479,7 +479,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <label class="tog" title="Перетаскивать платы, мебель и опорные места"><input type="checkbox" id="ws-edit"> править план</label>
       <select id="ws-spot" title="Место, которое доучить"></select>
       <a class="btn" href="/teach" target="_blank" title="Страница для планшета: встань в точку, нажми на неё на плане и двигайся">Обучать с планшета</a>
-      <button class="btn" id="ws-rec" title="Ходи по этой комнате полторы минуты: запомнится, какие линии от этого шевелятся">Я тут, запомни</button>
+      <button class="btn" id="ws-rec" style="display:none" title="Ходи по этой комнате полторы минуты: запомнится, какие линии от этого шевелятся">Я тут, запомни</button>
       <button class="btn" id="ws-add" style="display:none" title="Новое место на плане">+ место</button>
       <button class="btn" id="ws-label" style="display:none" title="Подпись комнаты">+ подпись</button>
       <button class="btn primary" id="ws-save">Сохранить план</button>
@@ -2140,7 +2140,7 @@ async function ws3d() {
   WS.t3 = { stop() { run = false; R.dispose(); box.innerHTML = ""; }, paint(r, g, glow, sure) {
     for (const [id, b] of Object.entries(boards)) b.g.visible = !wsOff(id);
     for (const [id, b] of Object.entries(boards)) b.to = id[0] === "n" ? Math.max(0, Math.min(1, ((glow[id.slice(1)] || 0) - 1.8) / 4)) : 0;
-    for (const [n, v] of Object.entries(r.room || {})) { const sp = WS.plan.spots.find(q => q.name === n); if (!sp) continue; const f = men[n] = men[n] || figure(), q = v.xy ? at(v.xy[0], v.xy[1]) : at(sp.x, sp.y); if (f.now < .05) f.g.position.set(q[0], 0, q[1]); f.go = q;
+    for (const [n, v] of Object.entries(r.room || {})) { const sp = WS.plan.spots.find(q => q.name === n); if (!sp && !v.xy) continue; const f = men[n] = men[n] || figure(), q = v.xy ? at(v.xy[0], v.xy[1]) : at(sp.x, sp.y); if (f.now < .05) f.g.position.set(q[0], 0, q[1]); f.go = q;
       f.to = v.level || 0; }
     real.visible = !!r.truth; if (r.truth) { const q = at(r.truth.x, r.truth.y); real.position.x = q[0]; real.position.z = q[1]; }
     lines.clear(); if ($("#ws-lines").checked) { const seen = {}; for (const [k, v] of Object.entries(r.links || {})) { const [a, b] = k.split(">"), id = [a, b].sort().join("-"); if (!seen[id] || seen[id].m < v.motion) seen[id] = { a, b, m: v.motion }; }
@@ -2165,18 +2165,19 @@ function wsPaint(r) {
   if (svg) $("#ws-halo").innerHTML = Object.entries(glow).map(([b, m]) => { const B = p.items.find(i => i.id === "n" + b); if (!B) return ""; const [x, y] = wsXY(B.x, B.y), q = Math.max(0, Math.min(1, (m - 1.8) / 4));
     return q > 0 ? `<circle cx="${x}" cy="${y}" r="${30 + 70 * q}" fill="#d9822b" opacity="${(.12 + .28 * q).toFixed(2)}"/>` : ""; }).join("");
   if (WS.t3) WS.t3.paint(r, null, glow, 1);
-  if (svg) $("#ws-dot").innerHTML = Object.entries(Q).map(([n, v]) => { const sp = p.spots.find(q => q.name === n); if (!sp || !v.level) return "";
+  if (svg) $("#ws-dot").innerHTML = Object.entries(Q).map(([n, v]) => { const sp = p.spots.find(q => q.name === n); if (!(sp || v.xy) || !v.level) return "";
     const [x, y] = v.xy ? wsXY(v.xy[0], v.xy[1]) : wsXY(sp.x, sp.y);
     return `<g opacity="${v.level}" transform="translate(${x},${y})"><ellipse cx="0" cy="4" rx="44" ry="26" fill="var(--accent)" opacity=".18"/>
     <path d="M-22 2 q0 -22 22 -22 q22 0 22 22 l0 7 q-22 10 -44 0 Z" fill="var(--accent)" stroke="#fff" stroke-width="4"/><circle cx="0" cy="-36" r="14" fill="var(--accent)" stroke="#fff" stroke-width="4"/></g>`; }).join("");
   const R = r.rooms, dur = a => a < 90 ? Math.round(a) + " с" : Math.round(a / 60) + " мин";
   const now = Object.entries(Q).filter(([, v]) => v.here).map(([n]) => n);
-  $("#ws-side").innerHTML = `<div class="big">${!R ? "места не выучены" : now.length ? esc(now.join(", ")) : "тихо"}</div>
-    <div class="help">${!R ? "выбери место и нажми «Я тут, запомни»" : now.length ? "кто-то есть" : "никто нигде не шевелится"}</div>
+  $("#ws-side").innerHTML = `<div class="big">${!R ? "нет плана дома" : now.length ? esc(now.join(", ")) : "тихо"}</div>
+    <div class="help">${!R ? "считаю комнаты" : now.length ? "кто-то есть" : "никто нигде не шевелится"}</div>
     ${R ? Object.entries(Q).map(([n, v]) => `<div class="kv"><span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${v.moving ? "#2f6fd0" : v.here ? "#9dbcec" : "#c9ced6"}"></i> ${esc(n)}</span><b>${v.moving ? "движение" : v.here ? "тихо " + dur(v.ago) : v.ago == null ? "—" : dur(v.ago) + " назад"}</b></div>`).join("") : ""}
     <div class="kv"><span>живых линий</span><b>${Object.keys(L).length}</b></div>
-    ${R ? `<div class="kv"><span>выучено</span><b>${esc(R.made)}</b></div>${Object.entries(R.right || {}).map(([n, v]) => `<div class="kv" title="вторая половина своей записи"><span>проверка: ${esc(n)}</span><b>${Math.round(v * 100)} %</b></div>`).join("")}
-      ${R.weak && R.weak.length ? `<div class="help" style="color:var(--danger)">движения почти не видно: ${esc(R.weak.join(", "))}</div>` : ""}` : ""}
+    ${R ? `<div class="kv" title="ноль линий снимается ночью, с 3 до 5; до первой ночи - самое тихое за час"><span>ноль линий</span><b>${R.night ? `ночной ${esc(R.night_at)}, ${R.night} из ${R.of}` : "временный, до ночи"}</b></div>
+      ${Object.entries(R.points || {}).map(([n, v]) => `<div class="kv" title="обученные моменты: место внутри комнаты"><span>точки: ${esc(n)}</span><b>${v}</b></div>`).join("")}
+      ${R.blind && R.blind.length ? `<div class="help" style="color:var(--danger)">рядом нет линий: ${esc(R.blind.join(", "))}</div>` : ""}` : ""}
     <div id="ws-phones"></div><div id="ws-nodes"></div>
     ${r.busy ? '<div class="help">обучаюсь…</div>' : ""}${r.error ? `<div class="help" style="color:var(--danger)">${esc(r.error)}</div>` : ""}`;
 }

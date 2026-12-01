@@ -16,7 +16,8 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
     GET  /recordings                    the files (+ which have poses)
     GET/POST /plan                      the home's plan (position.py; POST with the rev it was read at)
     GET  /home                          the home's clean model (DATA/flat/home.json, metres, made from a scan)
-    POST /train {"files"?}              learn the positions from recordings with poses (all of them)
+    POST /train                         read the taught points again (where in a room; the rooms are not taught, rooms.py)
+    GET  /zero                          every link's zero: the night's or the calmest of the last hour, and how far off it is
     GET  /net                           the home network's journal (netwatch.py: the router hangs, the hub writes it down)
     GET  /phones; /phone; POST /phone/hi {"name"}   the family's phones at home (phones.py); the page a phone says whose it is
     GET  /position?truth=1              where the person is now; truth: the camera's word next to it
@@ -504,11 +505,18 @@ def lively(now, by):
             x = [q for t, q in v.ratios if now - t < rooms.FLASH]
             if len(x) >= 2 and np.mean(x) > 2.2:
                 out.add(k)
-        f = [LINKS[k].numbers(now) if k in LINKS else [np.nan] * 3 for k in m.links] if m else []
     if m:
-        z = np.nan_to_num(m.norm(np.array(f, float)), nan=-9.0).max(1)
-        out |= {k for k, v in zip(m.links, z) if v > rooms.WEAK}
+        out |= {k for k, v in m.off.items() if v > rooms.WEAK}
     return sorted(out & by if by else out)
+
+
+def others(by):
+    """Somebody walks elsewhere: a link far from the point is off its zero, and more than any link by it. Thirteen of the
+    36 points of 2026-11-30 had it half of the time, three all of it: their moments were somebody else's."""
+    m = POS["rooms"]
+    off = m.off if m else {}
+    far = max([v for k, v in off.items() if k not in by], default=0)
+    return far > 5 and far > max([v for k, v in off.items() if k in by], default=0)
 
 
 def room_name(place, path):
@@ -537,7 +545,8 @@ def needed(x, y, far=6.5):
     at = {i["id"][1:]: np.array([i["x"], i["y"]]) * size for i in plan()["items"] if i["kind"] == "node"}
     q = np.array([x, y]) * size
     return {str(v["id"]): v["name"] or str(v["id"]) for v in nodes_file().values()
-            if str(v["id"]) not in at or np.linalg.norm(at[str(v["id"])] - q) < far}
+            if time.time() - NODES.get(v["id"], {}).get("seen", 0) < 300      # taken off: two lay in a box and forbade the study (2026-12-01)
+            and (str(v["id"]) not in at or np.linalg.norm(at[str(v["id"])] - q) < far)}
 
 
 def silent(now=None, of=None):
@@ -558,7 +567,7 @@ def frames_of(z):
 
 
 def teach_point(x, y, place, alone):
-    end, by, of = time.time() + READY, links_by(x, y), needed(x, y)
+    end, by, of, near = time.time() + READY, links_by(x, y), needed(x, y), links_by(x, y, 3.5)
     while time.time() < end and not TEACH["cancel"]:
         TEACH.update(phase="ready", left=round(end - time.time(), 1))
         time.sleep(.1)
@@ -568,21 +577,23 @@ def teach_point(x, y, place, alone):
         th = threading.Thread(target=run, daemon=True, args=(label, LIMIT, 0, False, "", place, [[0, x, y]], 12))
         th.start()
         t0 = last = time.time()
-        got, gone = 0.0, []
+        got, gone, other = 0.0, [], 0.0
         while got < NEED and time.time() - t0 < LIMIT and not TEACH["cancel"]:
             time.sleep(.1)
             now = time.time()
             on = lively(now, by)
             got += (now - last) if on else 0
             TEACH["lines"] = on
+            other += (now - last) if alone and others(near) else 0
+            TEACH["others"] = other > 2
             gone = silent(now, of)
             if gone:
                 break
             last = now
             TEACH.update(phase="rec", got=round(min(1, got / NEED), 3), moving=bool(on), left=round(LIMIT - (now - t0), 1))
         REC["got"] = got
-        REC["drop"] = TEACH["cancel"] or bool(gone) or got < 3       # hardly moved: nothing to learn from
-        TEACH["result"] = "cancel" if TEACH["cancel"] else "silent" if gone else "weak" if got < 3 else "ok"
+        REC["drop"] = TEACH["cancel"] or bool(gone) or got < 3 or other > .3 * (time.time() - t0)       # hardly moved: nothing to learn from
+        TEACH["result"] = "cancel" if TEACH["cancel"] else "silent" if gone else "weak" if got < 3 else "others" if REC["drop"] else "ok"
         REC["cancel"] = True
         th.join(20)
     else:
@@ -608,7 +619,7 @@ def teach_get():
             except Exception:
                 continue                           # being written: two points vanished by this (2026-11-29)
     return {**{k: v for k, v in TEACH.items() if k != "cancel"}, "need": NEED, "silent": silent(), "points": [POINTS[f] for f in names if POINTS.get(f)],
-            "busy": POS["busy"], "error": POS["error"], "made": (POS["room_report"] or {}).get("made"), "right": (POS["room_report"] or {}).get("right")}
+            "busy": POS["busy"], "error": POS["error"], "made": POS["made"]}
 
 
 @app.post("/teach/start")
@@ -630,7 +641,7 @@ async def teach_start(request: Request):
     if gone:
         raise HTTPException(409, "молчит датчик: " + ", ".join(gone) + " — подожди или переткни")
     REC["busy"] = True
-    TEACH.update(phase="ready", cancel=False, x=x, y=y, place=place, got=0, left=READY, moving=False, result=None)
+    TEACH.update(phase="ready", cancel=False, x=x, y=y, place=place, got=0, left=READY, moving=False, others=False, result=None)
     threading.Thread(target=teach_point, args=(x, y, place, bool(b.get("alone", True))), daemon=True).start()
     return {"place": place}
 
@@ -661,9 +672,8 @@ def recordings():
 
 # ---- the position (position.py) ----
 PLAN = os.path.join(DATA, "plan.json")
-MODEL = os.path.join(DATA, "model.npz")
-ROOMS = os.path.join(DATA, "rooms.json")
-POS = {"model": None, "report": None, "error": None, "busy": False, "rooms": None, "room": None, "room_report": None}
+POS = {"model": None, "report": None, "error": None, "busy": False, "rooms": None, "room": None, "counts": {}, "made": None}
+QUIET = rooms.Quiet(os.path.join(DATA, "quiet.json"))
 TRUTH = {"asked": 0.0, "at": 0.0, "f": None, "running": False}
 
 
@@ -763,64 +773,68 @@ def home_get():
         raise HTTPException(404, "no model")
 
 
-def on_plan(m):
-    try:
-        with open(os.path.join(DATA, "flat", "home.json"), encoding="utf-8") as f:
-            m.on_plan(json.load(f))
-    except (OSError, ValueError, KeyError):
-        pass                                       # no model of the home: the figure goes straight
+def moved():
+    """{node or transmitter: when it was carried elsewhere}: nothing older of its links counts."""
+    out = {str(v["id"]): v["moved"] for v in nodes_file().values() if v.get("moved")}
+    out.update({str(i): t["moved"] for i, t in conf().get("transmitters", {}).items() if t.get("moved")})
+    return out
+
+
+def read_points(m):
+    """The points taught from the tablet -> the model."""
+    gone, recs = m.moved, []
+    for f in sorted(os.listdir(DATA)):
+        if not f.startswith(("pt_", "pm_")) or not f.endswith(".npz") or f.endswith(".tmp.npz"):
+            continue
+        try:
+            L, _, _, place = position.load_recording(os.path.join(DATA, f))
+            with np.load(os.path.join(DATA, f)) as z:
+                at = z["path"][0]
+            if f.startswith("pm_"):                # others walked elsewhere: only the place's own node is clean
+                own = [str(v["id"]) for v in nodes_file().values() if v["name"] == place]
+                L = {k: v for k, v in L.items() if k.split(">")[1] in own} if own else L
+            L = {k: v for k, v in L.items() if all(v[0][0] > gone.get(n, 0) for n in k.split(">"))}
+            recs.append((room_name(place, [at]), L, at))
+        except Exception as e:
+            POS["error"] = f"{f}: {e}"[:200]
+    POS.update(counts=m.points(recs), made=time.strftime("%Y-%m-%d %H:%M"))
 
 
 @app.post("/train")
-async def train_post(request: Request):
-    b = await request.json()
+def train_post():
     if POS["busy"]:
         raise HTTPException(409, "обучение уже идёт")
-    files = b.get("files") or [f for f in position.usable(DATA) if not f.startswith("probe")]
-    if any("/" in f or not f.endswith(".npz") for f in files):
-        raise HTTPException(400, "files")
-    if not files:                                  # a plan saved before any place was taught: nothing to learn yet
-        POS.update(error=None)
-        return {"started": False, "files": []}
-    POS.update(busy=True, error=None)
+    if POS["rooms"]:
+        POS.update(busy=True, error=None)
 
-    def work():
-        try:
-            recs = []
-            moved = {str(v["id"]): v["moved"] for v in nodes_file().values() if v.get("moved")}
-            # a router or a plug carried elsewhere: "moved" (a time) at its transmitter in sense.json (2026-11-30)
-            moved.update({str(i): t["moved"] for i, t in conf().get("transmitters", {}).items() if t.get("moved")})
-            skipped = []
-            for f in files:
-                links, t, kp, place = position.load_recording(os.path.join(DATA, f))
-                if f.startswith(("pt_", "pm_")):
-                    with np.load(os.path.join(DATA, f)) as z:
-                        got, at = frames_of(z), z["path"][0]
-                    if any(got.get(i, 0) < 400 for i in needed(at[1], at[2])):
-                        skipped.append(f)          # a near node was off then: half of the lines, and others' walking for the rest
-                        continue
-                if os.path.basename(f).startswith(("mix_", "pm_")):     # others walked elsewhere: only the place's own node is clean
-                    own = [str(v["id"]) for v in nodes_file().values() if v["name"] == place]
-                    links = {k: v for k, v in links.items() if k.split(">")[1] in own} if own else links
-                if kp is None:
-                    with np.load(os.path.join(DATA, f)) as z:
-                        path = z["path"] if "path" in z.files else None
-                    place = room_name(place, path)
-                    recs.append((place, {k: v for k, v in links.items() if all(v[0][0] > moved.get(n, 0) for n in k.split(">"))}, path,
-                                 os.path.basename(f).startswith(("mix_", "pm_"))))
-            m, rep = rooms.Rooms.learn(recs)
-            on_plan(m)
-            rep["skipped"] = skipped
-            rep["made"] = time.strftime("%Y-%m-%d %H:%M")
-            with open(ROOMS + ".tmp", "w", encoding="utf-8") as fo:
-                json.dump({"model": m.dump(), "report": rep}, fo, ensure_ascii=False)
-            os.replace(ROOMS + ".tmp", ROOMS)
-            POS.update(rooms=m, room_report=rep, error=None)
-        except Exception as e:
-            POS["error"] = str(e)[:200]
-        POS["busy"] = False
-    threading.Thread(target=work, daemon=True).start()
-    return {"started": True, "files": files}
+        def work():
+            try:
+                read_points(POS["rooms"])
+            except Exception as e:
+                POS["error"] = str(e)[:200]
+            POS["busy"] = False
+        threading.Thread(target=work, daemon=True).start()
+    return {"started": bool(POS["rooms"])}
+
+
+@app.get("/zero")
+def zero_get():
+    m, out = POS["rooms"], {}
+    for k in sorted(set(QUIET.night) | set(QUIET.day)):
+        z = QUIET.zero(k)
+        s = m.sees(k) if m else None
+        out[k] = {"night": k in QUIET.night, "top": round(z["top"], 1), "spread": [round(v, 2) for v in z["spread"]],
+                  "off": round(m.off[k], 1) if m and k in m.off else None,
+                  "sees": {p: round(float(v), 2) for p, v in zip(m.places, s) if v >= rooms.OWN} if s is not None else None}
+    return out
+
+
+def report(links):
+    m = POS["rooms"]
+    live = [k for k, v in links.items() if v["rate"] >= 4]
+    n = [QUIET.night[k]["t"] for k in live if k in QUIET.night]
+    return {"made": POS["made"], "points": POS["counts"], "blind": m.blind(live), "night": len(n), "of": len(live),
+            "night_at": time.strftime("%Y-%m-%d", time.localtime(max(n))) if n else None}
 
 
 @app.get("/position")
@@ -829,7 +843,7 @@ def position_get(truth: int = 0):
     with LOCK:
         shapes = {k: v.shape(now) for k, v in LINKS.items()}
         links = {k: {"motion": round(v.motion, 1), "rate": v.view(now)["rate"]} for k, v in LINKS.items() if v.times and now - v.times[-1] < 3}
-    out = {"t": now, "room": POS["room"], "rooms": POS["room_report"], "links": links, "model": POS["report"], "busy": POS["busy"], "error": POS["error"] or STATE["error"]}
+    out = {"t": now, "room": POS["room"], "rooms": report(links) if POS["rooms"] else None, "links": links, "model": POS["report"], "busy": POS["busy"], "error": POS["error"] or STATE["error"]}
     if POS["model"]:
         g = POS["model"].guess({k: v for k, v in shapes.items() if v is not None})
         out["guess"] = g
@@ -851,30 +865,35 @@ def position_get(truth: int = 0):
 
 def room_watch():
     """The belief of where somebody is, kept all the time, not only while the page is open."""
+    rev, gone = None, None
+    n = 0
     while True:
         time.sleep(.1)
-        m = POS["rooms"]
-        if not m:
-            continue
         try:
-            now = time.time()
-            with LOCK:
-                f = [LINKS[k].numbers(now) if k in LINKS else [np.nan] * 3 for k in m.links]
+            n += 1
+            if n % 20 == 1:                        # the plan or a node was moved: the rooms are made anew
+                p, now_gone = plan(), moved()
+                if gone is not None and now_gone != gone:
+                    QUIET.forget({k for k, v in now_gone.items() if gone.get(k) != v})
+                if p["rev"] != rev or now_gone != gone:
+                    m = rooms.Rooms(home_get(), p, QUIET, now_gone).like(POS["rooms"])
+                    rev, gone, POS["rooms"] = p["rev"], now_gone, m
+                    if not POS["busy"]:
+                        train_post()
+            m, now = POS["rooms"], time.time()
+            if not m:
+                continue
+            with LOCK:                             # a link heard now and then is no measurement
+                f = {k: v.numbers(now) for k, v in LINKS.items() if v.times and now - v.times[-1] < 1.5
+                     and sum(1 for t in v.times if now - t < 3) >= 12 and v.seen >= 600}
+            QUIET.add(f, now)
             POS["room"] = m.step(f, now)
-            if POS["error"] and "matmul" in POS["error"]:
-                POS["error"] = None            # the old model's shape, gone with the new one
+        except HTTPException:
+            time.sleep(5)                          # no model of the home yet
         except Exception as e:
             POS["error"] = str(e)[:150]
 
 
-try:
-    with open(ROOMS, encoding="utf-8") as f:
-        _d = json.load(f)
-    _m = rooms.Rooms.restore(_d["model"])
-    on_plan(_m)
-    POS.update(rooms=_m, room_report=_d["report"])
-except (OSError, ValueError, KeyError):
-    pass
 threading.Thread(target=room_watch, daemon=True).start()
 
 threading.Thread(target=phones.watch, daemon=True).start()
