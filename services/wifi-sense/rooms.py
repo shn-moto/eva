@@ -30,14 +30,16 @@ from floor import Floor, inside
 W, FAST, FLASH = 3.0, 1.5, .4  # s: the windows of the three numbers
 ON, OFF = .6, .35             # the room's word: moving above, quiet below
 RISE, FALL = .25, 2.0         # s: a figure comes at once (the user, 2026-11-29); one lone sample is no motion
-FADE = 45.0                   # s: the figure fades away after the last motion, to nothing
+FADE, BLIP, GROW = 45.0, 4.0, 5.0   # s: the figure fades away after the last motion, to nothing; a lone burst's in BLIP,
+#                               every second of motion adds GROW (a second's burst stood in a room for 45 s, 2026-12-01)
 LEFT, STAY = 8.0, 15.0        # s: an empty place that comes alive within LEFT of a place's last motion = he went
 #                               over there: the place he left fades in STAY
 WALK, RUN, FAR = 1.5, 4.0, 3.0  # m/s of a figure; farther behind than FAR metres - RUN
 NEIGHBOURS, SLIDE = 15, 1.2   # moments asked; s: how fast the point follows
 WEAK = 3.0                    # a taught moment with the room's own links less off than this says nothing
 LAMBDA, GAIN = .3, 2.0        # of SEES (fitted on 36 points of 2026-11-30, with the next four)
-OFFZERO, CAP, AGAINST = 3.0, 5.0, .5   # a link counts from so many spreads off its zero; its word for and against
+OFFZERO, CAP, AGAINST = 3.0, 3.0, .5   # a link counts from so many spreads off its zero; its word for and against: one link
+#                               alone does not make a room move, however far off (the study's man lit the kids' room, 2026-12-01)
 LEAK, PRIOR, PEOPLE = .01, .15, 4      # a link moves for no reason; a room moves at all; rooms at once
 OWN = .1                      # a link sees a room so much: it is one of the room's own
 BLIND = .35                   # a room no link sees better is said to be blind
@@ -146,9 +148,12 @@ class Quiet:
             self.made = now
             for k, v in self.d_acc.items():
                 if len(v) >= 60:
-                    v = np.sort(np.array(v), 0)[:max(24, int(len(v) * .4))]
-                    self.day[k] = {"base": np.median(v, 0).tolist(), "spread": np.maximum(v.std(0), .15).tolist(), "top": 0.0, "t": now}
-            if now - self.saved > 600:
+                    # by its calm side (the upper one is people): the middle and the spread a normal noise would have. The
+                    # calmest 40 % as they are put the middle too low - every link was 2-4 off at rest (2026-12-01)
+                    lo, mid = np.percentile(np.array(v), [10, 40], axis=0)
+                    sd = np.maximum((mid - lo) / 1.03, .15)
+                    self.day[k] = {"base": (mid + .25 * sd).tolist(), "spread": sd.tolist(), "top": 0.0, "t": now}
+            if now - self.saved > 60:
                 self.save(now)
 
     def forget(self, ends):
@@ -188,12 +193,12 @@ class Rooms:
         self.prior = self.sets.sum(1) * np.log(PRIOR)
         self.seen, self.routes, self.marks, self.walker, self.vote, self.xy = {}, {}, {}, {}, {}, {}
         self.act, self.on, self.last, self.at = np.zeros(n), np.zeros(n, bool), [None] * n, None
-        self.fade, self.level, self.off = [FADE] * n, np.zeros(n), {}
+        self.fade, self.level, self.off, self.worth = [BLIP] * n, np.zeros(n), {}, np.zeros(n)
 
     def like(self, old):
         """The life of the figures goes on when the plan is saved anew."""
         if old is not None and old.places == self.places:
-            self.act, self.on, self.last, self.at, self.fade, self.level = old.act, old.on, old.last, old.at, old.fade, old.level
+            self.act, self.on, self.last, self.at, self.fade, self.level, self.worth = old.act, old.on, old.last, old.at, old.fade, old.level, old.worth
             self.routes = old.routes
         return self
 
@@ -304,11 +309,13 @@ class Rooms:
         for k, p in enumerate(self.places):
             self.on[k] = self.act[k] > (OFF if self.on[k] else ON)
             if self.on[k]:
-                self.last[k], self.fade[k] = now, FADE
+                self.worth[k] = min(FADE, (self.worth[k] if was[k] else BLIP) + GROW * dt)
+                self.last[k], self.fade[k] = now, self.worth[k]
                 if not was[k]:                     # it was empty: somebody came, perhaps from a place just gone quiet
                     q = [i for i in range(len(self.places)) if i != k and not self.on[i] and self.last[i] and now - self.last[i] < LEFT]
                     if q:
-                        self.fade[max(q, key=lambda i: self.last[i])] = STAY
+                        i = max(q, key=lambda i: self.last[i])
+                        self.fade[i] = min(self.fade[i], STAY)
         for k, p in enumerate(self.places):
             if self.on[k] or was[k]:
                 self.point(p, numbers, dt, not was[k], self.on[k])

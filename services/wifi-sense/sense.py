@@ -18,6 +18,7 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
     GET  /home                          the home's clean model (DATA/flat/home.json, metres, made from a scan)
     POST /train                         read the taught points again (where in a room; the rooms are not taught, rooms.py)
     GET  /zero                          every link's zero: the night's or the calmest of the last hour, and how far off it is
+    GET  /trail?seconds=600             the last minutes: the links' numbers, the rooms' words, how far off every link was
     GET  /net                           the home network's journal (netwatch.py: the router hangs, the hub writes it down)
     GET  /phones; /phone; POST /phone/hi {"name"}   the family's phones at home (phones.py); the page a phone says whose it is
     GET  /position?truth=1              where the person is now; truth: the camera's word next to it
@@ -817,6 +818,14 @@ def train_post():
     return {"started": bool(POS["rooms"])}
 
 
+TRAIL = collections.deque(maxlen=3000)            # the last ten minutes as the rooms saw them: «I move here, it shows there»
+
+
+@app.get("/trail")
+def trail_get(seconds: float = 600):
+    return [x for x in list(TRAIL) if x[0] > time.time() - seconds]
+
+
 @app.get("/zero")
 def zero_get():
     m, out = POS["rooms"], {}
@@ -888,6 +897,9 @@ def room_watch():
                      and sum(1 for t in v.times if now - t < 3) >= 18 and v.seen >= 600}
             QUIET.add(f, now)
             POS["room"] = m.step(f, now)
+            if n % 2 == 0:
+                TRAIL.append((round(now, 2), {k: [None if not np.isfinite(q) else round(float(q), 3) for q in v] for k, v in f.items()},
+                              {p: v["act"] for p, v in POS["room"].items() if v["act"] > .05}, dict((k, round(v, 1)) for k, v in m.off.items())))
         except HTTPException:
             time.sleep(5)                          # no model of the home yet
         except Exception as e:
