@@ -2064,7 +2064,7 @@ function wsRender() {
     ${WS.home ? wsPlan(H) : `<polygon points="${p.room.map(q => pt(q[0], q[1])).join(" ")}" fill="var(--panel)" stroke="var(--ink)" stroke-width="5" stroke-linejoin="round"/>`}
     <g id="ws-halo"></g>
     <g id="ws-links"></g><g id="ws-trail"></g>
-    <g>${p.items.map((i, n) => { const [x, y] = wsXY(i.x, i.y); if (i.kind === "room" && WS.home) return ""; if (i.kind === "room") return `<g class="${edit ? "ws-grab" : ""}" data-i="${n}" transform="translate(${x},${y})"><text text-anchor="middle" font-size="24" font-weight="700" fill="#1d2733" stroke="#fff" stroke-width="5" paint-order="stroke">${esc(i.name)}</text></g>`; return `<g class="${edit ? "ws-grab" : ""}" data-i="${n}" transform="translate(${x},${y})">
+    <g>${p.items.map((i, n) => { const [x, y] = wsXY(i.x, i.y); if (i.kind === "room" && WS.home) return ""; if (i.kind === "room") return `<g class="${edit ? "ws-grab" : ""}" data-i="${n}" transform="translate(${x},${y})"><text text-anchor="middle" font-size="24" font-weight="700" fill="#1d2733" stroke="#fff" stroke-width="5" paint-order="stroke">${esc(i.name)}</text></g>`; return `<g class="${edit ? "ws-grab" : ""}" data-i="${n}"${i.kind === "node" && wsOff(i.id) ? ' style="display:none"' : ""} transform="translate(${x},${y})">
       ${i.kind === "router" ? `<rect x="-11" y="-11" width="22" height="22" rx="4" fill="${WSK.router}"/>` : i.kind === "camera" ? `<path d="M0 -13 L12 10 L-12 10 Z" fill="${WSK.camera}"/>`
         : `<circle r="${i.kind === "thing" ? 7 : 11}" fill="${WSK[i.kind] || WSK.thing}" opacity="${edit ? 1 : .55}"/>`}
       <text y="-17" text-anchor="middle" font-size="17" fill="#1d2733" stroke="#fff" stroke-width="4" paint-order="stroke">${esc(i.id[0] === "n" && WS.nodes ? (WS.nodes.find(q => "n" + q.id === i.id) || {}).name || i.name : i.name)}</text></g>`; }).join("")}</g>
@@ -2229,7 +2229,7 @@ async function wsNodes() {
   try { WS.phones = await api("/api/sense/phones"); } catch (e) { WS.phones = null; }
   setTimeout(wsNodes, 4000);
 }
-function wsOff(id) {          // a node of the plan not heard for minutes is not shown (edit mode shows all)
+function wsOff(id) {          // a node of the plan not heard for minutes is not shown (in edit mode neither, the user 2026-12-01)
   if (id[0] !== "n" || !WS.nodes) return false;
   const n = WS.nodes.find(q => "n" + q.id === id);
   return !n || n.age == null || n.age > 300;
@@ -2263,7 +2263,7 @@ function wsNodesPaint() {
 async function wsPoll() {
   clearTimeout(WS.timer);
   if ($("#ws").hidden) return;
-  try { const r = await api("/api/sense/position" + ($("#ws-truth").checked ? "?truth=1" : "")); if (!WS.drag) { wsPaint(r); wsNodesPaint(); wsPhonesPaint(); if (!$("#ws-3d").checked || $("#ws-edit").checked) document.querySelectorAll("#ws-map [data-i]").forEach(g => { const i = WS.plan.items[g.dataset.i]; if (i) g.style.display = !$("#ws-edit").checked && i.kind === "node" && wsOff(i.id) ? "none" : ""; }); } }
+  try { const r = await api("/api/sense/position" + ($("#ws-truth").checked ? "?truth=1" : "")); if (!WS.drag) { wsPaint(r); wsNodesPaint(); wsPhonesPaint(); if (!$("#ws-3d").checked || $("#ws-edit").checked) document.querySelectorAll("#ws-map [data-i]").forEach(g => { const i = WS.plan.items[g.dataset.i]; if (i) g.style.display = i.kind === "node" && wsOff(i.id) ? "none" : ""; }); } }
   catch (e) { $("#ws-side").innerHTML = `<div class="help" style="color:var(--danger)">${esc(e.message)}</div>`; }
   WS.timer = setTimeout(wsPoll, 200);
 }
