@@ -553,7 +553,7 @@ def silent(now=None, of=None):
     """The nodes not heard for seconds: a point taught without them knows half of the lines."""
     now = now or time.time()
     return [v["name"] or str(v["id"]) for v in nodes_file().values()
-            if (of is None or str(v["id"]) in of) and now - NODES.get(v["id"], {}).get("seen", 0) > 4]
+            if (of is None or str(v["id"]) in of) and 4 < now - NODES.get(v["id"], {}).get("seen", 0) < 300]
 
 
 def frames_of(z):
@@ -883,9 +883,9 @@ def room_watch():
             m, now = POS["rooms"], time.time()
             if not m:
                 continue
-            with LOCK:                             # a link heard now and then is no measurement
+            with LOCK:                             # a link heard now and then is no measurement: a plug at 4/s lit the bedroom
                 f = {k: v.numbers(now) for k, v in LINKS.items() if v.times and now - v.times[-1] < 1.5
-                     and sum(1 for t in v.times if now - t < 3) >= 12 and v.seen >= 600}
+                     and sum(1 for t in v.times if now - t < 3) >= 18 and v.seen >= 600}
             QUIET.add(f, now)
             POS["room"] = m.step(f, now)
         except HTTPException:
