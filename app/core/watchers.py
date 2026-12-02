@@ -19,7 +19,10 @@ A scenario:
      "who":      "any" | a person's name (photolib), for "person"
      "unknown_count": 2,  "quiet_min": 10,
      "hours":    "" | "22:00-07:00" - only within this time of day
-     "action", "text", "to", "track", "trackUrl", "cooldown"  - as a listener's}
+     "action", "text", "to", "track", "trackUrl", "cooldown"  - as a listener's
+     "per_person": true  - each recognised person has their own pause and their own «once an event»
+                           (core/fired.py): Иван greeted does not keep Маша from it (2026-12-02)
+     "daily": true       - once a calendar day}
 
 {camera} (its name), {who}, {time} in "text" are filled in. Every firing ends in a line
 "watcher <id>: ok: ..." / "error: ..." (eva_log) - the admin page shows them.
@@ -30,12 +33,12 @@ import threading
 import time
 import urllib.request
 
-from core import listeners, profile
+from core import fired, listeners, profile
 from core.util import log
 
 FILE = os.environ.get("EVA_WATCHERS", "/var/lib/eva/watchers.json")
 URL = profile.service("eyes") + "/events"
-_state = {"mtime": -1, "items": [], "fired": {}}
+_state = {"mtime": -1, "items": []}
 _events = {}              # event_id -> {"camera", "named": set, "unknown": n, "fired": set(watcher ids)}
 _cams = {}                # camera id -> {"place", "open": bool, "last": ts, "armed": set(watcher ids)}
 _lock = threading.Lock()
@@ -73,12 +76,12 @@ def _in_hours(spec, now=None):
     return a <= m < b if a <= b else (m >= a or m < b)
 
 
-def _fire(x, ev, who, desc):
+def _fire(x, ev, who, desc, person=None):
     if not _in_hours(x.get("hours")):
         return
-    if time.time() - _state["fired"].get(x["id"], 0) < float(x.get("cooldown") or 0):
+    if not fired.ready("watcher", x, person):
         return
-    _state["fired"][x["id"]] = time.time()
+    fired.mark("watcher", x, person)
     place = ev.get("place") or ev.get("camera")
     extra = {"camera": place, "time": time.strftime("%H:%M"), "who": who}
     ctx = (f"Камера «{place}», {time.strftime('%H:%M')}. Что видно сейчас - инструмент eyes_look, "
@@ -122,16 +125,17 @@ def on_event(ev):
         else:
             e["unknown"] += 1
         for x in items:
-            if x["id"] in e["fired"]:
+            mark = fired.key("watcher", x, who)        # once an event: for each person when per_person
+            if mark in e["fired"]:
                 continue
             on = x.get("on")
             if on == "person" and who:
                 want = (x.get("who") or "any").strip().lower()
                 if want in ("", "any") or want in who.lower():
-                    e["fired"].add(x["id"])
-                    _fire(x, ev, who, f"{who} в кадре: {place} (сходство {ev.get('similarity')})")
+                    e["fired"].add(mark)
+                    _fire(x, ev, who, f"{who} в кадре: {place} (сходство {ev.get('similarity')})", person=who)
             elif on == "unknown" and not who and not e["named"] and e["unknown"] >= int(x.get("unknown_count") or 2):
-                e["fired"].add(x["id"])
+                e["fired"].add(mark)
                 _fire(x, ev, "незнакомое лицо", f"незнакомое лицо: {place}")
 
 

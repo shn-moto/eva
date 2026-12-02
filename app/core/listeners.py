@@ -24,6 +24,7 @@ costs nothing:
                                conversation (Claude), with the phrase and its context
                  "log"       - only the log line
      "text", "to", "cooldown": s between two firings,
+     "per_person": true - the pause is each voice's own (core/fired.py); "daily": true - once a day
      "emotion":  a run of an emotion instead of one phrase (absent/null - a phrase listener):
                  {"label": "angry"|"sad"|"positive"|"neutral",
                   "window":    s looked back (300),
@@ -47,7 +48,7 @@ import threading
 import time
 import urllib.request
 
-from core import router
+from core import fired, router
 from core.util import log
 
 FILE = os.environ.get("EVA_LISTENERS", "/var/lib/eva/listeners.json")
@@ -71,7 +72,7 @@ EMOS = collections.deque()                    # dicts: a phrase (ts, text, name,
 _by_audio = {}                                # clip -> the phrase, waiting for its emotion
 _early = {}                                   # clip -> (ts, emotion) come before its phrase
 _q = queue.Queue(maxsize=200)
-_state = {"mtime": -1, "items": [], "fired": {}}       # -1: not read yet
+_state = {"mtime": -1, "items": []}       # -1: not read yet
 STATS = {}                                    # id -> {"checked", "fired", "last"} (since the start)
 
 
@@ -132,8 +133,8 @@ def claims(text, name, known, child, label=None, near=None):
                 and _whose(x, text.strip(), name, known, child, label, near)):
             # in its pause it will not play - then the phrase is the dialog's; "fired a moment ago"
             # is this very phrase (the listener's thread may be first)
-            ago = time.time() - _state["fired"].get(x["id"], 0)
-            if ago >= float(x.get("cooldown") or 0) or ago < 5:
+            ago = time.time() - fired.last("listener", x, name)
+            if fired.ready("listener", x, name) or ago < 5:
                 return True
     return False
 
@@ -298,7 +299,7 @@ def _try(x, ts, text, name, known, child, label=None, near=None, waited=False):
             # no child heard yet: a child may answer right after - look again a bit later
             _later.append((time.time() + float(x["children_within"]) / 4, ts, text, name, known, child, label, near, x["id"]))
         return
-    if not ok or time.time() - _state["fired"].get(x["id"], 0) < float(x.get("cooldown") or 0):
+    if not ok or not fired.ready("listener", x, name):
         return
     st = STATS.setdefault(x["id"], {"checked": 0, "fired": 0, "last": None})
     st["checked"] += 1
@@ -306,7 +307,7 @@ def _try(x, ts, text, name, known, child, label=None, near=None, waited=False):
         if not _ask(x["prompt"], text, name or "неизвестный голос", _context(ts)):
             log(f"listener {x['id']}: the local model said no to {text!r}")
             return
-    _state["fired"][x["id"]] = time.time()
+    fired.mark("listener", x, name)
     st["fired"] += 1
     st["last"] = time.strftime("%Y-%m-%d %H:%M:%S")
     if not known and _guess(near) and x.get("who") not in ("any", "adult", "child", None):
@@ -334,7 +335,7 @@ def _run_of(x, now):
     """-> (the phrases of the run, all the phrases weighed) when the emotion prevails, else None.
     Counted since the window's start or the last firing, whichever is later."""
     lab, win, mn, share, ms, neutral = _emo_cfg(x)
-    since = max(now - win, _state["fired"].get(x["id"], 0))
+    since = max(now - win, fired.last("listener", x))
     pool = [p for p in EMOS if p["ts"] >= since and (neutral or p["emo"] != "neutral" or lab == "neutral")
             and _whose(x, p["text"], p["name"], p["known"], p["child"], p["label"], p["near"])]
     hits = [p for p in pool if p["emo"] == lab and p["score"] >= ms]
@@ -345,7 +346,7 @@ def _run_of(x, now):
 
 def _try_emo(x, now):
     found = _run_of(x, now)
-    if not found or now - _state["fired"].get(x["id"], 0) < float(x.get("cooldown") or 0):
+    if not found or not fired.ready("listener", x, None, now):
         return
     hits, pool = found
     lab, win = _emo_cfg(x)[:2]
@@ -362,7 +363,7 @@ def _try_emo(x, now):
     if x.get("prompt") and not _ask(x["prompt"], text, who, _context(now, around=win)):
         log(f"listener {x['id']}: the local model said no to {why}")
         return
-    _state["fired"][x["id"]] = now
+    fired.mark("listener", x, None, now)
     st["fired"] += 1
     st["last"] = time.strftime("%Y-%m-%d %H:%M:%S")
     try:

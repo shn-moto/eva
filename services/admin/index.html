@@ -1359,6 +1359,8 @@ function lsRender() {
     <span class="tg">Кому написать</span><select class="tg" data-k="to"><option value="">— выбери —</option>${
       [...new Set([...FAMILY, ...(x.to && !FAMILY.includes(x.to) ? [x.to] : [])])].map(n => `<option value="${esc(n)}"${n === x.to ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>
     <span>Пауза, с</span><input data-k="cooldown" type="number" min="0" value="${x.cooldown ?? 600}">
+    <span></span><span><label class="tog" title="У каждого свой отсчёт паузы: поздоровались с одним — с другим всё равно поздороваемся"><input type="checkbox" data-k="per_person"${x.per_person ? " checked" : ""}> для каждого человека отдельно</label>
+      <label class="tog" title="Не чаще раза в календарный день (вместе с паузой)"><input type="checkbox" data-k="daily"${x.daily ? " checked" : ""}> раз в день</label></span>
     <span class="full" style="margin-top:8px;font-weight:600">Проверить на фразе</span>
     <input class="full" id="ls-sample" placeholder="фраза, как её распознала бы Ева">
     <span></span><span><button class="btn" id="ls-test">Проверить</button> <button class="btn" id="ls-del" style="color:var(--danger)">Удалить слушателя</button> <span id="ls-res" class="help"></span></span>
@@ -2029,6 +2031,8 @@ function ewRender() {
     <span class="w-tg">Кому написать</span><select class="w-tg" data-k="to"><option value="">— выбери —</option>${
       [...new Set([...FAMILY, ...(x.to && !FAMILY.includes(x.to) ? [x.to] : [])])].map(n => `<option value="${esc(n)}"${n === x.to ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>
     <span>Пауза, с</span><input data-k="cooldown" type="number" min="0" value="${x.cooldown ?? 600}">
+    <span></span><span><label class="tog" title="У каждого свой отсчёт паузы: поздоровались с одним — с другим всё равно поздороваемся"><input type="checkbox" data-k="per_person"${x.per_person ? " checked" : ""}> для каждого человека отдельно</label>
+      <label class="tog" title="Не чаще раза в календарный день (вместе с паузой)"><input type="checkbox" data-k="daily"${x.daily ? " checked" : ""}> раз в день</label></span>
     <span class="full help">Для «движения» пауза — как часто срабатывать, пока движение идёт (событие «ещё движется» приходит раз в 10 с).
       «Команда Еве» получает камеру и время; кадр она может посмотреть сама. «Сказать», «Телеграм», «музыка» — без Claude.</span>
   </div><div class="lg">${lg ? "Последние срабатывания:" + lg : "Срабатываний за 14 дней нет."}</div>`;
