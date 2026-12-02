@@ -129,6 +129,17 @@ rtmp)
 -e MTX_HLS=no -e MTX_WEBRTC=no -e MTX_SRT=no -e MTX_API=yes -e MTX_APIADDRESS=127.0.0.1:9997 $image >/dev/null \
 && for i in \$(seq 30); do curl -sf localhost:$port/v3/paths/list >/dev/null && echo $name up && exit 0; sleep 1; done; echo $name NOT up; docker logs --tail 15 $name; exit 1"
     exit $? ;;
+go2rtc)
+    # no source of ours: go2rtc gives cameras that only speak their vendor's protocol (Xiaomi Mi Home:
+    # signed in once on its page, :1984) as rtsp://<hub>:8564/<name> for the eyes. 8564 / WebRTC 8566:
+    # 8554-8556 are the eyes' (GoPro preview) and mediamtx's. ~/eva-data/go2rtc/go2rtc.yaml keeps the
+    # streams and the Xiaomi sign-in (written by go2rtc itself; not in git)
+    image=alexxit/go2rtc:1.9.14; name=eva-go2rtc; port=1984
+    "${SSH[@]}" "mkdir -p ~/eva-data/go2rtc && [ -f ~/eva-data/go2rtc/go2rtc.yaml ] || printf 'api:\n  listen: \":1984\"\nrtsp:\n  listen: \":8564\"\nwebrtc:\n  listen: \":8566\"\nstreams: {}\n' > ~/eva-data/go2rtc/go2rtc.yaml; \
+docker rm -f $name >/dev/null 2>&1; docker pull -q $image >/dev/null; docker run -d --name $name --restart unless-stopped --network host \
+-v \$HOME/eva-data/go2rtc:/config -v /etc/localtime:/etc/localtime:ro $image >/dev/null \
+&& for i in \$(seq 30); do curl -sf localhost:$port/api >/dev/null && echo $name up && exit 0; sleep 1; done; echo $name NOT up; docker logs --tail 15 $name; exit 1"
+    exit $? ;;
 *) echo "unknown service $svc" >&2; exit 1 ;;
 esac
 
