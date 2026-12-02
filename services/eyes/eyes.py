@@ -197,9 +197,10 @@ def publish(ev):
 
 # ---- reading a camera: only the newest frame is kept, nothing decoded here ----
 class Reader(threading.Thread):
-    def __init__(self, url, fps):
+    def __init__(self, url, fps, open_s=5):
         super().__init__(daemon=True)
         self.url, self.fps, self.running = url, fps, True
+        self.open_s = float(open_s or 5)   # eyes.json open_s: how long to wait for a stream to open
         self.frame = None          # (ts, "jpg", bytes) or (ts, "bgr", ndarray)
         self.seq = 0
         self.error = None
@@ -278,7 +279,9 @@ class Reader(threading.Thread):
                 self.put("jpg", r.read())
 
     def _rtsp(self):
-        self._capture(self.url, open_ms=5000)
+        # open_s per camera: a stream through go2rtc (a Xiaomi camera) starts only when asked - its
+        # P2P link to the camera takes ~3 s before the first frame, and 5 s was given up on (2026-12-02)
+        self._capture(self.url, open_ms=int(self.open_s * 1000))
 
     def _gopro(self):
         """A GoPro (HERO9+, Open GoPro HTTP API) on its own Wi-Fi: gopro://10.5.5.9[?port=8554]. The camera
@@ -371,7 +374,7 @@ class Eye(threading.Thread):
         self.cam, self.g = cam, g
         self.id = cam["id"]
         self.running = True
-        self.reader = Reader(cam["url"], g.get("fps", 5))
+        self.reader = Reader(cam["url"], g.get("fps", 5), cam.get("open_s", 5))
         self.bg = None
         self.reduce = None
         self.size = None                 # (w, h) of the full frame
