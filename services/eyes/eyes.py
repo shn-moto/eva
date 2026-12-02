@@ -635,9 +635,9 @@ class Eye(threading.Thread):
                 k["asked_at"] = t
                 ok, jpg = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 92])
                 if ok:
-                    threading.Thread(target=self._identify, args=(ev, fid, jpg.tobytes(), k), daemon=True).start()
+                    threading.Thread(target=self._identify, args=(ev, fid, jpg.tobytes(), k, len(found)), daemon=True).start()
 
-    def _identify(self, ev, fid, jpg, track):
+    def _identify(self, ev, fid, jpg, track, faces=1):
         try:
             pid, name, sim = identify(jpg, float(self.g.get("id_threshold", 0.5)), float(self.g.get("id_floor", 0.45)))
         except Exception as e:
@@ -647,7 +647,7 @@ class Eye(threading.Thread):
         if fid:
             sql("UPDATE eye_faces SET person_id=%s, person=%s, similarity=%s WHERE id=%s", (pid, name, sim, fid))
         publish({"type": "face", "camera": self.id, "place": self.cam.get("name") or self.id, "event_id": ev.get("id"),
-                 "person": name, "similarity": sim})
+                 "person": name, "similarity": sim, "faces": faces})     # faces in that frame: «only one» scenarios
         # photolib's answer is the track's name now - "nobody" too: a name inherited wrongly is dropped
         track.update(name=name, pid=pid, sim=sim, named_at=time.time() if name else 0)
         if name:

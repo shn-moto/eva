@@ -2018,6 +2018,7 @@ function ewRender() {
     <span>Камера</span><select data-k="camera">${opts(cams, x.camera || "any")}</select>
     <span>Событие</span><select data-k="on">${opts(WON, x.on || "motion")}</select>
     <span class="w-person">Кто</span><input class="w-person" data-k="who" value="${esc(x.who && x.who !== "any" ? x.who : "")}" placeholder="имя как в photolib; пусто — любой узнанный">
+    <span class="w-person"></span><label class="tog w-person" title="Двое-трое в кадре — не срабатывает: поздоровается, когда человек окажется в кадре один"><input type="checkbox" data-k="alone"${x.alone ? " checked" : ""}> только если в кадре одно лицо</label>
     <span class="w-unknown">Неузнанных лиц</span><input class="w-unknown" data-k="unknown_count" type="number" min="1" value="${x.unknown_count || 2}">
     <span class="w-quiet">Тихо, мин</span><input class="w-quiet" data-k="quiet_min" type="number" min="1" value="${x.quiet_min || 10}">
     <span>Время суток</span><input data-k="hours" value="${esc(x.hours || "")}" placeholder="22:00-07:00 — только в это время; пусто — всегда">

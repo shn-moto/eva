@@ -22,7 +22,9 @@ A scenario:
      "action", "text", "to", "track", "trackUrl", "cooldown"  - as a listener's
      "per_person": true  - each recognised person has their own pause and their own «once an event»
                            (core/fired.py): Иван greeted does not keep Маша from it (2026-12-02)
-     "daily": true       - once a calendar day}
+     "daily": true       - once a calendar day
+     "alone": true       - "person" only when the frame had that one face: two greetings one after another
+                           for two people were too much (the user, 2026-12-02)}
 
 {camera} (its name), {who}, {time} in "text" are filled in. Every firing ends in a line
 "watcher <id>: ok: ..." / "error: ..." (eva_log) - the admin page shows them.
@@ -131,7 +133,7 @@ def on_event(ev):
             on = x.get("on")
             if on == "person" and who:
                 want = (x.get("who") or "any").strip().lower()
-                if want in ("", "any") or want in who.lower():
+                if (want in ("", "any") or want in who.lower()) and not (x.get("alone") and int(ev.get("faces") or 1) > 1):
                     e["fired"].add(mark)
                     _fire(x, ev, who, f"{who} в кадре: {place} (сходство {ev.get('similarity')})", person=who)
             elif on == "unknown" and not who and not e["named"] and e["unknown"] >= int(x.get("unknown_count") or 2):
