@@ -18,7 +18,7 @@ HUB_KEY=${HUB_KEY:?set HUB_KEY in deploy/local.env}
 HUB_KEY=${HUB_KEY/#\~/$HOME}
 SSH=(ssh -i "$HUB_KEY" -o ConnectTimeout=10 "$HOST")
 
-svc=${1:?service: stt | music | router | gpu-arbiter | admin | print | eyes | rtmp | gopro | wifi-sense | brain}
+svc=${1:?service: stt | music | router | gpu-arbiter | admin | print | eyes | rtmp | gopro | wifi-sense | brain | go2rtc}
 ref=${2:-origin/main}
 git fetch -q origin
 sha=$(git rev-parse --verify "$ref^{commit}")
