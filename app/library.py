@@ -121,7 +121,7 @@ def control(args, person):
 
 # ---- a film playing: its state, and the Station's ring as the TV's volume ----
 _FILM = {"at": 0.0, "st": None}
-RING_SCALE = 1.0      # TV volume units per percent of the ring (a click is 0.5 %)
+RING_SCALE = 2.0      # TV volume units per percent of the ring: a click (0.5 %) is one step, as on its remote
 
 
 def film():
