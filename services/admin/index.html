@@ -1815,7 +1815,7 @@ function eyRender() {
       r.textContent = p.ok ? `кадр есть: ${p.size[0]}×${p.size[1]}, ${p.kind}` : "нет: " + (p.error || p.detail || "");
     };
     const live = el.querySelector(".live");
-    live.querySelector("img").onclick = live.querySelector(".max").onclick = () => eyBig(live);
+    live.querySelector("img").onclick = live.querySelector(".max").onclick = () => eyMax(live);
     el.querySelector("[data-a=del]").onclick = () => {
       if (!confirm(`Убрать камеру «${c.name || c.id}»? Журнал её событий останется. (Сохранить — чтобы применить)`)) return;
       EY.cams.splice(+el.dataset.i, 1); eyRender();
@@ -1823,14 +1823,14 @@ function eyRender() {
   });
   eyStates(); eyFrames();
 }
-function eyBig(live) {
+function eyMax(live) {
   // one camera over the whole window; the picture keeps coming, Esc or a click brings it back
   const on = !live.classList.contains("big");
   document.querySelectorAll("#ey-cams .live.big").forEach(x => x.classList.remove("big"));
   live.classList.toggle("big", on);
   live.querySelector(".max").textContent = on ? "✕" : "⤢";
 }
-document.addEventListener("keydown", e => { const b = document.querySelector("#ey-cams .live.big"); if (e.key === "Escape" && b) { e.stopPropagation(); eyBig(b); } }, true);
+document.addEventListener("keydown", e => { const b = document.querySelector("#ey-cams .live.big"); if (e.key === "Escape" && b) { e.stopPropagation(); eyMax(b); } }, true);
 function eyGone(c) {
   // inactive: switched off, or the eyes do not see it; a camera not saved yet is always shown
   const st = EY.state[c.id];
