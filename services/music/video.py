@@ -396,7 +396,11 @@ def renderers(wait=3.0):
             continue
         name = (re.search(r"<friendlyName>(.*?)</friendlyName>", x) or [None, loc])[1]
         out.append({"name": html.unescape(name), "url": loc})
+        SEEN[html.unescape(name)] = loc
     return out
+
+
+SEEN = {}    # name -> the description url it last answered from: the TV answers SSDP only now and then
 
 
 _desc = {}
@@ -457,7 +461,14 @@ def _renderer(url=None):
         return r
     except (OSError, AttributeError) as e:
         err(f"renderer {r}: {e}; looking for it again")
-    found = renderers()
+    found = renderers() or renderers(5.0)
+    if not found and saved.get("name") in SEEN and SEEN[saved["name"]] != r:
+        # SSDP missed it (one answer of two, 2026-12-02): where it was seen last, if it answers there
+        try:
+            _control(SEEN[saved["name"]])
+            found = [{"name": saved["name"], "url": SEEN[saved["name"]]}]
+        except (OSError, AttributeError):
+            pass
     named = [x for x in found if saved.get("name") and x["name"] == saved["name"]]
     pick = named[0] if named else (found[0] if len(found) == 1 else None)
     if not pick:
