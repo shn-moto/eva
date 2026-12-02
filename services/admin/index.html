@@ -322,6 +322,12 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 #ey-cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; padding: 12px 14px;
   overflow: auto; flex: 1; min-height: 0; align-content: start; }
 #ey-cams[hidden], #ey-log[hidden] { display: none; }
+.ey-cam.gone { display: none; }
+.ey-cam .live .max { position: absolute; right: 6px; top: 6px; border: 0; border-radius: 5px; background: rgba(0,0,0,.55); color: #fff;
+  font-size: 16px; line-height: 1; padding: 5px 7px; cursor: pointer; }
+.ey-cam .live img { cursor: zoom-in; }
+.ey-cam .live.big { position: fixed; inset: 0; z-index: 62; aspect-ratio: auto; }
+.ey-cam .live.big img { cursor: zoom-out; }
 .ey-cam { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
 .ey-cam .live { position: relative; aspect-ratio: 4 / 3; background: #000; }
 .ey-cam .live img { width: 100%; height: 100%; object-fit: contain; display: block; }
@@ -455,6 +461,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <div class="bar"><span class="title">Глаза</span><span class="sub" id="ey-sub">камеры: движение, лица, кто это (по базе лиц photolib)</span>
       <label class="tog" title="Выключено: камеры только показывают картинку — ни событий, ни лиц, ни сценариев"><input type="checkbox" id="ey-motion-on"> движение</label>
       <label class="tog" title="Искать лица и узнавать по базе photolib"><input type="checkbox" id="ey-faces-on"> лица</label>
+      <label class="tog" title="Не показывать выключенные камеры и те, с которыми нет связи"><input type="checkbox" id="ey-hide"> скрыть неактивные</label><span class="help" id="ey-hidden"></span>
       <span style="flex:1"></span><button class="btn" id="ey-add">Добавить камеру</button><button class="btn primary" id="ey-save">Сохранить</button>
       <button class="btn" id="ey-close">Закрыть</button></div>
     <div class="bar"><button class="btn on" id="ey-tc">Камеры</button><button class="btn" id="ey-tj">Журнал</button><button class="btn" id="ey-tw">Сценарии</button>
@@ -1781,7 +1788,7 @@ function eyRender() {
   $("#ey-cams").innerHTML = EY.cams.map((c, i) => {
     const s = eyStatus(c.id);
     return `<div class="ey-cam" data-i="${i}">
-      <div class="live"><img data-id="${esc(c.id)}" alt=""><span class="st ${s.cls}">${esc(s.txt)}</span></div>
+      <div class="live"><img data-id="${esc(c.id)}" alt="" title="Развернуть на всё окно (Esc — назад)"><span class="st ${s.cls}">${esc(s.txt)}</span><button class="max" title="Развернуть на всё окно (Esc — назад)">⤢</button></div>
       <div class="hb" title="Здоровье камеры — нажми, чтобы открыть журнал сбоев"><i></i><span></span></div>
       <div class="form">
         <span>Название</span><input type="text" data-k="name" value="${esc(c.name)}" placeholder="кабинет, детская, зал">
@@ -1807,6 +1814,8 @@ function eyRender() {
       const p = await api("/api/eyes/live/probe?url=" + encodeURIComponent(c.url)).catch(e => ({ error: e.message }));
       r.textContent = p.ok ? `кадр есть: ${p.size[0]}×${p.size[1]}, ${p.kind}` : "нет: " + (p.error || p.detail || "");
     };
+    const live = el.querySelector(".live");
+    live.querySelector("img").onclick = live.querySelector(".max").onclick = () => eyBig(live);
     el.querySelector("[data-a=del]").onclick = () => {
       if (!confirm(`Убрать камеру «${c.name || c.id}»? Журнал её событий останется. (Сохранить — чтобы применить)`)) return;
       EY.cams.splice(+el.dataset.i, 1); eyRender();
@@ -1814,9 +1823,25 @@ function eyRender() {
   });
   eyStates(); eyFrames();
 }
+function eyBig(live) {
+  // one camera over the whole window; the picture keeps coming, Esc or a click brings it back
+  const on = !live.classList.contains("big");
+  document.querySelectorAll("#ey-cams .live.big").forEach(x => x.classList.remove("big"));
+  live.classList.toggle("big", on);
+  live.querySelector(".max").textContent = on ? "✕" : "⤢";
+}
+document.addEventListener("keydown", e => { const b = document.querySelector("#ey-cams .live.big"); if (e.key === "Escape" && b) { e.stopPropagation(); eyBig(b); } }, true);
+function eyGone(c) {
+  // inactive: switched off, or the eyes do not see it; a camera not saved yet is always shown
+  const st = EY.state[c.id];
+  return !!c.saved && (c.on === false || (EY.polled && (!st || st.off || !st.online)));
+}
 function eyStates() {
+  let hidden = 0;
   document.querySelectorAll("#ey-cams .ey-cam").forEach(el => {
     const c = EY.cams[+el.dataset.i]; if (!c) return;
+    const gone = $("#ey-hide").checked && eyGone(c) && !el.querySelector(".live.big");
+    el.classList.toggle("gone", gone); hidden += gone;
     const s = eyStatus(c.id), st = el.querySelector(".st"), live = EY.state[c.id];
     st.className = "st " + s.cls; st.textContent = s.txt;
     // the health strip (eyes.py Eye.health): green / yellow / red, off - grey
@@ -1825,6 +1850,7 @@ function eyStates() {
     hb.onclick = () => eyHealthLog(c);
     el.querySelector("[data-now]").textContent = live && live.online ? `сейчас ${(live.motion * 100).toFixed(1)}%` : "";
   });
+  $("#ey-hidden").textContent = hidden ? `скрыто: ${hidden}` : "";
 }
 function eyFrames() {
   // each live picture asks for the next one after it arrives: ~2 frames a second, no pile-up
@@ -1847,7 +1873,7 @@ async function eyPoll() {
   clearTimeout(EY.timer);
   if ($("#ey").hidden) return;
   const r = await api("/api/eyes/live/cameras").catch(() => ({ cameras: [] }));
-  EY.state = Object.fromEntries((r.cameras || []).map(c => [c.id, c]));
+  EY.state = Object.fromEntries((r.cameras || []).map(c => [c.id, c])); EY.polled = true;
   eyStates(); eyFrames();
   EY.timer = setTimeout(eyPoll, 1500);
 }
@@ -1892,7 +1918,7 @@ function eyShift(n) {
 $("#ey-prev").onclick = () => eyShift(-1); $("#ey-next").onclick = () => eyShift(1);
 $("#ey-day").onchange = eyLog; $("#ey-cam").onchange = eyLog; $("#ey-people").onchange = eyLog;
 $("#ey-open").onclick = async () => {
-  $("#ey").hidden = false;
+  $("#ey").hidden = false; EY.polled = false;
   const conf = await api("/api/eyes/cameras").catch(() => ({ cameras: [] }));
   EY.rev = conf.rev;
   EY.cams = conf.cameras.map(c => ({ ...c, saved: true }));
@@ -1902,6 +1928,8 @@ $("#ey-open").onclick = async () => {
   EW.loaded = false;
   eyRender(); eyPoll(); eyTab(EY.tab || "c");
 };
+$("#ey-hide").checked = localStorage.eyHide !== "0";
+$("#ey-hide").onchange = () => { localStorage.eyHide = $("#ey-hide").checked ? "1" : "0"; eyStates(); };
 $("#ey-add").onclick = () => {
   let n = EY.cams.length + 1; while (EY.cams.some(c => c.id === "cam" + n)) n++;
   EY.cams.push({ id: "cam" + n, name: "", url: "", on: true, watch: true, motion: 0.01, faces: true }); eyRender();
