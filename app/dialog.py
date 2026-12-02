@@ -599,6 +599,11 @@ def on_phrase(item):
         hub_ear.mark_echo(item, flag="noise")
         ui({"type": "hear", "state": "ignored", "text": text})
         return
+    if item.get("muted") and NAME.search(text) and film_command(re.findall(r"\w+", text.lower()), item):
+        # a film on the TV: the whole phrase's direction is the TV's (its sound under his voice), so
+        # «Ева, стоп» was dropped as the TV's own (2026-12-02 19:41); her name with a film command passes
+        _remember_command(text, item)
+        return
     if item.get("muted") and not (NAME.search(text) and (item.get("speaker") or {}).get("known")):
         # from a muted place (the «Места» page: "mute" - the TV; or outside the "only" places):
         # no listeners, no router, nothing to learn (a Polish cartoon, 2026-11-26). Her name
@@ -642,7 +647,7 @@ def on_phrase(item):
             else:
                 _listen_finish("his phrase ended")
             return
-    if music_command(words, item):
+    if music_command(words, item) or film_command(words, item):
         _remember_command(text, item)
         return
     named = bool(NAME.search(text))
@@ -1063,6 +1068,48 @@ def music_command(words, item, addressed=False):
             ui({"type": "hear", "state": "called", "text": " ".join(words)})
             return True
     return False
+
+
+FILM_VOLUME_STEP = profile.tune("dialog.film_volume_step", 5)    # the TV's volume units per «громче» / «тише»
+
+
+def film_command(words, item, addressed=False):
+    """«Ева, стоп / пауза / продолжи / дальше / громче / тише» while a film plays on the TV - the
+    same words as over the music, with her name (or just called). The bare «стоп» was dropped as
+    "nothing to stop" and «громче» moved her speakers, not the film (2026-12-02). True if it was one."""
+    if music.PLAYER.active() or VOICE.speaking():
+        return False
+    if len(words) == 1 and FUSED_STOP.match(words[0]):
+        words = ["ева", "стоп"]
+    named = any(NAME.fullmatch(w) for w in words)
+    if not (named or addressed or time.time() < state["called_until"]):
+        return False
+    core = [w for w in words if not (NAME.fullmatch(w) or w in MUSIC_FILLER or w in FILM_FILLER)]
+    if not 1 <= len(core) <= 3:
+        return False
+    action = next((a for keys, a in MUSIC_WORDS if any(w in keys for w in core)), None)
+    if not action:
+        return False
+    import library
+    if not library.film():
+        return False
+    if state.get("film_cmd") == action and time.time() - state.get("film_cmd_at", 0) < MUSIC_CMD_ONCE:
+        log(f"film command again: {' '.join(core)!r} -> {action} (ignored)")
+        return True
+    state.update(film_cmd=action, film_cmd_at=time.time(), called_until=0.0)
+    ui({"type": "hear", "state": "called", "text": " ".join(core)})
+    to = None
+    if action in ("louder", "quieter"):
+        action, to = "volume", f"{FILM_VOLUME_STEP if action == 'louder' else -FILM_VOLUME_STEP:+d}"
+    try:
+        r = library.film_control(action, to)
+        log(f"film command: {' '.join(core)!r} -> {action} {to or ''}: {r.get('error') or r.get('volume', r.get('state'))}")
+    except (OSError, ValueError) as e:
+        log(f"film command {action}: {e}")
+    return True
+
+
+FILM_FILLER = {"фильм", "фильма", "кино", "мультик", "видео", "серию", "серия", "звук", "сделай", "поставь", "на"}
 
 
 def attention_until():

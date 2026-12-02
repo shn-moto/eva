@@ -142,6 +142,8 @@ if __name__ == "__main__":
     # the TV does not keep showing the player
     body.start()
     body.post("/music", {"cmd": "STOP"})
+    import library
+    library.ring_to_tv()               # while a film plays the volume ring turns the TV
     # on the hub (the container) the ear's utterances come straight from the hub's
     # ear; on the Station the ear posts them to /utterance as before
     if os.environ.get("EVA_HEAR_EVENTS"):

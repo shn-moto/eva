@@ -406,26 +406,41 @@ SEEN = {}    # name -> the description url it last answered from: the TV answers
 _desc = {}
 
 
-def _control(desc_url):
-    """The renderer's AVTransport control url, read from its description."""
-    if desc_url not in _desc:
+def _control(desc_url, svc="AVTransport"):
+    """The renderer's control url of a service (AVTransport, RenderingControl), from its description."""
+    if (desc_url, svc) not in _desc:
         x = urllib.request.urlopen(desc_url, timeout=5).read().decode(errors="replace")
-        for svc in re.findall(r"<service>(.*?)</service>", x, re.S):
-            if "AVTransport" in svc:
-                c = re.search(r"<controlURL>(.*?)</controlURL>", svc).group(1).strip()
-                _desc[desc_url] = urllib.parse.urljoin(desc_url, c)
-    return _desc[desc_url]
+        for block in re.findall(r"<service>(.*?)</service>", x, re.S):
+            m = re.search(r"<serviceType>urn:schemas-upnp-org:service:(\w+):", block)
+            c = re.search(r"<controlURL>(.*?)</controlURL>", block)
+            if m and c:
+                _desc[(desc_url, m.group(1))] = urllib.parse.urljoin(desc_url, c.group(1).strip())
+    return _desc[(desc_url, svc)]
 
 
-def soap(desc_url, action, args=""):
+def soap(desc_url, action, args="", svc="AVTransport"):
     body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
             's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
-            f'<u:{action} xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID>{args}'
+            f'<u:{action} xmlns:u="urn:schemas-upnp-org:service:{svc}:1"><InstanceID>0</InstanceID>{args}'
             f'</u:{action}></s:Body></s:Envelope>')
-    req = urllib.request.Request(_control(desc_url), data=body.encode(), headers={
-        "Content-Type": 'text/xml; charset="utf-8"', "SOAPACTION": f'"urn:schemas-upnp-org:service:AVTransport:1#{action}"'})
+    req = urllib.request.Request(_control(desc_url, svc), data=body.encode(), headers={
+        "Content-Type": 'text/xml; charset="utf-8"', "SOAPACTION": f'"urn:schemas-upnp-org:service:{svc}:1#{action}"'})
     with urllib.request.urlopen(req, timeout=10) as r:
         return r.read().decode(errors="replace")
+
+
+def volume(desc_url, to):
+    """The TV's own volume (RenderingControl): "+5" / "-5" a step, "30" a level. -> the level now.
+    A film's sound is the TV's: the Station's ring and «громче» moved only her speakers (2026-12-02)."""
+    cur = int(_tag(soap(desc_url, "GetVolume", "<Channel>Master</Channel>", "RenderingControl"),
+                   "CurrentVolume") or 0)
+    to = str(to).strip()
+    new = cur + int(float(to)) if to[:1] in "+-" else int(float(to))
+    new = max(0, min(100, new))
+    if new != cur:
+        soap(desc_url, "SetVolume", f"<Channel>Master</Channel><DesiredVolume>{new}</DesiredVolume>",
+             "RenderingControl")
+    return new
 
 
 def _tag(x, n):
@@ -456,10 +471,11 @@ def _renderer(url=None):
     if not r:
         raise ValueError("не выбран DLNA-плеер (админка, «Ресурсы»)")
     try:
-        _desc.pop(r, None)            # the description is read anew: a reachable TV answers it
+        for k in [k for k in _desc if k[0] == r]:
+            _desc.pop(k)              # the description is read anew: a reachable TV answers it
         _control(r)
         return r
-    except (OSError, AttributeError) as e:
+    except (OSError, AttributeError, KeyError) as e:
         err(f"renderer {r}: {e}; looking for it again")
     found = renderers() or renderers(5.0)
     if not found and saved.get("name") in SEEN and SEEN[saved["name"]] != r:
@@ -467,7 +483,7 @@ def _renderer(url=None):
         try:
             _control(SEEN[saved["name"]])
             found = [{"name": saved["name"], "url": SEEN[saved["name"]]}]
-        except (OSError, AttributeError):
+        except (OSError, AttributeError, KeyError):
             pass
     named = [x for x in found if saved.get("name") and x["name"] == saved["name"]]
     pick = named[0] if named else (found[0] if len(found) == 1 else None)
@@ -557,6 +573,8 @@ def control(action, to=None):
             if not 0 <= i < len(S["queue"]):
                 return {"error": "дальше в очереди ничего нет" if action == "next" else "это первое видео"}
             _start(i)
+        elif action == "volume" and to:
+            return dict(state(), volume=volume(S["renderer"], to))
         elif action == "seek" and to:
             soap(S["renderer"], "Seek", f"<Unit>REL_TIME</Unit><Target>{to}</Target>")
         else:
@@ -651,7 +669,7 @@ def route(h, path, q):
             return h._json(200, control(q.get("action", ""), q.get("to"))) or True
         if path == "/dlna/state":
             return h._json(200, state()) or True
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError, KeyError) as e:
         err(f"{path} {q}: {e!r}")
         return h._json(400, {"error": str(e)[:300]}) or True
     return False

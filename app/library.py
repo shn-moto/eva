@@ -117,3 +117,76 @@ def control(args, person):
     return (f"{r.get('title')}: {'пауза' if r.get('state') == 'paused' else r.get('state')}, {m // 60}:{m % 60:02d}:{s:02d}"
             + (f" из {r['dur'] // 3600}:{r['dur'] % 3600 // 60:02d}:{r['dur'] % 60:02d}" if r.get("dur") else "")
             + (f", серия {r['index']} из {r['count']}" if r["count"] > 1 else ""))
+
+
+# ---- a film playing: its state, and the Station's ring as the TV's volume ----
+_FILM = {"at": 0.0, "st": None}
+RING_SCALE = 1.0      # TV volume units per percent of the ring (a click is 0.5 %)
+
+
+def film():
+    """The film on the TV now ({"state", "title", ...}) or None; asked at most once in 2 s."""
+    import time
+    if time.time() - _FILM["at"] > 2:
+        try:
+            st = _get("/dlna/state", 2)
+        except (OSError, ValueError):
+            st = None
+        _FILM.update(at=time.time(), st=st if st and st.get("count") and st.get("state") != "idle" else None)
+    return _FILM["st"]
+
+
+def film_control(action, to=None):
+    """-> the service's answer (dict); the cached state is dropped - a stop ends the film."""
+    q = f"&to={urllib.parse.quote(str(to))}" if to is not None else ""
+    _FILM["at"] = 0.0
+    return _get(f"/dlna/control?action={action}{q}", 15)
+
+
+def ring_to_tv():
+    """While a film plays the Station's volume ring turns the TV: the film's sound is the TV's own,
+    and the ring moved only her speakers - the film could not be made quieter (2026-12-02). The
+    Station's level is put back after the turn, so her voice stays as it was."""
+    import threading
+    import time
+    from core import body, speech
+    from core.util import log
+    R = {"base": None, "acc": 0.0, "last": 0.0, "restoring": None, "prev": None}
+    lock = threading.Lock()
+
+    def on_volume(ev):
+        pct = ev.get("pct")
+        if pct is None:
+            return
+        with lock:
+            prev, R["prev"] = R["prev"], pct
+            if R["restoring"] is not None and abs(pct - R["restoring"]) < 0.01:
+                R["restoring"] = None
+                return
+            if prev is None or not film():
+                return
+            if R["base"] is None:
+                R["base"] = prev
+            R["acc"] += (pct - prev) * RING_SCALE
+            R["last"] = time.time()
+
+    def flush():
+        while True:
+            time.sleep(0.3)
+            with lock:
+                step = int(R["acc"])
+                R["acc"] -= step
+                done = R["base"] is not None and time.time() - R["last"] > 1.5
+                base = R["base"] if done else None
+                if done:
+                    R.update(base=None, acc=0.0, restoring=base)
+            if step:
+                try:
+                    r = film_control("volume", f"{step:+d}")
+                    log(f"ring -> the TV's volume {step:+d}: {r.get('volume', r.get('error'))}")
+                except (OSError, ValueError) as e:
+                    log(f"ring -> the TV: {e}")
+            if base is not None:
+                speech.volume_set(base, show=False)
+    body.on("volume", on_volume)
+    threading.Thread(target=flush, daemon=True, name="ring-tv").start()
