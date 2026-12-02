@@ -290,6 +290,9 @@ def serve_remux(h, tok):
         return h._json(404, {"error": "нет такого файла"})
     dur = duration(p)
     start, ts_hdr = 0.0, None
+    # ?t=<s>: a film resumed after our own pause starts there (control: the TV pauses no live stream)
+    t0 = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("t", ["0"])[0]
+    start = float(t0) if re.fullmatch(r"\d+(\.\d+)?", t0) else 0.0
     m = re.search(r"npt=([\d.:]+)-", h.headers.get("TimeSeekRange.dlna.org", ""))
     if m:
         v = m.group(1)
@@ -504,9 +507,11 @@ def _renderer(url=None):
     return pick["url"]
 
 
-def _start(i):
+def _start(i, at=0.0):
     p = S["queue"][i]
     url = file_url(p, S["renderer"])
+    if at and "/video/t/" in url:
+        url += f"?t={at:.0f}"
     title = os.path.splitext(os.path.basename(p))[0]
     remux = "/video/t/" in url
     mime = TS_MIME if remux else MIME.get(os.path.splitext(p)[1].lower(), "video/x-matroska")
@@ -524,8 +529,8 @@ def _start(i):
         pass
     soap(S["renderer"], "SetAVTransportURI", f"<CurrentURI>{escape(url)}</CurrentURI><CurrentURIMetaData>{escape(didl)}</CurrentURIMetaData>")
     soap(S["renderer"], "Play", "<Speed>1</Speed>")
-    S.update(index=i, state="starting", pos=0.0, dur=duration(p), seen_play=False, stopped_by_us=False, at=time.time(),
-             base=0.0)
+    S.update(index=i, state="starting", pos=float(at or 0), dur=duration(p), seen_play=False, stopped_by_us=False,
+             at=time.time(), base=float(at or 0), held=None)
     err(f"play {i + 1}/{len(S['queue'])}: {p}")
 
 
@@ -561,10 +566,26 @@ def control(action, to=None):
         if not S["renderer"] or not S["queue"]:
             return {"error": "видео не играет"}
         if action == "pause":
-            soap(S["renderer"], "Pause")
+            if S.get("held") is not None:
+                return state()
+            try:
+                soap(S["renderer"], "Pause")
+            except OSError as e:
+                # the TV answers 501 "Action Failed" to Pause on the live remuxed stream, though it lists
+                # Pause (2026-12-02): our own pause - the place kept, the TV stopped, resume starts there
+                if "/video/t/" not in file_url(S["queue"][S["index"]], S["renderer"]):
+                    raise
+                err(f"pause: {e}; stopped at {S['pos']:.0f} s instead")
+                S.update(stopped_by_us=True, held=S["pos"])
+                soap(S["renderer"], "Stop")
+                S["state"] = "paused"
         elif action == "resume":
-            soap(S["renderer"], "Play", "<Speed>1</Speed>")
+            if S.get("held") is not None:
+                _start(S["index"], at=max(0.0, S["held"] - 3))
+            else:
+                soap(S["renderer"], "Play", "<Speed>1</Speed>")
         elif action == "stop":
+            S["held"] = None
             S["stopped_by_us"] = True
             soap(S["renderer"], "Stop")
             S.update(queue=[], state="idle")
