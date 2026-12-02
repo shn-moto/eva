@@ -443,10 +443,38 @@ _slock = threading.Lock()
 
 
 def _renderer(url=None):
-    r = url or (settings().get("renderer") or {}).get("url")
+    """The renderer to play on, reachable now. The TV's address is not fixed: the router keeps only
+    16 static leases over a reboot and the TV came back elsewhere - every film was a 400 "Host is
+    unreachable" (2026-12-02). An unreachable saved address is looked up again by SSDP under the
+    same name (or the only renderer answering) and the settings are corrected."""
+    saved = settings().get("renderer") or {}
+    r = url or saved.get("url")
     if not r:
         raise ValueError("не выбран DLNA-плеер (админка, «Ресурсы»)")
-    return r
+    try:
+        _desc.pop(r, None)            # the description is read anew: a reachable TV answers it
+        _control(r)
+        return r
+    except (OSError, AttributeError) as e:
+        err(f"renderer {r}: {e}; looking for it again")
+    found = renderers()
+    named = [x for x in found if saved.get("name") and x["name"] == saved["name"]]
+    pick = named[0] if named else (found[0] if len(found) == 1 else None)
+    if not pick:
+        raise ValueError(f"телевизор ({saved.get('name') or r}) не отвечает в сети - он включён?"
+                         + (f" Отвечают: {', '.join(x['name'] for x in found)}" if found else ""))
+    err(f"renderer moved: {r} -> {pick['url']}")
+    if not url:
+        try:
+            s = settings()
+            s["renderer"] = {"name": pick["name"], "url": pick["url"]}
+            tmp = SETTINGS + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fo:
+                json.dump(s, fo, ensure_ascii=False)
+            os.replace(tmp, SETTINGS)
+        except OSError as e:
+            err(f"settings: {e}")
+    return pick["url"]
 
 
 def _start(i):
@@ -491,7 +519,13 @@ def play(path, all_=False, renderer=None):
         if not q:
             raise ValueError("в папке нет видео")
         S.update(renderer=_renderer(renderer), queue=q)
-        _start(i)
+        try:
+            _start(i)
+        except OSError:
+            # a failed start leaves no queue: the watch polled a dead address every 3 s for
+            # a day (15k log lines, 2026-12-02)
+            S.update(queue=[], state="idle")
+            raise
     return state()
 
 
@@ -539,8 +573,12 @@ def watch():
                 st = _tag(soap(S["renderer"], "GetTransportInfo"), "CurrentTransportState") or "?"
                 pi = soap(S["renderer"], "GetPositionInfo")
             except OSError as e:
-                err(f"renderer: {e}")
+                S["fails"] = S.get("fails", 0) + 1
+                if S["fails"] >= 20:            # a minute without the TV: it is off, the queue ends
+                    err(f"renderer gone: {e}; the queue ends")
+                    S.update(queue=[], state="idle", fails=0)
                 continue
+            S["fails"] = 0
             pos = _secs(_tag(pi, "RelTime"))
             if S["base"] and pos < S["base"] - 5:
                 pos += S["base"]          # a remuxed stream started at a seek point counts from there
