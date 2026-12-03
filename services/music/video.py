@@ -574,6 +574,7 @@ def play(path, all_=False, renderer=None):
             q, i = [p], 0
         if not q:
             raise ValueError("в папке нет видео")
+        CHOSEN.clear()          # a film started anew plays its usual track (Russian), not the one picked last time
         S.update(renderer=_renderer(renderer), queue=q)
         try:
             _start(i)
