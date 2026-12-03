@@ -518,7 +518,10 @@ def _start(i, at=0.0):
     remux = "/video/t/" in url
     mime = TS_MIME if remux else MIME.get(os.path.splitext(p)[1].lower(), "video/x-matroska")
     # time seek declared for the remuxed stream (DLNA.ORG_OP=10): «перемотай» comes as npt=
-    pinfo = f"http-get:*:{mime}:" + ("DLNA.ORG_OP=10;DLNA.ORG_CI=1" if remux else "*")
+    # the flags too (streaming, background, connection stalling, DLNA 1.5): without them in the
+    # metadata the TV refused Pause (501) on the live stream and its remote paused nothing (2026-12-03)
+    pinfo = f"http-get:*:{mime}:" + ("DLNA.ORG_PN=MPEG_TS_HD_NA_ISO;DLNA.ORG_OP=10;DLNA.ORG_CI=1;"
+                                     "DLNA.ORG_FLAGS=01700000000000000000000000000000" if remux else "*")
     didl = (f'<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" '
             f'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1" parentID="0" restricted="1">'
             f'<dc:title>{escape(title)}</dc:title><upnp:class>object.item.videoItem.movie</upnp:class>'
