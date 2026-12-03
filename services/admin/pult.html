@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0d0f14">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/pult.webmanifest">
+<title>Пульт</title>
+<style>
+/* The film's remote (todo 2): every button goes to the server (services/music/video.py), not to the TV:
+   the TV's own player pauses and seeks no live remuxed stream (501 / 710, 2026-12-03). */
+:root { --bg:#0d0f14; --card:#171a22; --key:#222633; --key2:#2c3142; --txt:#e8eaf0; --dim:#8a90a2; --acc:#4f8cff; --red:#e5484d; }
+* { box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none; }
+html, body { margin:0; height:100%; background:var(--bg); color:var(--txt);
+  font:16px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow:hidden; touch-action:manipulation; }
+main { height:100dvh; display:flex; flex-direction:column; gap:14px;
+  padding:max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+header { display:flex; align-items:flex-start; gap:10px; }
+#title { flex:1; font-size:20px; font-weight:600; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+#fs { background:none; border:0; color:var(--dim); font-size:22px; padding:2px 4px; }
+#sub { color:var(--dim); font-size:14px; margin-top:-8px; min-height:18px; }
+.card { background:var(--card); border-radius:18px; padding:16px; }
+#bar { position:relative; height:34px; touch-action:none; }
+#track { position:absolute; left:0; right:0; top:14px; height:6px; border-radius:3px; background:var(--key2); }
+#fill { position:absolute; left:0; top:14px; height:6px; border-radius:3px; background:var(--acc); width:0; }
+#knob { position:absolute; top:7px; width:20px; height:20px; margin-left:-10px; border-radius:50%; background:#fff; left:0; }
+#times { display:flex; justify-content:space-between; color:var(--dim); font-variant-numeric:tabular-nums; font-size:15px; }
+#times b { color:var(--txt); font-weight:600; }
+.row { display:grid; gap:10px; }
+.r5 { grid-template-columns:repeat(5, 1fr); }
+.r3 { grid-template-columns:1fr 1.2fr 1fr; }
+button.k { background:var(--key); color:var(--txt); border:0; border-radius:16px; min-height:64px; font-size:17px; font-weight:500; }
+button.k:active { background:var(--key2); transform:scale(.97); }
+button.k small { display:block; font-size:12px; color:var(--dim); font-weight:400; }
+button.big { font-size:34px; background:var(--acc); }
+button.big:active { background:#3d74e0; }
+button.stop { color:var(--red); }
+#vol { display:flex; align-items:center; gap:10px; }
+#vol button { flex:0 0 64px; }
+#vnum { flex:1; text-align:center; font-size:28px; font-weight:600; font-variant-numeric:tabular-nums; }
+#vnum small { display:block; font-size:12px; color:var(--dim); font-weight:400; }
+#audio { width:100%; text-align:left; padding:0 16px; }
+.grow { flex:1; }
+#note { position:fixed; left:16px; right:16px; bottom:max(20px, env(safe-area-inset-bottom)); background:#2a2f3d; border-radius:12px;
+  padding:12px 14px; font-size:15px; opacity:0; transition:opacity .25s; pointer-events:none; }
+#note.on { opacity:1; }
+#idle { display:none; flex:1; align-items:center; justify-content:center; text-align:center; color:var(--dim); font-size:18px; }
+body.idle #idle { display:flex; } body.idle .live { display:none; }
+button[disabled] { opacity:.35; }
+</style>
+</head>
+<body class="idle">
+<main>
+  <header><div id="title">Пульт</div><button id="fs" title="Во весь экран">⛶</button></header>
+  <div id="sub"></div>
+  <div id="idle">Сейчас ничего не идёт.<br>Включи фильм голосом — страница оживёт сама.</div>
+  <div class="card live">
+    <div id="bar"><div id="track"></div><div id="fill"></div><div id="knob"></div></div>
+    <div id="times"><b id="pos">0:00:00</b><span id="dur">0:00:00</span></div>
+  </div>
+  <div class="row r5 live">
+    <button class="k" data-a="seek" data-to="-300">⏪<small>5 мин</small></button>
+    <button class="k" data-a="seek" data-to="-30">⏪<small>30 с</small></button>
+    <button class="k big" id="pp" data-a="toggle">⏸</button>
+    <button class="k" data-a="seek" data-to="+30">⏩<small>30 с</small></button>
+    <button class="k" data-a="seek" data-to="+300">⏩<small>5 мин</small></button>
+  </div>
+  <div class="card live" id="vol">
+    <button class="k" data-a="volume" data-to="-5">−5</button>
+    <button class="k" data-a="volume" data-to="-1">−</button>
+    <div id="vnum">–<small>громкость</small></div>
+    <button class="k" data-a="volume" data-to="+1">+</button>
+    <button class="k" data-a="volume" data-to="+5">+5</button>
+  </div>
+  <button class="k live" id="audio" data-a="audio">🎧 <span id="aud">дорожка</span></button>
+  <div class="grow"></div>
+  <div class="row r3 live">
+    <button class="k" id="prev" data-a="previous">⏮<small>серия</small></button>
+    <button class="k stop" data-a="stop">⏹ Стоп</button>
+    <button class="k" id="next" data-a="next">⏭<small>серия</small></button>
+  </div>
+</main>
+<div id="note"></div>
+<script>
+const $ = id => document.getElementById(id);
+let S = null, busy = false, drag = null, noteT = 0;
+const hms = t => { t = Math.max(0, Math.round(t || 0)); return `${Math.floor(t / 3600)}:${String(Math.floor(t % 3600 / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
+
+function note(t) { const n = $("note"); n.textContent = t; n.classList.add("on"); clearTimeout(noteT); noteT = setTimeout(() => n.classList.remove("on"), 2500); }
+
+function show(s) {
+  S = s;
+  const live = s && s.count > 0;
+  document.body.classList.toggle("idle", !live);
+  if (!live) { $("title").textContent = "Пульт"; $("sub").textContent = ""; return; }
+  $("title").textContent = s.title || "";
+  const st = { playing: "идёт", paused: "пауза", starting: "запускается…" }[s.state] || s.state;
+  $("sub").textContent = st + (s.count > 1 ? ` · серия ${s.index} из ${s.count}` : "");
+  $("pp").textContent = s.state === "paused" ? "▶️" : "⏸";
+  if (!drag) setPos(s.pos);
+  $("dur").textContent = hms(s.dur);
+  $("vnum").firstChild.textContent = s.volume == null ? "–" : s.volume;
+  $("audio").style.display = s.tracks > 1 ? "" : "none";
+  $("aud").textContent = (s.audio || "дорожка") + (s.tracks > 1 ? `  ·  сменить (${s.tracks})` : "");
+  $("prev").disabled = !(s.count > 1 && s.index > 1);
+  $("next").disabled = !(s.count > 1 && s.index < s.count);
+}
+
+function setPos(p) {
+  const f = S && S.dur ? Math.min(1, Math.max(0, p / S.dur)) : 0;
+  $("fill").style.width = f * 100 + "%"; $("knob").style.left = f * 100 + "%";
+  $("pos").textContent = hms(p);
+}
+
+async function state() {
+  if (busy) return;
+  try { show(await (await fetch("/api/mm/dlna/state?full=1", { cache: "no-store" })).json()); }
+  catch (e) { $("sub").textContent = "нет связи с сервером"; }
+}
+
+async function act(a, to) {
+  if (navigator.vibrate) navigator.vibrate(15);
+  if (a === "toggle") a = S && S.state === "paused" ? "resume" : "pause";
+  busy = true;
+  try {
+    const r = await (await fetch(`/api/mm/dlna/control?action=${a}` + (to != null ? `&to=${encodeURIComponent(to)}` : ""), { cache: "no-store" })).json();
+    if (r.error) note(r.error);
+  } catch (e) { note("сервер не ответил"); }
+  busy = false;
+  state();
+}
+
+document.querySelectorAll("[data-a]").forEach(b => b.addEventListener("click", () => act(b.dataset.a, b.dataset.to)));
+
+// the bar: drag to a place, the film goes there when the finger lifts
+const bar = $("bar");
+function barPos(e) { const r = bar.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (S ? S.dur : 0); }
+bar.addEventListener("pointerdown", e => { if (!S || !S.dur) return; drag = barPos(e); setPos(drag); bar.setPointerCapture(e.pointerId); });
+bar.addEventListener("pointermove", e => { if (drag != null) { drag = barPos(e); setPos(drag); } });
+bar.addEventListener("pointerup", () => { if (drag != null) { const t = drag; drag = null; act("seek", String(Math.round(t))); } });
+
+// full screen: a page may ask only on a touch - the first one asks, the ⛶ button toggles
+function fullscreen(on) {
+  const d = document.documentElement;
+  try {
+    if (on && !document.fullscreenElement) (d.requestFullscreen || d.webkitRequestFullscreen).call(d).catch(() => {});
+    else if (!on && document.fullscreenElement) document.exitFullscreen();
+  } catch (e) {}
+}
+document.addEventListener("pointerdown", () => fullscreen(true), { once: true });
+$("fs").addEventListener("click", e => { e.stopPropagation(); fullscreen(!document.fullscreenElement); });
+
+// the screen stays on while the remote is open (where the browser allows it)
+async function awake() { try { if (navigator.wakeLock && document.visibilityState === "visible") await navigator.wakeLock.request("screen"); } catch (e) {} }
+document.addEventListener("visibilitychange", () => { awake(); if (document.visibilityState === "visible") state(); });
+awake();
+
+state();
+setInterval(() => { if (document.visibilityState === "visible") state(); }, 2000);
+</script>
+</body>
+</html>

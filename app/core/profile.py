@@ -74,6 +74,7 @@ DEFAULTS = {
     "power": "http://{hub}:8484",
     "print": "http://{hub}:8909",          # files sent in Telegram + the printer (services/print)
     "eyes": "http://{hub}:8913",           # the cameras: motion, faces, journal (services/eyes)
+    "admin": "http://{hub}:8908",          # the admin page; its /pult is the film's remote for a phone
 }
 
 

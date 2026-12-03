@@ -1561,6 +1561,21 @@ async def speakers_test(request: Request):
         raise HTTPException(502, f"динамик не отвечает: {e}")
 
 
+@app.get("/pult")
+def pult_page():
+    """The film's remote for a phone (todo 2): Eva sends its link to whoever started the film."""
+    return FileResponse(os.path.join(HERE, "pult.html"), media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/pult.webmanifest")
+def pult_manifest():
+    """Added to the home screen, the remote opens full screen, without the browser's bars."""
+    return JSONResponse({"name": "Пульт Евы", "short_name": "Пульт", "start_url": "/pult", "scope": "/pult",
+                         "display": "fullscreen", "orientation": "portrait",
+                         "background_color": "#0d0f14", "theme_color": "#0d0f14"},
+                        media_type="application/manifest+json")
+
+
 @app.get("/teach")
 def teach_page():
     return FileResponse(os.path.join(HERE, "teach.html"), media_type="text/html", headers={"Cache-Control": "no-store"})

@@ -7,6 +7,7 @@ video_control) - never through the paid API: Sonnet opened it for $0.19 and the 
 resources must not cost a cent (2026-11-27). Claude has no tool for it."""
 import json
 import urllib.parse
+import urllib.request
 
 import music
 from core import screen
@@ -78,6 +79,7 @@ def play(args, person):
             if r.get("error"):
                 return f"Не получилось: {r['error']}"
             screen.act("close")        # the TV shows the film now, not her tiles
+            send_remote(person, r.get("title"))
             series = f", серия {r['index']} из {r['count']}, следующие пойдут сами" if r.get("count", 1) > 1 else ""
             return f"Включила на телевизоре: {r.get('title')}{series}. Если ответить больше нечего - ответь <молчу>."
         if folder or args.get("all"):
@@ -241,3 +243,33 @@ def remote(action=None, to=None):
         last.insert(0, ("🎧 Другая дорожка", "audio"))
     kb.append(last)
     return {"text": "\n".join(lines), "keyboard": kb, "note": note}
+
+
+def send_remote(person, title):
+    """The remote's link in Telegram to whoever started the film (todo 2, the user's idea 2026-12-03:
+    a plain page at home, no Mini App); a voice not recognised -> the Telegram ids in the profile
+    (video.remote_to). In a thread: Telegram must not delay the film."""
+    import threading
+    from core import profile
+    from core.util import log, secrets
+
+    def go():
+        try:
+            import photolib
+            ids = []
+            if person is not None and person.person_id is not None:
+                ids = [u["telegram_id"] for u in photolib.users()
+                       if u.get("telegram_id") and u.get("person_id") == person.person_id]
+            ids = ids or list(profile.tune("video.remote_to", []))
+            url = profile.service("admin") + "/pult"
+            for tid in ids:
+                data = urllib.parse.urlencode({"chat_id": tid, "text": f"🎬 {title}\nПульт: {url}",
+                                               "link_preview_options": json.dumps({"is_disabled": True})}).encode()
+                api = f"https://api.telegram.org/bot{secrets()['TELEGRAM_BOT_TOKEN']}/sendMessage"
+                with urllib.request.urlopen(api, data=data, timeout=15) as r:
+                    log(f"remote link to {tid}: {json.loads(r.read()).get('ok')}")
+            if not ids:
+                log("remote link: nobody to send it to (voice not recognised, no video.remote_to)")
+        except Exception as e:
+            log(f"remote link: {e}")
+    threading.Thread(target=go, daemon=True).start()
