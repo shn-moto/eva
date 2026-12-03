@@ -151,7 +151,10 @@ function fullscreen(on) {
     else if (!on && document.fullscreenElement) document.exitFullscreen();
   } catch (e) {}
 }
-document.addEventListener("pointerdown", () => fullscreen(true), { once: true });
+// iPhone: no page goes full screen (Safari, Telegram's browser - only a video may, 2026-12-03): no button there;
+// added to the home screen it opens without the browser's bars anyway
+if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) $("fs").style.display = "none";
+else document.addEventListener("pointerdown", () => fullscreen(true), { once: true });
 $("fs").addEventListener("click", e => { e.stopPropagation(); fullscreen(!document.fullscreenElement); });
 
 // the screen stays on while the remote is open (where the browser allows it)
