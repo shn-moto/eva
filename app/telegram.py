@@ -110,6 +110,49 @@ def present(chat, p):
         upload("sendMediaGroup", files, chat_id=chat, media=media)
 
 
+def remote_call(uid, action=None, to=None):
+    """The film's remote (todo 2): the brain drives the film through the server -> {"text", "keyboard", "note"}."""
+    req = urllib.request.Request(BRAIN.replace("/chat", "/remote"), data=json.dumps(
+        {"telegram_id": uid, "action": action, "to": to}).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read())
+
+
+def _markup(kb):
+    return {"inline_keyboard": [[{"text": t, "callback_data": "tv:" + d} for t, d in row] for row in kb]}
+
+
+def remote_send(chat, uid):
+    try:
+        v = remote_call(uid)
+    except OSError as e:
+        log("remote:", e)
+        call("sendMessage", chat_id=chat, text="Пульт сейчас недоступен, попробуй чуть позже.")
+        return
+    call("sendMessage", chat_id=chat, text=v["text"], reply_markup=_markup(v["keyboard"]))
+
+
+def on_button(cq):
+    """A button of the remote: the action, then the same message shows the film's state anew."""
+    uid, data = str(cq.get("from", {}).get("id")), cq.get("data") or ""
+    msg = cq.get("message") or {}
+    if not data.startswith("tv:"):
+        return call("answerCallbackQuery", callback_query_id=cq["id"])
+    action, _, to = data[3:].partition(":")
+    try:
+        v = remote_call(uid, action, to or None)
+    except OSError as e:
+        log(f"remote {action}: {e}")
+        return call("answerCallbackQuery", callback_query_id=cq["id"], text="Пульт не ответил, попробуй ещё раз.")
+    call("answerCallbackQuery", callback_query_id=cq["id"], text=(v.get("note") or "")[:190])
+    try:
+        call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"], text=v["text"],
+             reply_markup=_markup(v["keyboard"]))
+    except RuntimeError as e:
+        if "not modified" not in str(e):          # the same view again: nothing to redraw
+            log(f"remote view: {e}")
+
+
 def brain(text, uid):
     req = urllib.request.Request(BRAIN, data=json.dumps(
         {"text": text, "telegram_id": uid, "key": f"tg:{uid}"}, ensure_ascii=False).encode(),
@@ -178,6 +221,8 @@ def handle(msg, group=()):
         return
     if text == "/start":
         text = "/help"                 # the short commands, answered without Claude
+    if text.split("@")[0] in ("/pult", "/remote") or text.lower() in ("пульт", "пульт тв"):
+        return remote_send(chat, uid)
     log(f"{family.get('person_name')}: {text[:80]!r}")
     call("sendChatAction", chat_id=chat, action="typing")
     try:
@@ -206,7 +251,7 @@ def menus():
     """The bot's menu = the short commands (core/commands.py), in the family's chats only: a stranger
     who finds the bot does not see the rooms. Set again when the list changes."""
     try:
-        want = commands.menu()
+        want = commands.menu() + [{"command": "pult", "description": "Пульт фильма на телевизоре"}]
         users = [str(u["telegram_id"]) for u in photolib.users() if u.get("telegram_id")]
     except Exception as e:
         log("menu:", e)
@@ -252,6 +297,12 @@ def main():
             offset = u["update_id"] + 1
             with open(OFFSET, "w") as f:
                 f.write(str(offset))
+            if u.get("callback_query"):
+                try:
+                    on_button(u["callback_query"])
+                except Exception as e:
+                    log("button error:", e)
+                continue
             m = u.get("message")
             if not m:
                 continue

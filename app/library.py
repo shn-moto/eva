@@ -190,3 +190,54 @@ def ring_to_tv():
                 speech.volume_set(base, show=False)
     body.on("volume", on_volume)
     threading.Thread(target=flush, daemon=True, name="ring-tv").start()
+
+
+# ---- the remote in Telegram (todo 2): the film is driven through the server, not the TV ----
+def _hms(t):
+    t = int(t or 0)
+    return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}"
+
+
+def remote(action=None, to=None):
+    """A button pressed (or None: just the view) -> {"text", "keyboard", "note"}. The TV's own player
+    pauses and seeks no live remuxed stream (501 / 710, 2026-12-03): every button is the server's -
+    our pause, a seek by starting the stream again from there, the TV's volume by RenderingControl."""
+    note = ""
+    if action and action != "refresh":
+        if action == "toggle":
+            st = film() or {}
+            action = "resume" if st.get("state") == "paused" else "pause"
+        try:
+            r = film_control(action, to)
+            note = r.get("error") or ""
+        except (OSError, ValueError) as e:
+            note = f"не получилось: {e}"
+    try:
+        st = _get("/dlna/state?full=1", 15)
+    except (OSError, ValueError) as e:
+        return {"text": f"Сервер видео не отвечает: {e}", "keyboard": [[("🔄 Обновить", "refresh")]], "note": ""}
+    _FILM["at"] = 0.0
+    if not st.get("count"):
+        return {"text": "🎬 Сейчас ничего не идёт.\nВключи фильм голосом («Ева, открой видеотеку») и нажми «Обновить».",
+                "keyboard": [[("🔄 Обновить", "refresh")]], "note": note}
+    icon = {"playing": "▶️", "paused": "⏸", "starting": "⏳"}.get(st.get("state"), "⏹")
+    lines = [f"🎬 {st.get('title')}",
+             f"{icon} {_hms(st.get('pos'))} / {_hms(st.get('dur'))}"
+             + (f" · серия {st['index']} из {st['count']}" if st.get("count", 1) > 1 else "")]
+    if st.get("volume") is not None:
+        lines.append(f"🔊 громкость {st['volume']}")
+    if st.get("audio"):
+        lines.append(f"🎧 {st['audio']}" + (f" · дорожек {st['tracks']}" if st.get("tracks", 1) > 1 else ""))
+    kb = [[("⏪ 5 мин", "seek:-300"), ("⏪ 30 с", "seek:-30"),
+           ("▶️" if st.get("state") == "paused" else "⏸", "toggle"),
+           ("30 с ⏩", "seek:+30"), ("5 мин ⏩", "seek:+300")],
+          [("🔉 −5", "volume:-5"), ("🔉 −1", "volume:-1"), ("🔊 +1", "volume:+1"), ("🔊 +5", "volume:+5")]]
+    row = [("⏹ Стоп", "stop")]
+    if st.get("count", 1) > 1:
+        row = [("⏮ Серия", "previous")] + row + [("Серия ⏭", "next")]
+    kb.append(row)
+    last = [("🔄 Обновить", "refresh")]
+    if st.get("tracks", 1) > 1:
+        last.insert(0, ("🎧 Другая дорожка", "audio"))
+    kb.append(last)
+    return {"text": "\n".join(lines), "keyboard": kb, "note": note}

@@ -253,22 +253,40 @@ PLAYABLE_AUDIO = tuple(x for x in os.environ.get("DLNA_AUDIO", "mp2,mp3").split(
 TS_MIME = "video/vnd.dlna.mpeg-tts"
 
 
+_tracks = {}
+CHOSEN = {}    # path -> the audio stream picked on the remote (it plays remuxed: the TV picks no track itself)
+
+
+def audio_tracks(path):
+    """[{"index", "codec", "lang", "title"}] of the file's sound tracks (kept: ffprobe per call is slow)."""
+    if path not in _tracks:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+                            "stream=index,codec_name,channels:stream_tags=language,title", "-of", "json", path],
+                           capture_output=True, text=True, timeout=30)
+        try:
+            st = json.loads(r.stdout).get("streams") or []
+        except ValueError:
+            st = []
+        _tracks[path] = [{"index": x["index"], "codec": x.get("codec_name"), "channels": x.get("channels"),
+                          "lang": (x.get("tags") or {}).get("language", ""), "title": (x.get("tags") or {}).get("title", "")}
+                         for x in st]
+    return _tracks[path]
+
+
 def audio_track(path):
-    """(stream index, codec) of the sound to play: the first Russian track, else the first one."""
-    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
-                        "stream=index,codec_name:stream_tags=language", "-of", "json", path],
-                       capture_output=True, text=True, timeout=30)
-    try:
-        st = json.loads(r.stdout).get("streams") or []
-    except ValueError:
-        st = []
+    """(stream index, codec) of the sound to play: the one picked on the remote, else the first Russian
+    track, else the first one."""
+    st = audio_tracks(path)
     if not st:
         return None, None
-    pick = next((s for s in st if (s.get("tags") or {}).get("language", "").lower() in ("rus", "ru")), st[0])
-    return pick["index"], pick.get("codec_name")
+    pick = (next((x for x in st if x["index"] == CHOSEN.get(path)), None)
+            or next((x for x in st if x["lang"].lower() in ("rus", "ru")), st[0]))
+    return pick["index"], pick["codec"]
 
 
 def needs_remux(path):
+    if path in CHOSEN:
+        return True
     _, codec = audio_track(path)
     return bool(codec) and codec not in PLAYABLE_AUDIO
 
@@ -603,18 +621,55 @@ def control(action, to=None):
         elif action == "volume" and to:
             return dict(state(), volume=volume(S["renderer"], to))
         elif action == "seek" and to:
-            soap(S["renderer"], "Seek", f"<Unit>REL_TIME</Unit><Target>{to}</Target>")
+            # «+30» / «-300» from where it is, or a time «1:02:03» / seconds. The TV seeks no live
+            # stream (710, 2026-12-03): a remuxed film starts again from there; a file is sought on the TV
+            p = S["queue"][S["index"]]
+            now = S["held"] if S.get("held") is not None else S["pos"]
+            t = now + float(to) if to[:1] in "+-" else (_secs(to) if ":" in to else float(to))
+            t = max(0.0, min(t, (S["dur"] or t + 1) - 10))
+            if "/video/t/" in file_url(p, S["renderer"]):
+                _start(S["index"], at=t)
+            else:
+                h, m = divmod(int(t), 3600)
+                soap(S["renderer"], "Seek", f"<Unit>REL_TIME</Unit><Target>{h}:{m // 60:02d}:{m % 60:02d}</Target>")
+                S["pos"] = t
+        elif action == "audio":
+            # the next sound track (or the one named): the film starts again from where it is, remuxed
+            p = S["queue"][S["index"]]
+            tr = audio_tracks(p)
+            if len(tr) < 2:
+                return {"error": "в фильме одна звуковая дорожка"}
+            cur = audio_track(p)[0]
+            ids = [x["index"] for x in tr]
+            CHOSEN[p] = int(to) if to and to.isdigit() and int(to) in ids else ids[(ids.index(cur) + 1) % len(ids)]
+            now = S["held"] if S.get("held") is not None else S["pos"]
+            _start(S["index"], at=max(0.0, now - 3))
         else:
             return {"error": f"не знаю действия {action}"}
     return state()
 
 
-def state():
+def state(full=False):
+    """The film now. full: also the TV's volume and the sound track (the remote's view; a SOAP call more)."""
     q = S["queue"]
     cur = q[S["index"]] if q else None
-    return {"state": S["state"], "title": os.path.splitext(os.path.basename(cur))[0] if cur else None,
-            "path": cur, "index": S["index"] + 1 if q else 0, "count": len(q), "pos": round(S["pos"]),
-            "dur": round(S["dur"]), "renderer": S["renderer"]}
+    held = S.get("held")
+    out = {"state": S["state"], "title": os.path.splitext(os.path.basename(cur))[0] if cur else None,
+           "path": cur, "index": S["index"] + 1 if q else 0, "count": len(q),
+           "pos": round(held if held is not None else S["pos"]), "dur": round(S["dur"]), "renderer": S["renderer"]}
+    if full and cur:
+        try:
+            out["volume"] = int(_tag(soap(S["renderer"], "GetVolume", "<Channel>Master</Channel>", "RenderingControl"),
+                                     "CurrentVolume") or 0)
+        except (OSError, KeyError, ValueError):
+            out["volume"] = None
+        tr, idx = audio_tracks(cur), audio_track(cur)[0]
+        x = next((t for t in tr if t["index"] == idx), None)
+        out["tracks"] = len(tr)
+        if x:
+            out["audio"] = " ".join(v for v in (x["title"] or x["lang"], f"({x['codec']}"
+                                                + (f" {x['channels']}ch)" if x.get("channels") else ")")) if v)
+    return out
 
 
 def watch():
@@ -695,7 +750,7 @@ def route(h, path, q):
         if path == "/dlna/control":
             return h._json(200, control(q.get("action", ""), q.get("to"))) or True
         if path == "/dlna/state":
-            return h._json(200, state()) or True
+            return h._json(200, state(q.get("full") == "1")) or True
     except (ValueError, OSError, KeyError) as e:
         err(f"{path} {q}: {e!r}")
         return h._json(400, {"error": str(e)[:300]}) or True

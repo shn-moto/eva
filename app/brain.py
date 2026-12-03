@@ -93,6 +93,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except anthropic.APIError as e:
                 log("chat error:", e)
                 return self._json(200, {"reply": "Ой, я сейчас не могу ответить, попробуй чуть позже.", "show": []})
+        if self.path == "/remote":
+            # the film's remote in Telegram (telegram.py): family only, no Claude, no dialog
+            try:
+                req = json.loads(body)
+                if not chat_person(req).known:
+                    return self._json(403, {"error": "unknown sender"})
+                import library
+                return self._json(200, library.remote(req.get("action"), req.get("to")))
+            except (ValueError, KeyError):
+                return self._json(400, {"error": "bad request"})
         self.send_response(204)
         self.end_headers()
         if self.path == "/utterance":
