@@ -504,6 +504,7 @@ PROFILE_DIRS = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "render
                 os.path.join(os.path.dirname(SETTINGS), "renderers")]
 _facts = {}      # renderer description url -> (time, facts)
 FACTS_TTL = 600  # a TV changes its DIAL port across reboots
+FACTS_MISS_TTL = 30  # no DIAL answer: asked again this soon
 
 
 def profiles():
@@ -551,7 +552,9 @@ def facts(desc_url):
     friendlyName / manufacturer / modelName / modelNumber / modelDescription), and its DIAL server if it
     has one (dial_dd: the description, dial_apps: the Application-URL, dial_model)."""
     hit = _facts.get(desc_url)
-    if hit and time.time() - hit[0] < FACTS_TTL:
+    # no DIAL answer is kept briefly only: an SSDP reply lost once left the TV without its profile
+    # (no Back after Stop) for the whole TTL (2026-12-04, right after a restart of the service)
+    if hit and time.time() - hit[0] < (FACTS_TTL if "dial_dd" in hit[1] else FACTS_MISS_TTL):
         return hit[1]
     host = urllib.parse.urlparse(desc_url).hostname or ""
     f = {"host": host, "renderer": desc_url}
@@ -564,7 +567,10 @@ def facts(desc_url):
                 f[k] = html.unescape(m.group(1).strip())
     except OSError as e:
         err(f"facts {desc_url}: {e}")
-    for loc in _ssdp("urn:dial-multiscreen-org:service:dial:1", host):
+    locs = _ssdp("urn:dial-multiscreen-org:service:dial:1", host)
+    if not locs:
+        locs = _ssdp("urn:dial-multiscreen-org:service:dial:1", host)     # UDP: once more before giving up
+    for loc in locs:
         try:
             with urllib.request.urlopen(loc, timeout=4) as r:
                 f["dial_dd"] = r.read().decode(errors="replace")
