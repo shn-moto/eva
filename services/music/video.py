@@ -311,17 +311,28 @@ def serve_remux(h, tok):
     # ?t=<s>: a film resumed after our own pause starts there (control: the TV pauses no live stream)
     t0 = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("t", ["0"])[0]
     start = float(t0) if re.fullmatch(r"\d+(\.\d+)?", t0) else 0.0
+    # how the TV will count this stream's time (S["base"], watch): from 0 when we started it at ?t=
+    # ("add" - always our offset on top), the real time when it asked for npt itself, a guess for bytes
+    base, mode = (start, "add") if start else (0.0, None)
     m = re.search(r"npt=([\d.:]+)-", h.headers.get("TimeSeekRange.dlna.org", ""))
     if m:
         v = m.group(1)
-        start = _secs(v) if ":" in v else float(v)
-        ts_hdr = f"npt={start:.3f}-{dur:.3f}/{dur:.3f}" if dur else None
+        npt = _secs(v) if ":" in v else float(v)
+        if start:
+            # npt on our ?t= stream is counted from its start, not the film's: npt=0- is "from here"
+            ts_hdr = f"npt={npt:.3f}-{max(0.0, dur - start):.3f}/{max(0.0, dur - start):.3f}" if dur else None
+            start += npt
+        else:
+            start, base, mode = npt, 0.0, None
+            ts_hdr = f"npt={start:.3f}-{dur:.3f}/{dur:.3f}" if dur else None
     else:
         b = re.match(r"bytes=(\d+)-", h.headers.get("Range", ""))
-        if b and int(b.group(1)) > 0 and dur:
+        if b and int(b.group(1)) > 0 and dur and not start:
             start = dur * int(b.group(1)) / max(1, os.path.getsize(p))
+            base, mode = start, "guess"
     start = max(0.0, min(start, max(0.0, dur - 5))) if dur else start
-    S["base"] = start if S["queue"] and S["queue"][S["index"]] == p else 0.0
+    if S["queue"] and S["queue"][S["index"]] == p:
+        S.update(base=base, base_mode=mode)
     h.send_response(200)
     h.send_header("Content-Type", TS_MIME)
     h.send_header("transferMode.dlna.org", "Streaming")
@@ -554,7 +565,7 @@ def _start(i, at=0.0):
     soap(S["renderer"], "SetAVTransportURI", f"<CurrentURI>{escape(url)}</CurrentURI><CurrentURIMetaData>{escape(didl)}</CurrentURIMetaData>")
     soap(S["renderer"], "Play", "<Speed>1</Speed>")
     S.update(index=i, state="starting", pos=float(at or 0), dur=duration(p), seen_play=False, stopped_by_us=False,
-             at=time.time(), base=float(at or 0), held=None)
+             at=time.time(), base=float(at or 0), base_mode="add" if at else None, held=None)
     err(f"play {i + 1}/{len(S['queue'])}: {p}")
 
 
@@ -600,6 +611,13 @@ def control(action, to=None):
                 # Pause (2026-12-02): our own pause - the place kept, the TV stopped, resume starts there
                 if "/video/t/" not in file_url(S["queue"][S["index"]], S["renderer"]):
                     raise
+                try:
+                    # the place now, not the watch's of up to 3 s ago: resume starts 3 s before it anyway
+                    rel = _secs(_tag(soap(S["renderer"], "GetPositionInfo"), "RelTime"))
+                    if rel:
+                        S["pos"] = _abs(rel)
+                except OSError:
+                    pass
                 err(f"pause: {e}; stopped at {S['pos']:.0f} s instead")
                 S.update(stopped_by_us=True, held=S["pos"])
                 soap(S["renderer"], "Stop")
@@ -673,6 +691,19 @@ def state(full=False):
     return out
 
 
+def _abs(rel):
+    """The TV's RelTime -> the film's time. A remuxed stream we started at ?t=<s> is counted by the TV
+    from 0: the offset always goes on top. It used to be added only while RelTime < base - 5: a film
+    resumed at 19 s and paused 26 s later was "at 22 s" again, and every resume went back to 19 s - the
+    remote's pause seemed to start the film over (todo 2, 2026-12-03 22:38)."""
+    base = S.get("base") or 0.0
+    if not base:
+        return rel
+    if S.get("base_mode") == "add":
+        return rel + base
+    return rel + base if rel < base - 5 else rel      # a seek by bytes: the TV's own count is unknown
+
+
 def watch():
     """The series goes on: a film the TV played to its end (or near it) starts the next one; a stop
     in the middle (the TV's remote) ends the queue."""
@@ -691,9 +722,7 @@ def watch():
                     S.update(queue=[], state="idle", fails=0)
                 continue
             S["fails"] = 0
-            pos = _secs(_tag(pi, "RelTime"))
-            if S["base"] and pos < S["base"] - 5:
-                pos += S["base"]          # a remuxed stream started at a seek point counts from there
+            pos = _abs(_secs(_tag(pi, "RelTime")))
             if st in ("PLAYING", "PAUSED_PLAYBACK", "TRANSITIONING"):
                 S["seen_play"] = S["seen_play"] or st == "PLAYING"
                 S["state"] = {"PLAYING": "playing", "PAUSED_PLAYBACK": "paused"}.get(st, "starting")
