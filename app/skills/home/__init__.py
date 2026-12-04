@@ -200,6 +200,17 @@ def send(args, person):
     return f"Написала {u.get('person_name')} в Телеграм."
 
 
+def wake_pc(args, person):
+    """A computer of the home switched on over the network (core/devices.py). Asked in Telegram,
+    the outcome (up / no answer) comes as a message a minute later; by voice it is only logged."""
+    from core import devices
+    from core.identity import Person
+    tell = None
+    if person.channel != "voice" and person.name:
+        tell = lambda text: send({"name": person.name, "text": text}, Person("Ева"))
+    return devices.wake(args.get("name") or "", tell)[1]
+
+
 PROMPT = """## Home and family
 
 who_heard hears only near the Station and only recognised voices (a short word may
@@ -210,7 +221,7 @@ hear."""
 
 SKILL = Skill(
     name="home",
-    summary="дом: кого и когда слышала, сказать вслух дома, написать в Телеграм",
+    summary="дом: кого и когда слышала, сказать вслух дома, написать в Телеграм, включить компьютер",
     prompt=PROMPT,
     tools=[Tool(
         name="who_heard",
@@ -242,5 +253,13 @@ SKILL = Skill(
         # and she could not say why (2026-11-23). Only to family members with a
         # Telegram in photolib (_family_chat), so not to strangers.
         needs="known",
+    ), Tool(
+        name="wake_device",
+        description="Switch on a home computer over the network (Wake-on-LAN). name: as said («комп»); none - the only one.",
+        schema={"type": "object", "additionalProperties": False,
+                "properties": {"name": {"type": "string"}}},
+        handler=wake_pc,
+        # not "control": that is voice-only, and «включи комп» from Telegram on the way home is the point
+        needs="adult",
     )],
 )

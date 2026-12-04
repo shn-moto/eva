@@ -2327,7 +2327,7 @@ $("#ws-rec").onclick = async () => {
 };
 // ---- «Команды» (admin.py /api/commands -> app/core/commands.py) ----
 const CM = { items: [], places: [] };
-const CACT = { say: "сказать вслух", telegram: "в Телеграм", where: "где человек" };
+const CACT = { say: "сказать вслух", telegram: "в Телеграм", where: "где человек", wake: "включить компьютер" };
 function cmRender() {
   const opt = (pairs, cur) => (cur && !pairs.some(([v]) => v === cur) ? [...pairs, [cur, cur + " (нет такого)"]] : pairs)
     .map(([v, t]) => `<option value="${esc(v)}"${v === (cur || "") ? " selected" : ""}>${esc(t)}</option>`).join("");
@@ -2341,8 +2341,9 @@ function cmRender() {
       <td style="width:140px"><select data-k="action">${opt(Object.entries(CACT), c.action)}</select></td>
       <td style="width:150px">${c.action === "say" ? `<select data-k="target">${opt([["", "— где —"], ...CM.places], c.target)}</select>`
         : c.action === "telegram" ? `<select data-k="target">${opt([["", "— кому —"], ...FAMILY.map(n => [n, n])], c.target)}</select>`
+        : c.action === "wake" ? `<input data-k="target" value="${esc(c.target)}" placeholder="комп; пусто — единственный">`
         : `<input data-k="target" value="${esc(c.target)}" placeholder="имя; пусто — спросит">`}</td>
-      <td>${c.action === "where" ? "" : `<input data-k="text" value="${esc(c.text)}" placeholder="пусто — пишет человек">`}</td>
+      <td>${c.action === "where" || c.action === "wake" ? "" : `<input data-k="text" value="${esc(c.text)}" placeholder="пусто — пишет человек">`}</td>
       <td style="width:130px"><input data-k="id" value="${esc(c.id)}"></td>
       <td class="c"><input type="checkbox" data-k="menu"${c.menu ? " checked" : ""}></td>
       <td class="c">${c.action === "say" ? `<input type="checkbox" data-k="relay"${c.relay ? " checked" : ""}>` : ""}</td>

@@ -14,6 +14,7 @@ texts (BOOTSTRAP.md, LEGEND.md, PRIVATE.md, names.json) live next to it.
     household.currency       what the finance service counts in ("PLN")
     household.document_tags  photolib tag ids whose photos are documents (hidden, private)
     skills                   the skills this home has (names of app/skills packages); absent = all
+    devices                  computers woken over the network: name -> {mac, ip, names, ports} (core/devices.py)
     tuning.<module.name>     any tuning value (see tune()): thresholds, windows, models, limits
     services.hub             the server that runs the heavy services (STT, router, music...)
     services.<name>          URL of one service; "{hub}" is replaced. An environment
@@ -58,6 +59,8 @@ ARTIST = {k: v for k, v in dict(_P.get("artist", {})).items() if not k.startswit
 LOCATION = {k: v for k, v in dict(_H.get("location", {})).items() if v and not k.startswith("_")}
 # home for the weather skill: {"lat", "lon", "name"} (household.weather)
 WEATHER = {k: v for k, v in dict(_H.get("weather", {})).items() if not k.startswith("_")}
+# computers she wakes over the network (core/devices.py): {"комп": {"mac", "ip", "names": [...]}}
+DEVICES = {k: v for k, v in dict(_P.get("devices", {})).items() if not k.startswith("_") and isinstance(v, dict)}
 STT_FIXES = [tuple(x) for x in _S.get("stt_fixes", [])]
 HOTWORDS = list(_S.get("hotwords", []))
 HUB = os.environ.get("EVA_HUB", _SV.get("hub", "127.0.0.1"))

@@ -16,6 +16,7 @@
                       at the Station comes back to the sender
             telegram  to a family member; target: the name
             where     where a person is; target: the name, empty = the command's text
+            wake      switch a computer on over the network (core/devices.py); target: its name, empty = the only one
     text    a fixed text ("Ужин готов!"): the command needs none; {text} in it takes the command's text
 Every command done leaves its tool call and result in the chat's history, else she redoes it."""
 import json
@@ -104,6 +105,8 @@ def _fixed(c):
     """The command needs no text of its own."""
     if c["action"] == "where":
         return bool(c.get("target"))
+    if c["action"] == "wake":
+        return True
     return bool(c.get("text")) and "{text}" not in c["text"]
 
 
@@ -205,6 +208,11 @@ def _run(c, text, person):
     if c["action"] == "where":
         out = where(c.get("target") or text, person)
         return out, ("who_heard", {"name": c.get("target") or text}, out)
+    if c["action"] == "wake":
+        from skills.home import wake_pc
+        name = c.get("target") or text
+        out = wake_pc({"name": name}, person) if person.may("adult") else "Компьютер включают только взрослые."
+        return out, ("wake_device", {"name": name}, out)
     said = (c.get("text") or "{text}").replace("{text}", text).strip()
     if len(said) > MAX_TEXT:
         out = f"Слишком длинно: до {MAX_TEXT} символов."

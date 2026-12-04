@@ -34,7 +34,10 @@ costs nothing:
                   "neutral":   neutral phrases count in the share (true) or are left out}
                  The emotion comes from the hub 1-2 s after its phrase (GigaAM-Emo, voices >= 2 s).
                  "on", "who", "words" pick which phrases count; "children_within", "prompt",
-                 "cooldown" apply at the firing; a firing starts a new window.}
+                 "cooldown" apply at the firing; a firing starts a new window. The run is judged
+                 only when a phrase that counts and has that emotion has just come: the firing is
+                 that moment, never a later one when calmer phrases slid out of the window.
+                 "per_person": a run of one voice (its own pause), not of everybody heard.}
 
 {phrase}, {who}, {children} in "text" are filled in; an emotion listener also has
 {emotion}, {count}, {total}, {minutes} ({phrase} - the phrases of the run).
@@ -113,12 +116,13 @@ def save(items):
     os.replace(tmp, FILE)
 
 
-def feed(item, name, known, child, label=None, near=None):
+def feed(item, name, known, child, label=None, near=None, kid=False):
     """Every logged phrase comes here (dialog.on_phrase); checked in a thread of
-    its own so that the dialog never waits for a listener."""
+    its own so that the dialog never waits for a listener. `child`: the phrase is a child's;
+    `kid`: a child's voice is in its sound (PANNs) - a child near, whoever said the phrase."""
     try:
         _q.put_nowait(("p", time.time(), item.get("text", "").strip(), name, known, child, label, near,
-                       (item.get("audio") or "").split("#")[0] or None))
+                       (item.get("audio") or "").split("#")[0] or None, kid))
     except queue.Full:
         pass
 
@@ -331,25 +335,35 @@ def _emo_cfg(x):
             float(e.get("min_score") if e.get("min_score") is not None else 0.5), e.get("neutral", True) is not False)
 
 
-def _run_of(x, now):
+def _counts(x, p):
+    return _whose(x, p["text"], p["name"], p["known"], p["child"], p["label"], p["near"])
+
+
+def _run_of(x, now, who=None):
     """-> (the phrases of the run, all the phrases weighed) when the emotion prevails, else None.
-    Counted since the window's start or the last firing, whichever is later."""
+    Counted since the window's start or the last firing, whichever is later; `who` - one voice's run."""
     lab, win, mn, share, ms, neutral = _emo_cfg(x)
-    since = max(now - win, fired.last("listener", x))
+    since = max(now - win, fired.last("listener", x, who))
     pool = [p for p in EMOS if p["ts"] >= since and (neutral or p["emo"] != "neutral" or lab == "neutral")
-            and _whose(x, p["text"], p["name"], p["known"], p["child"], p["label"], p["near"])]
+            and (who is None or (p["name"] or "") == who) and _counts(x, p)]
     hits = [p for p in pool if p["emo"] == lab and p["score"] >= ms]
     if len(hits) < mn or len(hits) < share * len(pool):
         return None
     return hits, pool
 
 
-def _try_emo(x, now):
-    found = _run_of(x, now)
-    if not found or not fired.ready("listener", x, None, now):
+def _try_emo(x, now, p):
+    """`p`: the phrase whose emotion has just come. Only a phrase of the run itself starts the check:
+    judged on any phrase, the window slid until the calm phrases were out of it, and «не грусти Лиза»
+    came at 17:06:18 for her sad words of 17:03:21-34, while only her mother was speaking (2026-12-03)."""
+    lab, win, _, _, ms, _ = _emo_cfg(x)
+    if p["emo"] != lab or p["score"] < ms or not _counts(x, p):
+        return
+    who = (p["name"] or "") if x.get("per_person") else None
+    found = _run_of(x, now, who)
+    if not found or not fired.ready("listener", x, who, now):
         return
     hits, pool = found
-    lab, win = _emo_cfg(x)[:2]
     kids = []
     if x.get("children_within"):
         kids = _children_near(now, float(x["children_within"]))
@@ -359,11 +373,15 @@ def _try_emo(x, now):
     st["checked"] += 1
     text = " / ".join(p["text"] for p in hits[-6:])
     who = ", ".join(dict.fromkeys(p["name"] or "неизвестный голос" for p in hits))
-    why = f"{EMO_RU.get(lab, lab)} в {len(hits)} из {len(pool)} фраз за {win / 60:g} мин"
+    # the phrases' own times: the firing's time alone sent the user to a minute of the journal
+    # where nothing sad was said (2026-12-03)
+    hm = lambda t: time.strftime("%H:%M:%S", time.localtime(t))
+    span = hm(hits[0]["ts"]) + ("" if len(hits) == 1 else "-" + hm(hits[-1]["ts"]))
+    why = f"{EMO_RU.get(lab, lab)} в {len(hits)} из {len(pool)} фраз за {win / 60:g} мин ({span})"
     if x.get("prompt") and not _ask(x["prompt"], text, who, _context(now, around=win)):
         log(f"listener {x['id']}: the local model said no to {why}")
         return
-    fired.mark("listener", x, None, now)
+    fired.mark("listener", x, (p["name"] or "") if x.get("per_person") else None, now)
     st["fired"] += 1
     st["last"] = time.strftime("%Y-%m-%d %H:%M:%S")
     try:
@@ -380,7 +398,7 @@ def _emo_add(p, ev, now):
         EMOS.popleft()
     for x in load():
         if x.get("enabled") and x.get("emotion"):
-            _try_emo(x, now)
+            _try_emo(x, now, p)
 
 
 def _on_emotion(now, ev):
@@ -397,10 +415,10 @@ def _on_emotion(now, ev):
 _later = []                                   # phrases waiting for a child's voice after them
 
 
-def _on_phrase(ts, text, name, known, child, label, near, audio):
+def _on_phrase(ts, text, name, known, child, label, near, audio, kid=False):
     g = _guess(near)
     # a child's short word left unsigned still counts as "a child near" when its voice is nearest
-    RECENT.append((ts, name or (g["name"] if g else None), known, child or bool(g and g.get("child")), text, label))
+    RECENT.append((ts, name or (g["name"] if g else None), known, child or kid or bool(g and g.get("child")), text, label))
     while RECENT and ts - RECENT[0][0] > KEEP:
         RECENT.popleft()
     if audio and audio not in _by_audio:

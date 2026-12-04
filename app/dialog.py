@@ -430,6 +430,15 @@ def local(text, person, r):
             reply = None
         elif intent == "time":
             reply = f"Сейчас {ru_now()}."
+        elif intent == "device_wake":
+            # without Claude: a magic packet from the hub (core/devices.py), not a "smart answer"
+            from core import devices
+            r["_call"] = ("wake_device", {"name": (r.get("query") or "").strip()})
+            if not person.may("adult"):
+                result = reply = "Компьютер включаю только по голосу взрослого из семьи."
+            else:
+                ok, result = devices.wake(r["_call"][1]["name"])
+                reply = "Включаю компьютер." if ok and "Отправила" in result else result
         elif intent == "print_screen":
             # done here, without Claude: printing is not a "smart answer" and works
             # past the day's limit too (2026-11-25)
@@ -1159,10 +1168,13 @@ def _to_listeners(item):
         near = dict(near, name=voices.CALL.get(near["label"], near["label"]))
         near["child"] = near["name"] in profile.CHILDREN or near["label"] in profile.CHILDREN
     child = bool(name and (name in profile.CHILDREN or label in profile.CHILDREN))
-    # what the sound says (PANNs): a child's voice, whoever the voice base thinks it is
+    # what the sound says (PANNs): a child's voice, whoever the voice base thinks it is - but a phrase
+    # signed with a family adult's voice stays that adult's; the child in its sound is only "near"
+    # (2026-12-04: the mother's words to the girls, «Child speech» 0.44, ran in «долгая грусть» of the children)
     top = (item.get("sound") or {}).get("top") or []
-    child = child or any(l.startswith("Child") and p >= 0.3 for l, p in top)
-    listeners.feed(item, name, known, child, label if known else None, near)
+    kid = any(l.startswith("Child") and p >= 0.3 for l, p in top)
+    child = child or (kid and not known)
+    listeners.feed(item, name, known, child, label if known else None, near, kid=kid)
     return listeners.claims(item.get("text", ""), name, known, child, label if known else None, near)
 
 

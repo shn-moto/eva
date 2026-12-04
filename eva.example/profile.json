@@ -141,6 +141,14 @@
     "album": "Картинки от Евы",
     "folder": "_EVA"
   },
+  "devices": {
+    "_comment": "Computers she switches on over the network (app/core/devices.py): «Ева, включи комп», Telegram command action wake, tool wake_device. mac of the wired card; ip to see it woke (ports answering, default 445, 3389, 22); names - what else it is called.",
+    "комп": {
+      "mac": "aa:bb:cc:dd:ee:ff",
+      "ip": "192.168.1.10",
+      "names": ["компьютер", "пк"]
+    }
+  },
   "voices": {
     "_comment": "Her voice per avatar (app/say.py): ascii | image | eq | live2d, default for the rest. engine xai (XAI_API_KEY, voice = XAI_VOICE) or elevenlabs (ELEVENLABS_API_KEY, voice id, model).",
     "default": {
