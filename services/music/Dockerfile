@@ -4,4 +4,5 @@ FROM python:3.12-alpine
 # The floor busts the build cache; music_server.py also updates it daily while running.
 RUN apk add --no-cache ffmpeg deno && pip install --no-cache-dir -U "yt-dlp[default]>=2026.11.23" yt-dlp-ejs numpy
 COPY music_server.py video.py /app/
+COPY renderers /app/renderers
 CMD ["python", "-u", "/app/music_server.py"]

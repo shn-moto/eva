@@ -17,6 +17,8 @@ Settings: SETTINGS (json, written by the admin page «Ресурсы»):
     GET /dlna/play?path=<p>[&all=1][&renderer=<url>]   -> a film, or the folder from it on, as a series
     GET /dlna/control?action=pause|resume|stop|next|previous|seek[&to=hh:mm:ss]
     GET /dlna/state                  -> {"state","title","index","count","pos","dur","renderer"}
+    GET /dlna/profile[?renderer=<u>] -> the renderer's profile (renderers/*.json) and what it says about itself
+    GET /dlna/key?name=back          -> a key of the TV's own remote, by its profile
 """
 import base64
 import hashlib
@@ -491,74 +493,141 @@ def renderers(wait=3.0):
 SEEN = {}    # name -> the description url it last answered from: the TV answers SSDP only now and then
 
 
-# ---- the TV's own remote over the network: Vestel's "virtual remote" (2026-12-04) ----
-# After a Stop the TV (a Philips 49PUS6031 on Vestel's platform) stays on its black player screen;
-# only its remote's Back leaves it. CEC (input switch, Exit / Back keys) and an emptied DLNA URI were
-# ignored, its Source key is dead there. Its DIAL server (SSDP dial-multiscreen) names the apps' URL;
-# POST <apps>vr/remote with a key code presses that key (pyvesteltv, ha-vestel-toshiba-tv; the TV's
-# setting «Виртуальн. дистанц. управл.» on). Back pressed while it played: the TV left the player.
-# A TV without it answers 404 or nothing: logged, nothing else happens.
-KEY_BACK = 1010
-_dial = {}   # renderer host -> (time, the DIAL Application-URL or None)
+# ---- what the renderer is and how else it is driven: device profiles (2026-12-04) ----
+# DLNA plays a file and stops it; it has no "leave your player". A TV that stays on its black player
+# screen after Stop (ours did; CEC input switch / keys and an emptied URI were all ignored) needs its own
+# remote, and that is per platform. Nothing about a model is in this code: a profile (renderers/*.json
+# here, or the same name in <settings dir>/renderers/ which wins) says how to recognise a device from
+# what it publishes itself - its DLNA description and its DIAL description - and how to press its keys.
+# A renderer no profile matches gets plain DLNA, nothing else. Profile format: renderers/README.md.
+PROFILE_DIRS = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "renderers"),
+                os.path.join(os.path.dirname(SETTINGS), "renderers")]
+_facts = {}      # renderer description url -> (time, facts)
+FACTS_TTL = 600  # a TV changes its DIAL port across reboots
 
 
-def _dial_apps(host):
-    hit = _dial.get(host)
-    if hit and (hit[1] or time.time() - hit[0] < 600):
-        return hit[1]
-    url = None
+def profiles():
+    """name -> profile; a file in the settings dir replaces the shipped one of the same file name."""
+    out = {}
+    for d in PROFILE_DIRS:
+        try:
+            names = sorted(f for f in os.listdir(d) if f.endswith(".json"))
+        except OSError:
+            continue
+        for f in names:
+            try:
+                p = json.load(open(os.path.join(d, f), encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                err(f"profile {f}: {e}")
+                continue
+            p.setdefault("name", f[:-5])
+            out[f] = p
+    return out
+
+
+def _ssdp(st, host, wait=3.0):
+    """The LOCATION urls a host answers an SSDP search for st with."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(0.5)
-    msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\n"
-           "ST: urn:dial-multiscreen-org:service:dial:1\r\n\r\n").encode()
+    msg = (f'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 2\r\n'
+           f'ST: {st}\r\n\r\n').encode()
     for _ in range(2):
         s.sendto(msg, ("239.255.255.250", 1900))
-    end = time.time() + 3
-    while time.time() < end and not url:
+    locs, end = [], time.time() + wait
+    while time.time() < end:
         try:
             d, a = s.recvfrom(4096)
         except socket.timeout:
             continue
         m = re.search(r"(?im)^location:\s*(\S+)", d.decode(errors="ignore"))
-        if a[0] != host or not m:
-            continue
-        try:
-            with urllib.request.urlopen(m.group(1), timeout=4) as r:
-                url = r.headers.get("Application-URL")
-        except OSError as e:
-            err(f"dial {host}: {e}")
+        if a[0] == host and m and m.group(1) not in locs:
+            locs.append(m.group(1))
     s.close()
-    if url and not url.endswith("/"):
-        url += "/"
-    _dial[host] = (time.time(), url)
-    return url
+    return locs
 
 
-def tv_key(code, renderer=None):
-    """Press a key of the TV's own remote (its virtual remote). -> True if the TV took it."""
-    host = urllib.parse.urlparse(renderer or S.get("renderer") or "").hostname
-    apps = host and _dial_apps(host)
-    if not apps:
-        err(f"tv key {code}: no virtual remote on {host}")
-        return False
-    body = f'<?xml version="1.0" ?><remote><key code="{code}"/></remote>'.encode()
-    req = urllib.request.Request(apps + "vr/remote", data=body, headers={"Content-Type": "application/xml"})
+def facts(desc_url):
+    """What the renderer says about itself: host, its DLNA description (dmr: the whole text, and its
+    friendlyName / manufacturer / modelName / modelNumber / modelDescription), and its DIAL server if it
+    has one (dial_dd: the description, dial_apps: the Application-URL, dial_model)."""
+    hit = _facts.get(desc_url)
+    if hit and time.time() - hit[0] < FACTS_TTL:
+        return hit[1]
+    host = urllib.parse.urlparse(desc_url).hostname or ""
+    f = {"host": host, "renderer": desc_url}
     try:
-        with urllib.request.urlopen(req, timeout=8) as r:
-            ok = r.status == 200
+        x = urllib.request.urlopen(desc_url, timeout=5).read().decode(errors="replace")
+        f["dmr"] = x
+        for k in ("friendlyName", "manufacturer", "modelName", "modelNumber", "modelDescription"):
+            m = re.search(rf"<{k}>(.*?)</{k}>", x, re.S)
+            if m:
+                f[k] = html.unescape(m.group(1).strip())
     except OSError as e:
-        err(f"tv key {code}: {e}")
+        err(f"facts {desc_url}: {e}")
+    for loc in _ssdp("urn:dial-multiscreen-org:service:dial:1", host):
+        try:
+            with urllib.request.urlopen(loc, timeout=4) as r:
+                f["dial_dd"] = r.read().decode(errors="replace")
+                f["dial_apps"] = r.headers.get("Application-URL") or ""
+            m = re.search(r"<modelName>(.*?)</modelName>", f["dial_dd"], re.S)
+            f["dial_model"] = m.group(1).strip() if m else ""
+            break
+        except OSError as e:
+            err(f"dial {loc}: {e}")
+    _facts[desc_url] = (time.time(), f)
+    return f
+
+
+def profile_of(desc_url):
+    """(the profile that matches this renderer, its facts) - (None, facts) when none does."""
+    f = facts(desc_url) if desc_url else {}
+    for name, p in profiles().items():
+        m = p.get("match") or {}
+        if m and all(re.search(rx, f.get(k) or "", re.I | re.S) for k, rx in m.items()):
+            return p, f
+    return None, f
+
+
+def tv_key(key, renderer=None):
+    """Press a key of the renderer's own remote, by its profile ("back", "home"...). -> True if taken."""
+    r = renderer or S.get("renderer")
+    p, f = profile_of(r)
+    rc = (p or {}).get("remote") or {}
+    code = ((p or {}).get("keys") or {}).get(key)
+    if not rc or code is None:
+        err(f"tv key {key}: no profile for {f.get('friendlyName') or r} knows it")
         return False
-    err(f"tv key {code}: {'pressed' if ok else 'refused'}")
+    if rc.get("base") == "dial":
+        base = f.get("dial_apps") or ""
+        if not base:
+            _facts.pop(r, None)          # the DIAL port may have changed: looked up again next time
+            err(f"tv key {key}: {p['name']}: the device has no DIAL apps url now")
+            return False
+        url = base.rstrip("/") + "/" + rc.get("path", "").lstrip("/")
+    else:
+        url = rc.get("url", "").format(host=f.get("host", ""))
+    body = rc.get("body", "").format(code=code, key=key).encode() or None
+    req = urllib.request.Request(url, data=body, method=rc.get("method", "POST"),
+                                 headers={"Content-Type": rc.get("content_type", "text/plain")})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            ok = 200 <= resp.status < 300
+    except OSError as e:
+        _facts.pop(r, None)
+        err(f"tv key {key}: {p['name']}: {e}")
+        return False
+    err(f"tv key {key} ({code}): {p['name']}: {'pressed' if ok else 'refused'}")
     return ok
 
 
 def leave_player(renderer, wait=1.0):
-    """Back on the TV a moment after its Stop: her screen (the brain puts the film's folder there)
-    instead of the black player. In a thread: the caller holds the lock."""
+    """After a Stop: the keys the renderer's profile lists in after_stop (a TV that stays on its black
+    player screen: back), a moment later. In a thread: the caller holds the lock. No profile: nothing."""
     def go():
         time.sleep(wait)
-        tv_key(KEY_BACK, renderer)
+        p, _ = profile_of(renderer)
+        for k in (p or {}).get("after_stop") or []:
+            tv_key(k, renderer)
     threading.Thread(target=go, daemon=True).start()
 
 
@@ -912,6 +981,13 @@ def route(h, path, q):
             return h._json(200, control(q.get("action", ""), q.get("to"))) or True
         if path == "/dlna/state":
             return h._json(200, state(q.get("full") == "1")) or True
+        if path == "/dlna/profile":
+            # which profile drives the renderer and what it said about itself (descriptions cut)
+            p, f = profile_of(q.get("renderer") or S.get("renderer") or (settings().get("renderer") or {}).get("url"))
+            return h._json(200, {"profile": p, "facts": {k: (v if k not in ("dmr", "dial_dd") else len(v))
+                                                         for k, v in f.items()}}) or True
+        if path == "/dlna/key":
+            return h._json(200, {"ok": tv_key(q.get("name", ""), q.get("renderer") or None)}) or True
     except (ValueError, OSError, KeyError) as e:
         err(f"{path} {q}: {e!r}")
         return h._json(400, {"error": str(e)[:300]}) or True

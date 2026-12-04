@@ -150,8 +150,8 @@ def film_control(action, to=None):
 
 def _folder_after(path):
     """After a stop the film's folder waits on her screen («стоп не возвращает в медиатеку», the user,
-    2026-12-04). The TV stays on its black player screen until its remote's Back: the music service
-    presses it through the TV's virtual remote (services/music/video.py tv_key), and Back lands here."""
+    2026-12-04). A TV that stays on its black player screen after Stop gets its own remote's Back from
+    the music service, if a renderer profile knows how (services/music/renderers/), and Back lands here."""
     import os
     from core.util import log
     try:
