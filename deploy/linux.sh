@@ -149,6 +149,12 @@ if [ "$svc" = brain ]; then
     # with it, and the next «распечатай» printed an old photo (2026-11-25)
     "${SSH[@]}" 'for i in $(seq 90); do curl -sf localhost:8081/health | grep -q "\"busy\": true" || exit 0; sleep 2; done; echo "brain still busy after 3 min - deploying anyway"'
 fi
+if [ "$svc" = music ] && [ -z "${FORCE:-}" ]; then
+    # never under a film: the paused film's position lives in the service's memory - a restart left the TV
+    # stopped on a black screen and the remote saying nothing plays (2026-12-04). FORCE=1 to deploy anyway.
+    st=$("${SSH[@]}" 'curl -sf -m5 localhost:8904/dlna/state' | grep -o '"state": "[a-z]*"')
+    case "$st" in *idle*|"") ;; *) echo "a film is on the TV ($st) - not deploying music; FORCE=1 to override" >&2; exit 1 ;; esac
+fi
 git archive "$sha" "$src" | "${SSH[@]}" "rm -rf ~/eva-src/$svc && mkdir -p ~/eva-src/$svc && tar -x -C ~/eva-src/$svc --strip-components=$(echo "$src" | tr -cd / | wc -c | awk '{print $1+1}')"
 "${SSH[@]}" "cd ~/eva-src/$svc && echo $sha > DEPLOYED && docker build -q -f ${dockerfile:-Dockerfile} -t $image:$short -t $image:latest . >/dev/null \
 && docker rm -f $name >/dev/null 2>&1; docker run -d --name $name --restart unless-stopped $run $image:$short $cmd >/dev/null \
