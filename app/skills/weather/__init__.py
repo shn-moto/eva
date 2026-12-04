@@ -94,6 +94,41 @@ def weather(args, person):
     return "\n".join(out)
 
 
+def _t(x):
+    return f"{x:+.0f}".replace("+0", "0").replace("-0", "0")
+
+
+def brief(day="today"):
+    """A short spoken forecast for home without Claude (core/simple.py): today | tomorrow | week."""
+    where, err = _place("")
+    if err:
+        return err
+    lat, lon, label = where
+    q = urllib.parse.urlencode({
+        "latitude": lat, "longitude": lon, "timezone": TZ, "forecast_days": 7, "wind_speed_unit": "ms",
+        "current": "temperature_2m,weather_code",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,"
+                 "wind_speed_10m_max"})
+    d = _get(f"{FORECAST}?{q}")
+    dl, c = d.get("daily", {}), d.get("current", {})
+
+    def one(i, full=True):
+        rain = dl["precipitation_sum"][i] or 0
+        # words, not «-1…+5»: it is said aloud
+        s = f"от {_t(dl['temperature_2m_min'][i])} до {_t(dl['temperature_2m_max'][i])}°, {WMO.get(dl['weather_code'][i], '')}"
+        if full and rain >= 0.5:
+            s += f", осадки {rain:.0f} мм" if rain >= 1 else ", немного осадков"
+        if full and (dl["wind_speed_10m_max"][i] or 0) >= 8:
+            s += f", ветер до {dl['wind_speed_10m_max'][i]:.0f} м/с"
+        return s
+    if day == "week":
+        return "Погода на неделю: " + "; ".join(
+            f"{DAYS[time.strptime(t, '%Y-%m-%d').tm_wday]} {one(i, False)}" for i, t in enumerate(dl.get("time", []))) + "."
+    if day == "tomorrow":
+        return f"Завтра {one(1)}."
+    return f"Сейчас {_t(c.get('temperature_2m', 0))}°, {WMO.get(c.get('weather_code'), '')}. Сегодня {one(0)}."
+
+
 SKILL = Skill(
     name="weather",
     summary="погода: свежий прогноз на 1-16 дней (Open-Meteo), дома или где угодно",

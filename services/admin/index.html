@@ -2327,7 +2327,11 @@ $("#ws-rec").onclick = async () => {
 };
 // ---- «Команды» (admin.py /api/commands -> app/core/commands.py) ----
 const CM = { items: [], places: [] };
-const CACT = { say: "сказать вслух", telegram: "в Телеграм", where: "где человек", wake: "включить компьютер" };
+const CACT = { say: "сказать вслух", telegram: "в Телеграм", where: "где человек", wake: "включить компьютер",
+  weather: "погода", alarm: "будильник", remind: "напомнить", index: "индексация фото" };
+// the standard commands (app/core/simple.py): what "Где / кому" means for them
+const CTGT = { weather: [["", "по словам («завтра»)"], ["today", "сегодня"], ["tomorrow", "завтра"], ["week", "неделя"]],
+  index: [["start", "запустить"], ["status", "как идёт"], ["stop", "остановить"]] };
 function cmRender() {
   const opt = (pairs, cur) => (cur && !pairs.some(([v]) => v === cur) ? [...pairs, [cur, cur + " (нет такого)"]] : pairs)
     .map(([v, t]) => `<option value="${esc(v)}"${v === (cur || "") ? " selected" : ""}>${esc(t)}</option>`).join("");
@@ -2342,8 +2346,10 @@ function cmRender() {
       <td style="width:150px">${c.action === "say" ? `<select data-k="target">${opt([["", "— где —"], ...CM.places], c.target)}</select>`
         : c.action === "telegram" ? `<select data-k="target">${opt([["", "— кому —"], ...FAMILY.map(n => [n, n])], c.target)}</select>`
         : c.action === "wake" ? `<input data-k="target" value="${esc(c.target)}" placeholder="комп; пусто — единственный">`
+        : CTGT[c.action] ? `<select data-k="target">${opt(CTGT[c.action], c.target)}</select>`
+        : c.action === "alarm" || c.action === "remind" ? ""
         : `<input data-k="target" value="${esc(c.target)}" placeholder="имя; пусто — спросит">`}</td>
-      <td>${c.action === "where" || c.action === "wake" ? "" : `<input data-k="text" value="${esc(c.text)}" placeholder="пусто — пишет человек">`}</td>
+      <td>${["where", "wake", "weather", "index"].includes(c.action) ? "" : `<input data-k="text" value="${esc(c.text)}" placeholder="пусто — пишет человек">`}</td>
       <td style="width:130px"><input data-k="id" value="${esc(c.id)}"></td>
       <td class="c"><input type="checkbox" data-k="menu"${c.menu ? " checked" : ""}></td>
       <td class="c">${c.action === "say" ? `<input type="checkbox" data-k="relay"${c.relay ? " checked" : ""}>` : ""}</td>
@@ -2353,7 +2359,7 @@ function cmRender() {
     const c = CM.items[+tr.dataset.i];
     tr.querySelectorAll("[data-k]").forEach(e => e.onchange = () => {
       c[e.dataset.k] = e.type === "checkbox" ? e.checked : e.value.trim();
-      if (e.dataset.k === "action") { c.target = ""; cmRender(); }
+      if (e.dataset.k === "action") { c.target = c.action === "index" ? "start" : ""; cmRender(); }
       if (e.dataset.k === "on") tr.className = c.on ? "" : "off";
     });
     tr.querySelector('[data-a="del"]').onclick = () => {

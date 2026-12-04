@@ -85,6 +85,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 done = commands.handle(req["text"], person, req.get("key") or f"chat:{person.person_id}")
                 if done and "smart" not in done:
                     return self._json(200, dict(done, show=[]))
+                if not done:
+                    # a standard command in plain words («включи комп», «погода на завтра»): the local
+                    # router and a rule, not Claude (core/simple.py, todo 1)
+                    from core import simple
+                    key = req.get("key") or f"chat:{person.person_id}"
+                    try:
+                        hit = simple.route_text(req["text"], person)
+                    except Exception as e:
+                        log(f"simple: {e!r} - to Claude")
+                        hit = None
+                    if hit:
+                        commands._remember(req["text"], person, key, hit[0], hit[1])
+                        return self._json(200, {"reply": hit[0], "show": []})
                 text, shows = chat.reply(done["smart"] if done else req["text"], person,
                                          req.get("key") or f"chat:{person.person_id}", smart=bool(done))
                 return self._json(200, {"reply": text, "show": shows})

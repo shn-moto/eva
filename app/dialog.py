@@ -19,7 +19,7 @@ import memory
 import music
 import say
 import voices
-from core import cost, hub_ear, identity, listeners, llm, profile, router, screen
+from core import cost, hub_ear, identity, listeners, llm, profile, router, screen, simple
 from core.prompt import SILENT, system
 from core.speech import Voice, ui
 from core.util import log, ru_now
@@ -430,15 +430,13 @@ def local(text, person, r):
             reply = None
         elif intent == "time":
             reply = f"Сейчас {ru_now()}."
-        elif intent == "device_wake":
-            # without Claude: a magic packet from the hub (core/devices.py), not a "smart answer"
-            from core import devices
-            r["_call"] = ("wake_device", {"name": (r.get("query") or "").strip()})
-            if not person.may("adult"):
-                result = reply = "Компьютер включаю только по голосу взрослого из семьи."
-            else:
-                ok, result = devices.wake(r["_call"][1]["name"])
-                reply = "Включаю компьютер." if ok and "Отправила" in result else result
+        elif intent in simple.INTENTS:
+            # the standard commands (todo 1): by rules, with Claude's own tools, never Claude
+            reply, call = simple.run(intent, dict(r, _text=text), person)
+            if call:
+                r["_call"], result = call[:2], call[2]
+            if intent == "device_wake" and result and result.startswith("Отправила"):
+                reply = "Включаю компьютер."
         elif intent == "print_screen":
             # done here, without Claude: printing is not a "smart answer" and works
             # past the day's limit too (2026-11-25)

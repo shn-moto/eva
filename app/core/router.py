@@ -51,6 +51,11 @@ INTENTS = {
     "panel": "показать/скрыть панель на экране: args.panel - chat (окно чата) или stats (панель статуса: её собственные траты на API, токены), args.show true/false. Семейные расходы, деньги, траты по месяцам - это claude",
     "time": "который час / какое сегодня число / день недели",
     "device_wake": "включить (разбудить) компьютер: args.query - какой, как сказано (комп, компьютер, пк, ноутбук)",
+    "weather": "погода дома: args.day - today (сейчас, сегодня, без уточнения), tomorrow, week (на неделю, на выходные, на несколько дней). Погода в другом городе или совет (брать ли зонт в поездку) - claude",
+    "alarm_set": "будильник ОДИН раз (поставь будильник, разбуди меня): args.time - ЧЧ:ММ в 24 часа («в семь вечера» 19:00, «в три» 03:00), args.day - tomorrow, если сказано «завтра». Каждый день, по будням, с музыкой - claude",
+    "remind": "напомнить ОДИН раз тому, кто просит: args.query - о чём (без слова напомни и без времени), args.minutes - через сколько минут (через час 60, через полчаса 30) ИЛИ args.time - ЧЧ:ММ, args.day - tomorrow, если завтра. Напомнить другому человеку или повторять - claude",
+    "timer": "таймер, засеки время: args.minutes",
+    "photo_indexing": "индексация фотоархива: args.action - start (запусти, начни), status (как идёт, сколько осталось), stop (останови)",
     "print_screen": "распечатать то, что УЖЕ на экране, без описания что это: «распечатай это», «напечатай эту картинку / это фото / раскраску», «распечатай» без уточнения. Если сказано, что печатать, и это не «это» (список покупок, рецепт, фото с моря, отчёт) - claude",
 }
 
@@ -66,12 +71,15 @@ SCHEMA = {
         # Keep the examples' key order the same as this one.
         "lib": {"type": "string", "enum": ["video", "music"]},
         "query": {"type": "string"},
+        "time": {"type": "string"},
+        "minutes": {"type": "integer"},
+        "day": {"type": "string", "enum": ["today", "tomorrow", "week"]},
         "kind": {"type": "string", "enum": ["track", "selection", "album"]},
         "level": {"type": "integer"},
         "n": {"type": "integer"},
         "mode": {"type": "string", "enum": ["ascii", "image", "eq", "live2d"]},
         "panel": {"type": "string", "enum": ["chat", "stats"]},
-        "action": {"type": "string", "enum": ["pause", "resume", "stop", "next", "previous"]},
+        "action": {"type": "string", "enum": ["pause", "resume", "stop", "next", "previous", "start", "status"]},
         "show": {"type": "boolean"},
         # said to the end? false: the person goes on («Ева, напиши моей маме» ...
         # pause ... «что я её жду») - the dialog waits for the rest
@@ -136,10 +144,19 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "ева напиши моей маме" -> {"to_eva":true,"intent":"claude","complete":false}
 "ева передай папе что" -> {"to_eva":true,"intent":"claude","complete":false}
 "ева напиши маме что я скоро буду" -> {"to_eva":true,"intent":"claude","complete":true}
-"ева какая завтра погода" -> {"to_eva":true,"intent":"claude","complete":true}
+"ева какая завтра погода" -> {"to_eva":true,"intent":"weather","day":"tomorrow"}
+"ева дай прогноз погоды на неделю" -> {"to_eva":true,"intent":"weather","day":"week"}
+"какая погода" -> {"to_eva":true,"intent":"weather","day":"today"}
+"ева какая погода будет в кракове в субботу" -> {"to_eva":true,"intent":"claude","complete":true}
 "ева выключи будильник" -> {"to_eva":true,"intent":"music_stop"}
-"ева разбуди меня завтра в семь" -> {"to_eva":true,"intent":"claude"}
-"ева напомни в шесть позвонить бабушке" -> {"to_eva":true,"intent":"claude"}
+"ева разбуди меня завтра в семь" -> {"to_eva":true,"intent":"alarm_set","time":"07:00","day":"tomorrow"}
+"поставь будильник на три часа" -> {"to_eva":true,"intent":"alarm_set","time":"03:00"}
+"ева буди меня по будням в семь" -> {"to_eva":true,"intent":"claude"}
+"ева напомни в шесть позвонить бабушке" -> {"to_eva":true,"intent":"remind","query":"позвонить бабушке","time":"06:00"}
+"напомни выключить суп через час" -> {"to_eva":true,"intent":"remind","query":"выключить суп","minutes":60}
+"ева напомни маше купить хлеб" -> {"to_eva":true,"intent":"claude"}
+"засеки десять минут" -> {"to_eva":true,"intent":"timer","minutes":10}
+"ева запусти индексацию" -> {"to_eva":true,"intent":"photo_indexing","action":"start"}
 "ева распечатай это" -> {"to_eva":true,"intent":"print_screen"}
 "распечатай пожалуйста эту раскраску" -> {"to_eva":true,"intent":"print_screen"}
 "ева распечатай список покупок" -> {"to_eva":true,"intent":"claude"}

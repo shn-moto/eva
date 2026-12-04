@@ -17,6 +17,11 @@
             telegram  to a family member; target: the name
             where     where a person is; target: the name, empty = the command's text
             wake      switch a computer on over the network (core/devices.py); target: its name, empty = the only one
+            weather   home's forecast; target: today | tomorrow | week, empty = the command's text («завтра»)
+            alarm     a one-off alarm; the text is the time («7:30», «завтра в 6»)
+            remind    a one-off reminder; the text says what and when («через час выключить суп»)
+            index     photolib's indexing; target: start | status | stop
+    The last five are core/simple.py's standard commands; a time in words is read by the local router.
     text    a fixed text ("Ужин готов!"): the command needs none; {text} in it takes the command's text
 Every command done leaves its tool call and result in the chat's history, else she redoes it."""
 import json
@@ -55,7 +60,9 @@ def _pending_save():
 
 
 _pending = _pending_load()
-_ask = {"say": "Что сказать?", "telegram": "Что написать?", "where": "Кого найти?", "smart": "Что сделать?"}
+_ask = {"say": "Что сказать?", "telegram": "Что написать?", "where": "Кого найти?", "smart": "Что сделать?",
+        "alarm": "На какое время?", "remind": "О чём и когда напомнить?"}
+SIMPLE = {"wake": "device_wake", "weather": "weather", "alarm": "alarm_set", "remind": "remind", "index": "photo_indexing"}
 SMART = {"id": "smart", "key": "#", "title": "Умница (платный API)", "action": "smart"}      # ours, not in the file
 
 
@@ -105,7 +112,7 @@ def _fixed(c):
     """The command needs no text of its own."""
     if c["action"] == "where":
         return bool(c.get("target"))
-    if c["action"] == "wake":
+    if c["action"] in ("wake", "weather", "index"):
         return True
     return bool(c.get("text")) and "{text}" not in c["text"]
 
@@ -208,11 +215,8 @@ def _run(c, text, person):
     if c["action"] == "where":
         out = where(c.get("target") or text, person)
         return out, ("who_heard", {"name": c.get("target") or text}, out)
-    if c["action"] == "wake":
-        from skills.home import wake_pc
-        name = c.get("target") or text
-        out = wake_pc({"name": name}, person) if person.may("adult") else "Компьютер включают только взрослые."
-        return out, ("wake_device", {"name": name}, out)
+    if c["action"] in SIMPLE:
+        return _simple(c, text, person)
     said = (c.get("text") or "{text}").replace("{text}", text).strip()
     if len(said) > MAX_TEXT:
         out = f"Слишком длинно: до {MAX_TEXT} символов."
@@ -224,6 +228,34 @@ def _run(c, text, person):
     from skills.home import say_home
     out = say_home({"text": said, "where": c.get("target") or "main", "relay": bool(c.get("relay"))}, person)
     return out, ("say_at_home", {"text": said, "where": c.get("target") or "main"}, out)
+
+
+def _simple(c, text, person):
+    """A standard command (core/simple.py) from a short command: its target, else its text."""
+    from core import router, simple
+    act, arg = c["action"], (c.get("target") or "").strip()
+    said = (c.get("text") or "{text}").replace("{text}", text).strip()
+    low = (arg or said).lower()
+    if act == "wake":
+        r = {"query": arg or said}
+    elif act == "weather":
+        r = {"day": arg if arg in ("today", "tomorrow", "week") else
+             "week" if re.search(r"недел|дн", low) else "tomorrow" if "завтра" in low else "today"}
+    elif act == "index":
+        r = {"action": arg if arg in ("start", "status", "stop") else
+             "start" if re.search(r"старт|запус|нач", low) else "stop" if re.search(r"стоп|останов", low) else "status"}
+    else:
+        # the time in words: the same local router that reads it aloud (free)
+        phrase = ("ева разбуди меня " if act == "alarm" else "ева напомни ") + said
+        r = router.route(phrase, named=True)
+        if r is None:
+            return "Не могу разобрать время: локальный роутер не отвечает.", None
+        r["_text"] = phrase
+    try:
+        return simple.run(SIMPLE[act], r, person, ask=True)
+    except simple.NotSimple as e:
+        log(f"command @{c['key']}: {e}")
+        return "Так не разобрала: напиши это Еве обычным сообщением (например, напоминание другому человеку).", None
 
 
 def handle(text, person, key):

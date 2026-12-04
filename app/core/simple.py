@@ -1,0 +1,169 @@
+"""Standard commands: done by rules, without Claude (user, todo 1, 2026-12-04: the usual scenarios are
+easy to classify and script, and need no paid API). The local router (core/router.py) recognises them and
+fills the arguments; this module checks them and acts with the same tools Claude has:
+
+    device_wake      «включи комп»                         -> core/devices.py (tool wake_device)
+    weather          «погода на завтра / на неделю»         -> skills/weather brief (home only)
+    alarm_set        «поставь будильник на 3:00», «разбуди меня в 7»  -> calendar_add action alarm, once
+    remind           «напомни выключить суп через час»      -> calendar_add action remind, once
+    timer            «таймер на 10 минут»                   -> calendar_add action remind
+    photo_indexing   «запусти индексацию», «как идёт индексация»  -> photo_indexing (admins)
+
+A repeat («каждый день», «по будням»), a reminder for someone else, another city's weather: the router
+gives them to Claude. The voice (dialog.local), Telegram's free text (route_text) and Telegram's short
+commands (core/commands.py) all come here; each returns (the answer, (tool, input, result)) so the action
+lands in the history as a real tool call - else she redoes it."""
+import datetime as dt
+import re
+
+from core import router
+from core.util import log
+
+INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing")
+TEXT_MAX = 200               # longer Telegram text is a conversation, never a standard command
+
+
+def _hm(s):
+    m = re.fullmatch(r"\s*(\d{1,2})[:.](\d{2})\s*", str(s or ""))
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
+def when(r, nearest=False):
+    """The router's time -> a datetime in the future, or None.
+    minutes: from now; time "HH:MM" (+ day tomorrow): the next such moment. nearest: «в шесть» is the
+    nearer of 6:00 and 18:00 (a reminder); an alarm keeps the hour as said («в 7» = 7:00)."""
+    now = dt.datetime.now().replace(second=0, microsecond=0)
+    if r.get("minutes"):
+        m = int(r["minutes"])
+        return now + dt.timedelta(minutes=m) if 0 < m <= 7 * 24 * 60 else None
+    hm = _hm(r.get("time"))
+    if not hm:
+        return None
+    t = now.replace(hour=hm[0], minute=hm[1])
+    # "tomorrow" only when said: the router put it on «разбуди меня в семь вечера» at 17:28 (2026-12-04)
+    if r.get("day") == "tomorrow" and "завтр" in (r.get("_text") or "завтра").lower():
+        return t + dt.timedelta(days=1)
+    cands = [t, t + dt.timedelta(days=1)]
+    if nearest and hm[0] < 12:
+        cands += [t + dt.timedelta(hours=12)]
+    return min(c for c in cands if c > now)
+
+
+# what may follow «напомни» in a reminder to oneself; a word outside it is a person (dative): «напомни Маше»
+SELF_NEXT = {"мне", "нам", "пожалуйста", "через", "в", "во", "к", "завтра", "сегодня", "послезавтра", "утром", "вечером",
+             "днём", "днем", "ночью", "что", "чтобы", "про", "о", "об", "ещё", "еще"}
+
+
+def _check_remind(text, what):
+    """The router's reminder against the phrase itself (2026-12-04): «напомни маше в шесть купить хлеб» came as
+    a reminder to the asker, and «напомни через час что суп» as «выключить суп» (copied from an example)."""
+    if not text:
+        return
+    words = re.findall(r"\w+", text.lower())
+    i = next((k for k, w in enumerate(words) if w.startswith("напомн")), None)
+    if i is not None and i + 1 < len(words):
+        nxt = words[i + 1]
+        first = (re.findall(r"\w+", what.lower()) or [""])[0]
+        if nxt not in SELF_NEXT and not nxt.isdigit() and nxt != first:
+            raise NotSimple(f"a reminder for «{nxt}»?")
+    stems = {w[:5] for w in words}
+    if any(w[:5] not in stems for w in re.findall(r"\w+", what.lower())):
+        raise NotSimple(f"«{what}» is not in the phrase")
+
+
+def _say_time(t):
+    now = dt.datetime.now()
+    day = "" if t.date() == now.date() else "завтра в " if t.date() == now.date() + dt.timedelta(days=1) \
+        else t.strftime("%d.%m в ")
+    return f"{day}{t.hour}:{t.minute:02d}"
+
+
+class NotSimple(Exception):
+    """The phrase lacks what a rule needs (no time, nothing to remind of): Claude's, not a question back -
+    «напомни Маше купить хлеб» came as remind without a time, and it is a reminder for someone else."""
+
+
+def run(intent, r, person, ask=False):
+    """-> (answer, (tool, input, result) or None). ask: a short command asked for it - a missing time is
+    asked back; otherwise NotSimple (the caller gives the phrase to Claude)."""
+    if intent == "device_wake":
+        from core import devices
+        inp = {"name": (r.get("query") or "").strip()}
+        if not person.may("adult"):
+            out = "Компьютер включаю только взрослым из семьи."
+            return out, ("wake_device", inp, out)
+        tell = None
+        if person.channel != "voice" and person.name:
+            from skills.home import send
+            from core.identity import Person
+            tell = lambda text: send({"name": person.name, "text": text}, Person("Ева"))
+        ok, out = devices.wake(inp["name"], tell)
+        return out, ("wake_device", inp, out)
+    if intent == "weather":
+        from skills import weather
+        day = r.get("day") if r.get("day") in ("today", "tomorrow", "week") else "today"
+        out = weather.brief(day)
+        return out, ("weather", {"days": 7 if day == "week" else 2}, out)
+    if intent == "photo_indexing":
+        from skills import photos
+        action = r.get("action") if r.get("action") in ("start", "status", "stop") else "status"
+        if not person.may("admin"):
+            out = "Индексацию запускают только администраторы фотоархива."
+        else:
+            out = photos.index({"action": action}, person)
+        return out, ("photo_indexing", {"action": action}, out)
+    if intent in ("alarm_set", "remind", "timer"):
+        from skills import calendar
+        if not person.may("known"):
+            return "Не узнала голос: будильники и напоминания ставлю знакомым.", None
+        t = when(r, nearest=intent == "remind")
+        if not t and not ask:
+            raise NotSimple("no time")
+        if not t:
+            return ("На какое время? Скажи, например, «в 7:30» или «через 20 минут»." if intent != "timer"
+                    else "На сколько минут?"), None
+        if intent == "alarm_set":
+            args = {"title": "будильник", "when": t.strftime("%Y-%m-%d %H:%M"), "action": "alarm"}
+            ok = f"Будильник на {_say_time(t)}."
+        else:
+            what = (r.get("query") or "").strip(" .,!") if intent == "remind" else ""
+            if intent == "timer":
+                what = f"прошло {int(r.get('minutes') or 0)} мин, таймер"
+            elif what:
+                _check_remind(r.get("_text"), what)
+            if not what:
+                if not ask:
+                    raise NotSimple("nothing to remind of")
+                return "О чём напомнить?", None
+            args = {"title": what[:60], "when": t.strftime("%Y-%m-%d %H:%M"), "action": "remind", "text": what}
+            ok = (f"Таймер на {int(r.get('minutes') or 0)} мин." if intent == "timer"
+                  else f"Напомню {_say_time(t)}: {what}.")
+        out = calendar.add(args, person)
+        return (ok if out.startswith("Добавила") else out), ("calendar_add", args, out)
+    raise ValueError(f"not a standard command: {intent}")
+
+
+# the standard commands Telegram's free text may take without Claude (the voice has the whole catalog)
+TEXT_OK = set(INTENTS) | {"time"}
+
+
+def route_text(text, person):
+    """Telegram's free text: a standard command -> (answer, call) done here; None - Claude's."""
+    t = text.strip()
+    if not t or len(t) > TEXT_MAX or t.startswith(("/", "@")) or "[прислан файл:" in t:
+        return None
+    r = router.route(t, named=True, in_dialog=True)
+    if not r or r.get("intent") not in TEXT_OK:
+        return None
+    r["_text"] = t
+    log(f"simple: telegram {person.name}: {r['intent']} {({k: v for k, v in r.items() if k not in ('intent', 'ms', 'to_eva', 'complete')})}")
+    if r["intent"] == "time":
+        from core.util import ru_now
+        return f"Сейчас {ru_now()}.", None
+    try:
+        return run(r["intent"], r, person)
+    except NotSimple as e:
+        log(f"simple: {r['intent']}: {e} - to Claude")
+        return None
