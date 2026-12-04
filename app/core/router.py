@@ -60,13 +60,17 @@ SCHEMA = {
         # first, so the model decides who is spoken to before what is asked
         "to_eva": {"type": "boolean"},
         "intent": {"type": "string", "enum": list(INTENTS)},
+        # llama.cpp's grammar lets optional keys come only in this order: a key the
+        # model skips past is gone. The examples write lib before query, so with
+        # query first every library_find lost its title (2026-12-04, since 11-27 at least).
+        # Keep the examples' key order the same as this one.
+        "lib": {"type": "string", "enum": ["video", "music"]},
         "query": {"type": "string"},
         "kind": {"type": "string", "enum": ["track", "selection", "album"]},
         "level": {"type": "integer"},
         "n": {"type": "integer"},
         "mode": {"type": "string", "enum": ["ascii", "image", "eq", "live2d"]},
         "panel": {"type": "string", "enum": ["chat", "stats"]},
-        "lib": {"type": "string", "enum": ["video", "music"]},
         "action": {"type": "string", "enum": ["pause", "resume", "stop", "next", "previous"]},
         "show": {"type": "boolean"},
         # said to the end? false: the person goes on («Ева, напиши моей маме» ...
