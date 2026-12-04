@@ -32,7 +32,7 @@ for another one). Press a key by hand: `GET :8904/dlna/key?name=back`.
   },
   "keys": {"back": 1010, "home": 1048, ...},
   "after_stop": ["back"],                  // pressed a second after our Stop and after a film's end
-  "after_play": ["dlna:volume_nudge"]      // done once the TV reports PLAYING after each start
+  "after_play": ["volume_up", "volume_down"]  // done once the TV reports PLAYING after each start
 }
 ```
 

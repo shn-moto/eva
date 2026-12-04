@@ -711,14 +711,14 @@ def _control(desc_url, svc="AVTransport"):
     return _desc[(desc_url, svc)]
 
 
-def soap(desc_url, action, args="", svc="AVTransport"):
+def soap(desc_url, action, args="", svc="AVTransport", timeout=10):
     body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
             's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
             f'<u:{action} xmlns:u="urn:schemas-upnp-org:service:{svc}:1"><InstanceID>0</InstanceID>{args}'
             f'</u:{action}></s:Body></s:Envelope>')
     req = urllib.request.Request(_control(desc_url, svc), data=body.encode(), headers={
         "Content-Type": 'text/xml; charset="utf-8"', "SOAPACTION": f'"urn:schemas-upnp-org:service:{svc}:1#{action}"'})
-    with urllib.request.urlopen(req, timeout=10) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode(errors="replace")
 
 
@@ -733,7 +733,30 @@ def volume(desc_url, to):
     if new != cur:
         soap(desc_url, "SetVolume", f"<Channel>Master</Channel><DesiredVolume>{new}</DesiredVolume>",
              "RenderingControl")
+    _vol.update(v=new, at=time.time())
     return new
+
+
+# The TV's volume for the remote's view, asked in the background: the TV's DLNA control hangs after a
+# film starts until a key is pressed (2026-12-04), and every poll of the remote waited 10 s on it -
+# the remote said nothing was playing while the film went on.
+_vol = {"v": None, "at": 0.0, "asking": False}
+
+
+def _volume_now(renderer):
+    if _vol["asking"] or time.time() - _vol["at"] < 3:
+        return _vol["v"]
+    _vol["asking"] = True
+
+    def ask():
+        try:
+            _vol["v"] = int(_tag(soap(renderer, "GetVolume", "<Channel>Master</Channel>", "RenderingControl",
+                                      timeout=3), "CurrentVolume") or 0)
+        except (OSError, ValueError):
+            _vol["v"] = None
+        _vol.update(at=time.time(), asking=False)
+    threading.Thread(target=ask, daemon=True).start()
+    return _vol["v"]
 
 
 def _tag(x, n):
@@ -945,11 +968,7 @@ def state(full=False):
            "dur": round(S["dur"]), "renderer": S["renderer"],
            "switching": _restart["timer"] is not None}      # a restart (track, seek) is waiting: the remote shows it
     if full and cur:
-        try:
-            out["volume"] = int(_tag(soap(S["renderer"], "GetVolume", "<Channel>Master</Channel>", "RenderingControl"),
-                                     "CurrentVolume") or 0)
-        except (OSError, KeyError, ValueError):
-            out["volume"] = None
+        out["volume"] = _volume_now(S["renderer"])
         tr, idx = audio_tracks(cur), audio_track(cur)[0]
         x = next((t for t in tr if t["index"] == idx), None)
         out["tracks"] = len(tr)
@@ -986,8 +1005,9 @@ def watch():
             if not S["renderer"] or not S["queue"]:
                 continue
             try:
-                st = _tag(soap(S["renderer"], "GetTransportInfo"), "CurrentTransportState") or "?"
-                pi = soap(S["renderer"], "GetPositionInfo")
+                # short timeouts: this holds the lock, and a hung TV held stop / seek 20 s a poll (2026-12-04)
+                st = _tag(soap(S["renderer"], "GetTransportInfo", timeout=4), "CurrentTransportState") or "?"
+                pi = soap(S["renderer"], "GetPositionInfo", timeout=4)
             except OSError as e:
                 S["fails"] = S.get("fails", 0) + 1
                 if S["fails"] >= 20:            # a minute without the TV: it is off, the queue ends
@@ -998,7 +1018,7 @@ def watch():
             pos = _abs(_secs(_tag(pi, "RelTime")))
             if st in ("PLAYING", "PAUSED_PLAYBACK", "TRANSITIONING"):
                 if st == "PLAYING" and not S["seen_play"]:
-                    profile_actions(S["renderer"], "after_play", 0.5)
+                    profile_actions(S["renderer"], "after_play", 1.0)
                 S["seen_play"] = S["seen_play"] or st == "PLAYING"
                 S["state"] = {"PLAYING": "playing", "PAUSED_PLAYBACK": "paused"}.get(st, "starting")
                 if pos:

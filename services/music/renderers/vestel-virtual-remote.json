@@ -1,6 +1,6 @@
 {
   "name": "Vestel virtual remote",
-  "about": "TVs built on Vestel's platform (sold as Philips, Toshiba, Hitachi, Telefunken, Finlux, Panasonic and others). Recognised by their DIAL description in the restful-tv-org namespace. Keys go by POST to the DIAL Application-URL + vr/remote (as pyvesteltv and ha-vestel-toshiba-tv do); the TV's setting «virtual remote» must be on. After Stop such a TV stays on its black player screen until Back (2026-12-04): after_stop presses it. It also starts some films silent until its volume is touched (2026-12-04): after_play nudges the volume.",
+  "about": "TVs built on Vestel's platform (sold as Philips, Toshiba, Hitachi, Telefunken, Finlux, Panasonic and others). Recognised by their DIAL description in the restful-tv-org namespace. Keys go by POST to the DIAL Application-URL + vr/remote (as pyvesteltv and ha-vestel-toshiba-tv do); the TV's setting «virtual remote» must be on. After Stop such a TV stays on its black player screen until Back (2026-12-04): after_stop presses it. It also starts every film muted, its DLNA control hung, until a key is pressed (2026-12-04: DLNA SetMute / GetVolume timed out for 3 minutes, a volume key by the virtual remote brought both back): after_play presses volume up and down.",
   "match": {"dial_dd": "urn:restful-tv-org:schemas:upnp-dd"},
   "remote": {
     "base": "dial",
@@ -16,5 +16,5 @@
     "0": 1000, "1": 1001, "2": 1002, "3": 1003, "4": 1004, "5": 1005, "6": 1006, "7": 1007, "8": 1008, "9": 1009
   },
   "after_stop": ["back"],
-  "after_play": ["dlna:volume_nudge"]
+  "after_play": ["volume_up", "volume_down"]
 }
