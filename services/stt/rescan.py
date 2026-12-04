@@ -56,7 +56,7 @@ def _run(days):
 def _heard_clips(days, linked):
     """The STT log's clips of these days that no memory row points to."""
     st, out = S(), []
-    for day in sorted(os.listdir(st.LOG_DIR))[-days - 1:]:
+    for day in st.log_days()[-days - 1:]:
         d = os.path.join(st.LOG_DIR, day)
         for fn in sorted(os.listdir(d)):
             if not fn.endswith(".json") or "-raw" in fn:
@@ -154,7 +154,7 @@ def mark_echo(days=30):
                             " AND ts > now() - make_interval(days => %s)", (days + 1,)).fetchall()
     replies = [(ts.timestamp(), set(_words(t))) for ts, t in replies]
     n = 0
-    for day in sorted(os.listdir(st.LOG_DIR))[-days - 1:]:
+    for day in st.log_days()[-days - 1:]:
         d = os.path.join(st.LOG_DIR, day)
         for fn in sorted(os.listdir(d)):
             if not fn.endswith(".json") or "-raw" in fn:

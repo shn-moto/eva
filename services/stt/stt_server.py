@@ -469,6 +469,19 @@ LOG_DIR = os.environ.get("STT_LOG_DIR", "")      # every phrase kept here (shn-l
 LOG_DAYS = int(os.environ.get("STT_LOG_DAYS", "30"))
 
 
+def log_days():
+    """The STT log's day folders, oldest first. Only those: the ear keeps its own
+    files there too (ear-null.npz, ear-box/, ear-rec/), which sort after the dates
+    (2026-12-04: the voice rescan took ear-null.json for a day - NotADirectoryError;
+    the cleanup counted them as days and kept 26 days of clips, 3 of raw mics)."""
+    import re
+    try:
+        return sorted(d for d in os.listdir(LOG_DIR)
+                      if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) and os.path.isdir(os.path.join(LOG_DIR, d)))
+    except OSError:
+        return []
+
+
 def clip_emb(audio):
     """"<date>/<time>[#t=from[,to]]" (a phrase's sound, as the memory stores it)
     -> {"emb", "dur"} or {"error"}"""
@@ -625,7 +638,7 @@ def keep(audio, out, ms, raw=None):
                 w.writeframes(raw.astype("<i2").tobytes())
         # older days go; a phrase marked to keep on the admin page was copied
         # out to the keep folder before that
-        days = sorted(os.listdir(LOG_DIR))
+        days = log_days()
         for old in days[:-LOG_DAYS]:
             shutil.rmtree(os.path.join(LOG_DIR, old), ignore_errors=True)
         for old in days[-LOG_DAYS:-RAW_DAYS]:                  # the raw mics go sooner
