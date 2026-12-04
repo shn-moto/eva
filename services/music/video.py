@@ -620,15 +620,74 @@ def tv_key(key, renderer=None):
     return ok
 
 
-def leave_player(renderer, wait=1.0):
-    """After a Stop: the keys the renderer's profile lists in after_stop (a TV that stays on its black
-    player screen: back), a moment later. In a thread: the caller holds the lock. No profile: nothing."""
+def volume_nudge(renderer):
+    """The TV's volume one step up and back (DLNA RenderingControl, any renderer): a TV that starts a
+    stream silent until its volume is touched (2026-12-04, every film: «как будто mute, нажмёшь
+    громкость - играет») gets the touch. Mute is cleared too."""
+    try:
+        soap(renderer, "SetMute", "<Channel>Master</Channel><DesiredMute>0</DesiredMute>", "RenderingControl")
+    except OSError:
+        pass
+    v = volume(renderer, "+1")
+    time.sleep(0.4)
+    volume(renderer, str(max(0, v - 1)))
+    err(f"volume nudge: {v - 1} -> {v} -> {v - 1}")
+
+
+DLNA_ACTIONS = {"dlna:volume_nudge": volume_nudge}
+
+
+def profile_actions(renderer, which, wait=1.0):
+    """Run the renderer profile's list `which` (after_stop, after_play): key names of its own remote,
+    or generic DLNA actions ("dlna:volume_nudge"). A moment later, in a thread: the caller holds the
+    lock. No profile: nothing."""
     def go():
         time.sleep(wait)
         p, _ = profile_of(renderer)
-        for k in (p or {}).get("after_stop") or []:
-            tv_key(k, renderer)
+        for a in (p or {}).get(which) or []:
+            try:
+                DLNA_ACTIONS[a](renderer) if a in DLNA_ACTIONS else tv_key(a, renderer)
+            except (OSError, ValueError, KeyError) as e:
+                err(f"{which} {a}: {e}")
     threading.Thread(target=go, daemon=True).start()
+
+
+def leave_player(renderer, wait=1.0):
+    """After a Stop: the profile's after_stop (a TV that stays on its black player screen: back)."""
+    profile_actions(renderer, "after_stop", wait)
+
+
+# ---- a film started again from a place (a sound track, a seek on a remuxed stream): coalesced ----
+# Each restart is heavy (the TV stops, asks for the stream five times, starts): four clicks on the
+# track button were four restarts and the place walked back 22 -> 12 s (2026-12-04). Requests within
+# RESTART_DELAY of each other become one restart, never sooner than RESTART_GAP after the last one.
+RESTART_DELAY = 1.5
+RESTART_GAP = 4.0
+_restart = {"timer": None, "at": None, "last": 0.0}
+
+
+def _schedule_restart(at, wait=RESTART_DELAY):
+    """The film again from `at` (s), `wait` after the last such request. Caller holds _slock.
+    A track picked from the remote's list comes with a short wait: the page has waited 2 s itself."""
+    _restart["at"] = at
+    if _restart["timer"]:
+        _restart["timer"].cancel()
+    delay = max(wait, _restart["last"] + RESTART_GAP - time.time())
+    _restart["timer"] = threading.Timer(delay, _do_restart)
+    _restart["timer"].daemon = True
+    _restart["timer"].start()
+
+
+def _do_restart():
+    with _slock:
+        at, _restart["timer"], _restart["at"] = _restart["at"], None, None
+        if at is None or not S["queue"]:
+            return
+        _restart["last"] = time.time()
+        try:
+            _start(S["index"], at=at)
+        except OSError as e:
+            err(f"restart at {at:.0f} s: {e}")
 
 
 _desc = {}
@@ -839,11 +898,12 @@ def control(action, to=None):
             # «+30» / «-300» from where it is, or a time «1:02:03» / seconds. The TV seeks no live
             # stream (710, 2026-12-03): a remuxed film starts again from there; a file is sought on the TV
             p = S["queue"][S["index"]]
-            now = S["held"] if S.get("held") is not None else S["pos"]
+            # a seek waiting to be done counts as where the film is: «+30 +30 +30» is +90
+            now = _restart["at"] if _restart["at"] is not None else S["held"] if S.get("held") is not None else S["pos"]
             t = now + float(to) if to[:1] in "+-" else (_secs(to) if ":" in to else float(to))
             t = max(0.0, min(t, (S["dur"] or t + 1) - 10))
             if "/video/t/" in file_url(p, S["renderer"]):
-                _start(S["index"], at=t)
+                _schedule_restart(t)
             else:
                 h, m = divmod(int(t), 3600)
                 soap(S["renderer"], "Seek", f"<Unit>REL_TIME</Unit><Target>{h}:{m // 60:02d}:{m % 60:02d}</Target>")
@@ -856,9 +916,13 @@ def control(action, to=None):
                 return {"error": "в фильме одна звуковая дорожка"}
             cur = audio_track(p)[0]
             ids = [x["index"] for x in tr]
-            CHOSEN[p] = int(to) if to and to.isdigit() and int(to) in ids else ids[(ids.index(cur) + 1) % len(ids)]
-            now = S["held"] if S.get("held") is not None else S["pos"]
-            _start(S["index"], at=max(0.0, now - 3))
+            new = int(to) if to and to.isdigit() and int(to) in ids else ids[(ids.index(cur) + 1) % len(ids)]
+            if new == cur and _restart["timer"] is None:
+                return state()                 # the track already playing: nothing to restart
+            CHOSEN[p] = new
+            # the place as it is: the stream starts at the keyframe before it anyway (no -3 s more)
+            now = _restart["at"] if _restart["at"] is not None else S["held"] if S.get("held") is not None else S["pos"]
+            _schedule_restart(now, 0.2 if to else RESTART_DELAY)
         else:
             return {"error": f"не знаю действия {action}"}
     return state()
@@ -871,7 +935,9 @@ def state(full=False):
     held = S.get("held")
     out = {"state": S["state"], "title": os.path.splitext(os.path.basename(cur))[0] if cur else None,
            "path": cur, "index": S["index"] + 1 if q else 0, "count": len(q),
-           "pos": round(held if held is not None else S["pos"]), "dur": round(S["dur"]), "renderer": S["renderer"]}
+           "pos": round(_restart["at"] if _restart["at"] is not None else held if held is not None else S["pos"]),
+           "dur": round(S["dur"]), "renderer": S["renderer"],
+           "switching": _restart["timer"] is not None}      # a restart (track, seek) is waiting: the remote shows it
     if full and cur:
         try:
             out["volume"] = int(_tag(soap(S["renderer"], "GetVolume", "<Channel>Master</Channel>", "RenderingControl"),
@@ -881,6 +947,11 @@ def state(full=False):
         tr, idx = audio_tracks(cur), audio_track(cur)[0]
         x = next((t for t in tr if t["index"] == idx), None)
         out["tracks"] = len(tr)
+        out["track"] = idx
+        out["track_list"] = [{"index": t["index"], "label": " ".join(v for v in (
+            t["title"] or t["lang"] or f"дорожка {n}", f"({t['codec']}" + (f" {t['channels']}ch)" if t.get("channels")
+                                                                          else ")")) if v)}
+                             for n, t in enumerate(tr, 1)]
         if x:
             out["audio"] = " ".join(v for v in (x["title"] or x["lang"], f"({x['codec']}"
                                                 + (f" {x['channels']}ch)" if x.get("channels") else ")")) if v)
@@ -920,6 +991,8 @@ def watch():
             S["fails"] = 0
             pos = _abs(_secs(_tag(pi, "RelTime")))
             if st in ("PLAYING", "PAUSED_PLAYBACK", "TRANSITIONING"):
+                if st == "PLAYING" and not S["seen_play"]:
+                    profile_actions(S["renderer"], "after_play", 0.5)
                 S["seen_play"] = S["seen_play"] or st == "PLAYING"
                 S["state"] = {"PLAYING": "playing", "PAUSED_PLAYBACK": "paused"}.get(st, "starting")
                 if pos:
