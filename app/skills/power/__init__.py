@@ -174,12 +174,12 @@ CUR_WORDS = {"PLN": "злотых", "EUR": "евро", "USD": "долларов"
 
 
 def _n(x, digits=1):
-    return f"{x:.{digits}f}".replace(".", ",")
+    return f"{x:.{digits}f}"           # a dot: «4,3, Кабинет 2,8» read badly in Telegram (user, 2026-12-04)
 
 
 def brief():
     """Now / today / this month, said aloud without Claude (core/simple.py): the app's own numbers.
-    Units in words with a fraction always ("0,5 киловатта", "10,5 киловатт-часа"): it is read aloud."""
+    Units in words with a fraction always ("0.5 киловатта", "10.5 киловатт-часа"): it is read aloud."""
     ds, s = _devices()
     live = _get("/api/live-summary")
     used = [d for d in s.get("devices") or []]
