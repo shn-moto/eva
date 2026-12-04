@@ -158,6 +158,50 @@ def duration(path):
         return 0.0
 
 
+_vcache = {}
+
+
+def vinfo(path):
+    """(codec, width) of the film's video, cached."""
+    if path not in _vcache:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                            "stream=codec_name,width", "-of", "csv=p=0", path], capture_output=True, text=True, timeout=30)
+        c, _, w = r.stdout.strip().partition(",")
+        _vcache[path] = (c, int(w) if w.strip().isdigit() else 0)
+    return _vcache[path]
+
+
+_kcache = {}
+
+
+def keyframe_before(path, t):
+    """The last keyframe at or before t, s: a copied video can start only there."""
+    key = (path, round(t, 1))
+    if key not in _kcache:
+        r = subprocess.run(["ffprobe", "-v", "error", "-fflags", "+genpts", "-select_streams", "v:0",
+                            "-show_entries", "packet=dts_time,pts_time,flags", "-of", "csv=p=0",
+                            "-read_intervals", f"{max(0.0, t - 20):.2f}%{t + 0.05:.2f}", path],
+                           capture_output=True, text=True, timeout=30)
+        ks = []
+        for line in r.stdout.splitlines():
+            f = line.split(",")
+            if len(f) >= 3 and f[-1].startswith("K"):
+                v = next((x for x in f[:-1] if re.fullmatch(r"[\d.]+", x)), None)
+                if v and float(v) <= t + 0.05:
+                    ks.append(float(v))
+        _kcache[key] = max(ks) if ks else t
+    return _kcache[key]
+
+
+# a resumed / sought stream re-encoded so it starts on the very frame (a copy starts only on a keyframe: 1-8 s
+# earlier in an XviD film - the remote's pause at 0:30 came back at ~0:20, 2026-12-04). The same codec the TV
+# already plays from the copy; only light video (SD/HD-ready MPEG-4, H.264 up to 1280) - 30 s of an XviD film
+# cost 0.74 s of CPU; anything heavier is copied from the keyframe before the point.
+EXACT = {"mpeg4": ["-c:v", "mpeg4", "-q:v", "3"],
+         "h264": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-g", "50"]}
+EXACT_MAX_W = 1280
+
+
 _plock = threading.Lock()
 _pbusy = {}
 
@@ -331,6 +375,16 @@ def serve_remux(h, tok):
             start = dur * int(b.group(1)) / max(1, os.path.getsize(p))
             base, mode = start, "guess"
     start = max(0.0, min(start, max(0.0, dur - 5))) if dur else start
+    vcodec = ["-c:v", "copy"]
+    if start > 0:
+        codec, width = vinfo(p)
+        if codec in EXACT and width <= EXACT_MAX_W:
+            vcodec = EXACT[codec]
+        else:
+            k = keyframe_before(p, start)
+            if mode == "add":
+                base = k                  # the TV's 0 is that keyframe: the place stays exact
+            start = k
     if S["queue"] and S["queue"][S["index"]] == p:
         S.update(base=base, base_mode=mode)
     h.send_response(200)
@@ -347,9 +401,9 @@ def serve_remux(h, tok):
     # +genpts: an AVI has no timestamps - "first pts and dts value must be set", ffmpeg died at once
     # and the TV hung waiting for the stream (2026-12-02, an XviD + AC3 film)
     ff = subprocess.Popen(["ffmpeg", "-v", "error", "-fflags", "+genpts", "-ss", f"{start:.2f}", "-i", p, "-map", "0:v:0",
-                           "-map", f"0:{aidx}", "-c:v", "copy", "-c:a", "mp2", "-b:a", "256k", "-ac", "2",
+                           "-map", f"0:{aidx}", *vcodec, "-c:a", "mp2", "-b:a", "256k", "-ac", "2",
                            "-ar", "48000", "-f", "mpegts", "pipe:1"], stdout=subprocess.PIPE, stderr=sys.stderr)
-    err(f"remux from {start:.0f} s: {os.path.basename(p)}")
+    err(f"remux from {start:.1f} s ({'exact, ' + vcodec[1] if vcodec[1] != 'copy' else 'copy'}): {os.path.basename(p)}")
     try:
         while chunk := ff.stdout.read(188 * 1400):
             h.wfile.write(chunk)
@@ -624,7 +678,8 @@ def control(action, to=None):
                 S["state"] = "paused"
         elif action == "resume":
             if S.get("held") is not None:
-                _start(S["index"], at=max(0.0, S["held"] - 3))
+                # the very place: no step back (it went 3 s + up to a keyframe back, 2026-12-04)
+                _start(S["index"], at=S["held"])
             else:
                 soap(S["renderer"], "Play", "<Speed>1</Speed>")
         elif action == "stop":
