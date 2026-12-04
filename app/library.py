@@ -107,8 +107,7 @@ def control(args, person):
         if a == "status":
             r = _get("/dlna/state")
         else:
-            q = f"&to={urllib.parse.quote(args['to'])}" if args.get("to") else ""
-            r = _get(f"/dlna/control?action={a}{q}")
+            r = film_control(a, args.get("to"))
     except OSError as e:
         return f"Не получилось: {e}"
     if r.get("error"):
@@ -140,9 +139,28 @@ def film():
 
 def film_control(action, to=None):
     """-> the service's answer (dict); the cached state is dropped - a stop ends the film."""
+    st = film() if action == "stop" else None
     q = f"&to={urllib.parse.quote(str(to))}" if to is not None else ""
     _FILM["at"] = 0.0
-    return _get(f"/dlna/control?action={action}{q}", 15)
+    r = _get(f"/dlna/control?action={action}{q}", 15)
+    if st and st.get("path") and not r.get("error"):
+        _folder_after(st["path"])
+    return r
+
+
+def _folder_after(path):
+    """After a stop the film's folder waits on her screen. The TV stays on its own black player screen
+    and only its remote's Back leaves it - CEC (input switch, Exit / Back keys) and an emptied DLNA
+    URI were all ignored (2026-12-04) - so Back lands in the library, not on her face («стоп не
+    возвращает в медиатеку», the user)."""
+    import os
+    from core.util import log
+    try:
+        out = browse({"path": os.path.dirname(path), "kind": "video"}, None)
+        if getattr(out, "show", None):
+            screen.present(out.show)
+    except Exception as e:
+        log(f"library after the stop: {e}")
 
 
 def ring_to_tv():
