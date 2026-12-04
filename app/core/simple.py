@@ -8,6 +8,8 @@ fills the arguments; this module checks them and acts with the same tools Claude
     remind           «напомни выключить суп через час»      -> calendar_add action remind, once
     timer            «таймер на 10 минут»                   -> calendar_add action remind
     photo_indexing   «запусти индексацию», «как идёт индексация»  -> photo_indexing (admins)
+    calendar_day     «что у меня завтра», «что в календаре на неделю»  -> skills/calendar day_brief
+    power            «сколько потребляем электричества»     -> skills/power brief (adults)
 
 A repeat («каждый день», «по будням»), a reminder for someone else, another city's weather: the router
 gives them to Claude. The voice (dialog.local), Telegram's free text (route_text) and Telegram's short
@@ -19,7 +21,7 @@ import re
 from core import router
 from core.util import log
 
-INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing")
+INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing", "calendar_day", "power")
 TEXT_MAX = 200               # longer Telegram text is a conversation, never a standard command
 
 
@@ -106,6 +108,19 @@ def run(intent, r, person, ask=False):
         day = r.get("day") if r.get("day") in ("today", "tomorrow", "week") else "today"
         out = weather.brief(day)
         return out, ("weather", {"days": 7 if day == "week" else 2}, out)
+    if intent == "calendar_day":
+        from skills import calendar
+        day = r.get("day") if r.get("day") in ("today", "tomorrow", "week") else "tomorrow"
+        if not person.may("known"):
+            return "Не узнала голос: календарь рассказываю знакомым.", None
+        out = calendar.day_brief(day)
+        return out, ("calendar_list", {"days": 7 if day == "week" else 2}, out)
+    if intent == "power":
+        from skills import power
+        if not person.may("adult"):
+            return "Про электричество рассказываю взрослым.", None
+        out = power.brief()
+        return out, ("power_devices", {}, out)
     if intent == "photo_indexing":
         from skills import photos
         action = r.get("action") if r.get("action") in ("start", "status", "stop") else "status"

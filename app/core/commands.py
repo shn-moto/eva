@@ -21,7 +21,9 @@
             alarm     a one-off alarm; the text is the time («7:30», «завтра в 6»)
             remind    a one-off reminder; the text says what and when («через час выключить суп»)
             index     photolib's indexing; target: start | status | stop
-    The last five are core/simple.py's standard commands; a time in words is read by the local router.
+            calendar  what is planned; target: today | tomorrow | week, empty = the command's text
+            power     electricity now / today / this month
+    The last seven are core/simple.py's standard commands; a time in words is read by the local router.
     text    a fixed text ("Ужин готов!"): the command needs none; {text} in it takes the command's text
 Every command done leaves its tool call and result in the chat's history, else she redoes it."""
 import json
@@ -62,7 +64,8 @@ def _pending_save():
 _pending = _pending_load()
 _ask = {"say": "Что сказать?", "telegram": "Что написать?", "where": "Кого найти?", "smart": "Что сделать?",
         "alarm": "На какое время?", "remind": "О чём и когда напомнить?"}
-SIMPLE = {"wake": "device_wake", "weather": "weather", "alarm": "alarm_set", "remind": "remind", "index": "photo_indexing"}
+SIMPLE = {"wake": "device_wake", "weather": "weather", "alarm": "alarm_set", "remind": "remind", "index": "photo_indexing",
+          "calendar": "calendar_day", "power": "power"}
 SMART = {"id": "smart", "key": "#", "title": "Умница (платный API)", "action": "smart"}      # ours, not in the file
 
 
@@ -112,7 +115,7 @@ def _fixed(c):
     """The command needs no text of its own."""
     if c["action"] == "where":
         return bool(c.get("target"))
-    if c["action"] in ("wake", "weather", "index"):
+    if c["action"] in ("wake", "weather", "index", "calendar", "power"):
         return True
     return bool(c.get("text")) and "{text}" not in c["text"]
 
@@ -238,9 +241,12 @@ def _simple(c, text, person):
     low = (arg or said).lower()
     if act == "wake":
         r = {"query": arg or said}
-    elif act == "weather":
+    elif act in ("weather", "calendar"):
         r = {"day": arg if arg in ("today", "tomorrow", "week") else
-             "week" if re.search(r"недел|дн", low) else "tomorrow" if "завтра" in low else "today"}
+             "week" if re.search(r"недел|дн", low) else "tomorrow" if "завтра" in low else
+             "today" if act == "weather" or "сегодн" in low else "tomorrow"}
+    elif act == "power":
+        r = {}
     elif act == "index":
         r = {"action": arg if arg in ("start", "status", "stop") else
              "start" if re.search(r"старт|запус|нач", low) else "stop" if re.search(r"стоп|останов", low) else "status"}

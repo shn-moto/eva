@@ -61,7 +61,7 @@ Every logged phrase also goes to `core/listeners.py`. The eyes' events (`service
 `core/watchers.py` (camera scenarios, the same actions as the listeners).
 Telegram -> `brain.py /chat` -> `core/commands.py` first (`@1 text`, `@Name?`, the bot's menu: rules, no Claude;
 `commands.json`, admin «Команды»), then the router for a standard command in plain words (`core/simple.py`:
-wake the PC, weather, alarm, reminder, timer, indexing - the voice uses the same), then `chat.py` (Claude).
+wake the PC, weather, alarm, reminder, timer, indexing, the day's calendar, electricity - the voice uses the same), then `chat.py` (Claude).
 
 ## The ear now (2026-11-27) - read before touching it
 

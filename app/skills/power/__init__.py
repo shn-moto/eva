@@ -170,6 +170,34 @@ def usage(args, person):
     return json.dumps(out, ensure_ascii=False)
 
 
+CUR_WORDS = {"PLN": "злотых", "EUR": "евро", "USD": "долларов", "RUB": "рублей", "BYN": "белорусских рублей", "UAH": "гривен"}
+
+
+def _n(x, digits=1):
+    return f"{x:.{digits}f}".replace(".", ",")
+
+
+def brief():
+    """Now / today / this month, said aloud without Claude (core/simple.py): the app's own numbers.
+    Units in words with a fraction always ("0,5 киловатта", "10,5 киловатт-часа"): it is read aloud."""
+    ds, s = _devices()
+    live = _get("/api/live-summary")
+    used = [d for d in s.get("devices") or []]
+    today = sum(d.get("day_energy_kwh") or 0 for d in used)
+    top = sorted((d for d in used if (d.get("day_energy_kwh") or 0) >= 0.3), key=lambda d: -d["day_energy_kwh"])[:3]
+    out = [f"Сейчас дом потребляет {_n(live.get('current_power_kw') or 0, 2)} киловатта.",
+           f"Сегодня {_n(today)} киловатт-часа" + (", больше всего: " + ", ".join(
+               f"{d['name']} {_n(d['day_energy_kwh'])}" for d in top) if top else "") + "."]
+    month = s.get("consumed_energy_kwh")
+    if month is not None:
+        cost = s.get("estimated_cost")
+        out.append(f"За месяц {_n(month)} киловатт-часа" + (f", примерно {cost:.0f} {CUR_WORDS.get(profile.CURRENCY, profile.CURRENCY)}".rstrip()
+                                                           if cost else "") + ".")
+    if s.get("generated_energy_kwh"):
+        out.append(f"Выработано {_n(s['generated_energy_kwh'])} киловатт-часа.")
+    return " ".join(out)
+
+
 SKILL = Skill(
     name="power",
     summary="дом: электричество (устройства, кВт·ч, генерация) и датчики (температура, влажность, "

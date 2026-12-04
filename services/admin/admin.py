@@ -1647,7 +1647,7 @@ async def commands_post(request: Request):
             raise HTTPException(400, f"«{title or cid}»: короткая команда @{key} — одно слово или цифра, без повторов")
         if not title:
             raise HTTPException(400, f"@{key}: нужно название")
-        if x.get("action") not in ("say", "telegram", "where", "wake", "weather", "alarm", "remind", "index"):
+        if x.get("action") not in ("say", "telegram", "where", "wake", "weather", "alarm", "remind", "index", "calendar", "power"):
             raise HTTPException(400, f"@{key}: действие")
         target = str(x.get("target") or "").strip()[:60]
         if x["action"] in ("say", "telegram") and not target:

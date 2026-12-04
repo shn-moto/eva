@@ -194,6 +194,45 @@ def remove(args, person):
     return f"Удалила: «{e.get('title')}» ({_repeat_text(e.get('repeat'))})." if e else f"Нет события {args['id']}."
 
 
+SHORT = {"remind": "напомнить", "music": "музыка", "alarm": "будильник", "task": "задание"}
+
+
+def day_brief(day="tomorrow"):
+    """What is planned, said aloud without Claude (core/simple.py): today | tomorrow | week."""
+    import datetime as dt
+    today = dt.date.today()
+    span = {"today": (0, 0), "tomorrow": (1, 1), "week": (0, 6)}.get(day, (1, 1))
+    occ = [(t, e) for t, e in cal.upcoming(span[1] + 2) if span[0] <= (t.date() - today).days <= span[1]]
+
+    def item(t, e):
+        what = SHORT[e["action"]]
+        extra = e.get("text") or e.get("title") or ""
+        s = f"в {t.hour}:{t.minute:02d} {what}" + (f": {extra}" if extra and extra != what else "")
+        return s + (f", для {e['who']}" if e.get("who") else "")
+    head = {"today": "Сегодня", "tomorrow": "Завтра", "week": "На неделю"}.get(day, "Завтра")
+    if day == "week":
+        # a repeat once («каждый день в 21:00 …»), not on each of seven days
+        days, rep = {}, {}
+        for t, e in occ:
+            if e.get("repeat"):
+                rep.setdefault(e["id"], f"{_repeat_text(e['repeat'])} {item(t, e)}")
+            else:
+                days.setdefault(t.date(), []).append(item(t, e))
+        lines = [f"{DAYS[d.weekday()]} {d:%d.%m}: " + "; ".join(v) for d, v in days.items()] + list(rep.values())
+    else:
+        lines = [item(t, e) for t, e in occ]
+    try:
+        import photolib
+        bd = [b for b in photolib.birthdays(days=span[1])
+              if day == "week" or b.startswith("сегодня" if day == "today" else "завтра")]
+    except Exception:
+        bd = []
+    out = f"{head}: " + ("; ".join(lines) if lines else "ничего не запланировано") + "."
+    if bd:
+        out += " Дни рождения: " + "; ".join(bd) + "."
+    return out
+
+
 PROMPT = """## Calendar and scheduler
 
 calendar_add actions: remind (notify: home - aloud at home, telegram, both); music
