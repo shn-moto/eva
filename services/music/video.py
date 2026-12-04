@@ -491,6 +491,77 @@ def renderers(wait=3.0):
 SEEN = {}    # name -> the description url it last answered from: the TV answers SSDP only now and then
 
 
+# ---- the TV's own remote over the network: Vestel's "virtual remote" (2026-12-04) ----
+# After a Stop the TV (a Philips 49PUS6031 on Vestel's platform) stays on its black player screen;
+# only its remote's Back leaves it. CEC (input switch, Exit / Back keys) and an emptied DLNA URI were
+# ignored, its Source key is dead there. Its DIAL server (SSDP dial-multiscreen) names the apps' URL;
+# POST <apps>vr/remote with a key code presses that key (pyvesteltv, ha-vestel-toshiba-tv; the TV's
+# setting «Виртуальн. дистанц. управл.» on). Back pressed while it played: the TV left the player.
+# A TV without it answers 404 or nothing: logged, nothing else happens.
+KEY_BACK = 1010
+_dial = {}   # renderer host -> (time, the DIAL Application-URL or None)
+
+
+def _dial_apps(host):
+    hit = _dial.get(host)
+    if hit and (hit[1] or time.time() - hit[0] < 600):
+        return hit[1]
+    url = None
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(0.5)
+    msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\n"
+           "ST: urn:dial-multiscreen-org:service:dial:1\r\n\r\n").encode()
+    for _ in range(2):
+        s.sendto(msg, ("239.255.255.250", 1900))
+    end = time.time() + 3
+    while time.time() < end and not url:
+        try:
+            d, a = s.recvfrom(4096)
+        except socket.timeout:
+            continue
+        m = re.search(r"(?im)^location:\s*(\S+)", d.decode(errors="ignore"))
+        if a[0] != host or not m:
+            continue
+        try:
+            with urllib.request.urlopen(m.group(1), timeout=4) as r:
+                url = r.headers.get("Application-URL")
+        except OSError as e:
+            err(f"dial {host}: {e}")
+    s.close()
+    if url and not url.endswith("/"):
+        url += "/"
+    _dial[host] = (time.time(), url)
+    return url
+
+
+def tv_key(code, renderer=None):
+    """Press a key of the TV's own remote (its virtual remote). -> True if the TV took it."""
+    host = urllib.parse.urlparse(renderer or S.get("renderer") or "").hostname
+    apps = host and _dial_apps(host)
+    if not apps:
+        err(f"tv key {code}: no virtual remote on {host}")
+        return False
+    body = f'<?xml version="1.0" ?><remote><key code="{code}"/></remote>'.encode()
+    req = urllib.request.Request(apps + "vr/remote", data=body, headers={"Content-Type": "application/xml"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            ok = r.status == 200
+    except OSError as e:
+        err(f"tv key {code}: {e}")
+        return False
+    err(f"tv key {code}: {'pressed' if ok else 'refused'}")
+    return ok
+
+
+def leave_player(renderer, wait=1.0):
+    """Back on the TV a moment after its Stop: her screen (the brain puts the film's folder there)
+    instead of the black player. In a thread: the caller holds the lock."""
+    def go():
+        time.sleep(wait)
+        tv_key(KEY_BACK, renderer)
+    threading.Thread(target=go, daemon=True).start()
+
+
 _desc = {}
 
 
@@ -687,6 +758,7 @@ def control(action, to=None):
             S["stopped_by_us"] = True
             soap(S["renderer"], "Stop")
             S.update(queue=[], state="idle")
+            leave_player(S["renderer"])
         elif action in ("next", "previous"):
             i = S["index"] + (1 if action == "next" else -1)
             if not 0 <= i < len(S["queue"]):
@@ -795,6 +867,10 @@ def watch():
                     continue
                 err(f"{'finished' if ended else 'stopped on the TV'} at {S['pos']:.0f}/{dur:.0f} s")
                 S.update(queue=[], state="idle")
+                if ended:
+                    # played to its end: the TV sits on its black player screen. Not after a stop on the TV:
+                    # its remote's Back may be what stopped it, and a second Back on her screen goes on
+                    leave_player(S["renderer"])
             elif st in ("STOPPED", "NO_MEDIA_PRESENT") and not S["seen_play"] and time.time() - S["at"] > 30:
                 err(f"the renderer did not start ({st})")
                 S.update(queue=[], state="idle")

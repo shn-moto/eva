@@ -149,10 +149,9 @@ def film_control(action, to=None):
 
 
 def _folder_after(path):
-    """After a stop the film's folder waits on her screen. The TV stays on its own black player screen
-    and only its remote's Back leaves it - CEC (input switch, Exit / Back keys) and an emptied DLNA
-    URI were all ignored (2026-12-04) - so Back lands in the library, not on her face («стоп не
-    возвращает в медиатеку», the user)."""
+    """After a stop the film's folder waits on her screen («стоп не возвращает в медиатеку», the user,
+    2026-12-04). The TV stays on its black player screen until its remote's Back: the music service
+    presses it through the TV's virtual remote (services/music/video.py tv_key), and Back lands here."""
     import os
     from core.util import log
     try:
