@@ -15,6 +15,7 @@ import random
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -49,8 +50,18 @@ AUDIO_EXT = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac")
 
 
 def _get(path, timeout=150):
-    with urllib.request.urlopen(SERVICE + path, timeout=timeout) as r:
-        return json.loads(r.read())
+    try:
+        with urllib.request.urlopen(SERVICE + path, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        # the service's own words, not «HTTP Error 400: Bad Request» (2026-12-04: the TV was off)
+        try:
+            why = json.loads(e.read()).get("error")
+        except (ValueError, OSError, AttributeError):
+            why = None
+        if why:
+            raise OSError(why) from None
+        raise
 
 
 def search(query, kind="track", limit=1):
