@@ -139,13 +139,32 @@ def film():
 
 def film_control(action, to=None):
     """-> the service's answer (dict); the cached state is dropped - a stop ends the film."""
-    st = film() if action == "stop" else None
     q = f"&to={urllib.parse.quote(str(to))}" if to is not None else ""
     _FILM["at"] = 0.0
-    r = _get(f"/dlna/control?action={action}{q}", 15)
-    if st and st.get("path") and not r.get("error"):
-        _folder_after(st["path"])
-    return r
+    return _get(f"/dlna/control?action={action}{q}", 15)
+
+
+def folder_after_film():
+    """Whatever ends a film - «Ева, стоп», the phone's remote (it goes to the music service, past the
+    brain: the folder did not open after its stop, 2026-12-04), the film's end, the TV's own remote -
+    its folder then waits on her screen. Watched here, not on one path of the stop."""
+    import threading
+    import time
+
+    def run():
+        last = None
+        while True:
+            time.sleep(3)
+            try:
+                st = _get("/dlna/state", 3)
+            except (OSError, ValueError):
+                continue                   # the service restarting is no end of the film
+            if st.get("count") and st.get("state") != "idle" and st.get("path"):
+                last = st["path"]
+            elif last:
+                _folder_after(last)
+                last = None
+    threading.Thread(target=run, daemon=True, name="film-end").start()
 
 
 def _folder_after(path):
