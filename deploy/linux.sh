@@ -154,6 +154,10 @@ git archive "$sha" "$src" | "${SSH[@]}" "rm -rf ~/eva-src/$svc && mkdir -p ~/eva
 && docker rm -f $name >/dev/null 2>&1; docker run -d --name $name --restart unless-stopped $run $image:$short $cmd >/dev/null \
 && for i in \$(seq 60); do curl -sf localhost:$port$health >/dev/null && echo $name up at $short && exit 0; sleep 2; done; echo $name NOT up; docker logs --tail 20 $name; exit 1"
 
+# the old images of this service go, the 3 newest kept for a rollback: one per deploy,
+# never removed, they filled the hub's disk (2026-12-04: 390 images, 93 % full)
+"${SSH[@]}" "docker images $image --format '{{.Tag}}' | grep -vx latest | tail -n +4 | sed 's|^|$image:|' | xargs -r docker rmi >/dev/null 2>&1; true"
+
 if [ "$svc" = eyes ]; then
     # the GoPro link watchdog on the host (services/eyes/gopro_link.sh), from the user's crontab
     "${SSH[@]}" 'sh ~/eva-src/eyes/install_host.sh'
