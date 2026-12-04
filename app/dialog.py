@@ -621,6 +621,8 @@ def on_phrase(item):
         log(f"muted ({m.get('place') or 'outside the listened places'}, {m.get('why')}): {text!r}")
         ui({"type": "hear", "state": "ignored", "text": text})
         return
+    # one time for the phrase: the journal (memory) and the listeners log the same second
+    item.setdefault("heard_at", time.time())
     if _to_listeners(item):
         # a music listener took the phrase (its words, no model question): it plays the track itself.
         # The dialog also sent «рошом включи сборку» to Claude: $0.18 for a silence (2026-11-27 17:51)
@@ -769,7 +771,8 @@ def on_phrase(item):
         log(f"smart: {text!r}")
         if person.known:
             memory.write("user", text, speaker=person.profile, dialog=in_dialog, addressed=True,
-                         voice_sim=sim, dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"))
+                         voice_sim=sim, dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"),
+                     at=item.get("heard_at"))
         state.update(talker=person, talker_voice=item.get("voice"), talker_doa=item.get("doa"), asked_at=began)
         pend(text, person, None, open_end=False)
         return
@@ -824,7 +827,8 @@ def on_phrase(item):
         # not children's chatter of unknown guests, not the TV - but a command she carried out
         # is hers whoever said it («включи семь» in an unknown voice stood as mere talk, 2026-11-27)
         memory.write("user", text, speaker=person.profile, dialog=in_dialog, addressed=addressed,
-                     voice_sim=sim, dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"))
+                     voice_sim=sim, dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"),
+                     at=item.get("heard_at"))
     if addressed and r is not None and r["intent"] != "claude":
         state.update(talker=person, talker_voice=item.get("voice"), talker_doa=item.get("doa"), asked_at=began)
         WORK.put((text, person, r))
@@ -1022,7 +1026,8 @@ def _remember_command(text, item):
             label, known = near["label"], True
         person = identity.from_voice(label, known)
         memory.write("user", text, speaker=person.profile if person.known else None, dialog=False, addressed=True,
-                     voice_sim=sim, dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"))
+                     voice_sim=sim, dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"),
+                     at=item.get("heard_at"))
     except Exception as e:
         log(f"command not remembered: {e}")
 

@@ -25,12 +25,15 @@ _lock = threading.Lock()
 
 
 def write(role, text, speaker=None, dialog=False, addressed=False, stt="gigaam", voice_sim=None, dur=None,
-          audio=None, audio_span=None):
+          audio=None, audio_span=None, at=None):
     """voice_sim / dur: how sure the speaker is - one short word was taken for
     Маша when she was not at home (2026-11-20); who_heard weighs them.
     audio: the phrase's sound kept on the hub ("<date>/<time>", STT log), with
-    audio_span [from, to] seconds when the phrase is a part of that clip."""
-    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "role": role, "text": text}
+    audio_span [from, to] seconds when the phrase is a part of that clip.
+    at: when the phrase came (dialog's item["heard_at"]) - the listeners log the same second;
+    stamped here after the router, the journal said 17:06:17 / :19 and a listener 17:06:18 (2026-12-03)."""
+    at = time.localtime(at) if at else time.localtime()
+    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z", at), "role": role, "text": text}
     if speaker:
         _activity[(speaker, "telegram" if stt == "telegram" else "voice")] = time.time()
     if role == "assistant":
@@ -47,7 +50,7 @@ def write(role, text, speaker=None, dialog=False, addressed=False, stt="gigaam",
                                     else f"#t={audio_span[0]:g}" if audio_span and audio_span[0] else "")
     try:
         os.makedirs(DIR, exist_ok=True)
-        with _lock, open(os.path.join(DIR, time.strftime("%Y-%m-%d") + ".jsonl"), "a", encoding="utf-8") as f:
+        with _lock, open(os.path.join(DIR, time.strftime("%Y-%m-%d", at) + ".jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError as e:
         print("transcript write error:", e, flush=True)

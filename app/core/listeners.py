@@ -121,7 +121,7 @@ def feed(item, name, known, child, label=None, near=None, kid=False):
     its own so that the dialog never waits for a listener. `child`: the phrase is a child's;
     `kid`: a child's voice is in its sound (PANNs) - a child near, whoever said the phrase."""
     try:
-        _q.put_nowait(("p", time.time(), item.get("text", "").strip(), name, known, child, label, near,
+        _q.put_nowait(("p", item.get("heard_at") or time.time(), item.get("text", "").strip(), name, known, child, label, near,
                        (item.get("audio") or "").split("#")[0] or None, kid))
     except queue.Full:
         pass
@@ -227,8 +227,10 @@ def tag(ref):
     return f"{kind} {xid}" if xid and kind in KINDS else f"listener {ref}"
 
 
-def _act(x, ts, text, name, kids, extra=None, why=None, kind="listener", context=None):
-    """`extra`: more {placeholders}; `why`: what fired it, when not one phrase (a run of emotion).
+def _act(x, ts, text, name, kids, extra=None, why=None, kind="listener", context=None, at=None):
+    """`extra`: more {placeholders}; `why`: what fired it, when not one phrase (a run of emotion);
+    `at`: the time of the phrase it fired on, as the journal has it - written into the line
+    ("fired at 17:06:17 on ..."), the admin page shows it instead of the line's own time.
     kind="watcher": a camera scenario (core/watchers.py) - the same actions, its own log lines;
     `context` then replaces the recent phrases in an instruction to her."""
     ref = x["id"] if kind == "listener" else f"{kind}:{x['id']}"
@@ -240,7 +242,8 @@ def _act(x, ts, text, name, kids, extra=None, why=None, kind="listener", context
     for k, v in (extra or {}).items():
         msg = msg.replace("{" + k + "}", str(v))
     action = x.get("action", "log")
-    log(f"{pre}: fired on {who}: " + (f"{why}: " if why else "") + f"{text!r}"
+    log(f"{pre}: fired " + (f"at {time.strftime('%H:%M:%S', time.localtime(at))} " if at else "")
+        + f"on {who}: " + (f"{why}: " if why else "") + f"{text!r}"
         + (f" (children: {', '.join(kids)})" if kids else ""))
     heard = f"{why}: {text}" if why else f"«{text}»"
     # every firing ends in a status line "listener <id>: ok: ..." / "error: ..." (the admin page
@@ -317,7 +320,7 @@ def _try(x, ts, text, name, known, child, label=None, near=None, waited=False):
     if not known and _guess(near) and x.get("who") not in ("any", "adult", "child", None):
         name = f"{_guess(near)['name']} (вероятно, {near['sim']:.2f})"
     try:
-        _act(x, ts, text, name, kids)
+        _act(x, ts, text, name, kids, at=ts)
     except Exception as e:
         log(f"listener {x['id']}: error: {e!r}")
 
@@ -385,7 +388,7 @@ def _try_emo(x, now, p):
     st["fired"] += 1
     st["last"] = time.strftime("%Y-%m-%d %H:%M:%S")
     try:
-        _act(x, now, text, who, kids, why=why,
+        _act(x, now, text, who, kids, why=why, at=p["ts"],
              extra={"emotion": EMO_RU.get(lab, lab), "count": len(hits), "total": len(pool), "minutes": f"{win / 60:g}"})
     except Exception as e:
         log(f"listener {x['id']}: error: {e!r}")

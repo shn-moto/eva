@@ -1050,8 +1050,17 @@ def _listener_events(per=12, kind="listener"):
         line = {"t": ts.astimezone().strftime("%d.%m %H:%M:%S"), "msg": text[:500]}
         evs = by.setdefault(lid, [])
         st = re.match(r"(ok|error): (.*)", text, re.S)
-        if text.startswith("fired on "):
-            evs.append(dict(line, msg=text[9:][:300], status="pending", details=[]))
+        f = re.match(r"fired (?:at (\d\d):(\d\d):(\d\d) )?on (.*)", text, re.S)
+        if f:
+            if f.group(1):
+                # the phrase's own time, as the journal shows it: the line itself is written a second or
+                # two later (an emotion comes after its phrase) - 17:06:18 for phrases of :17 and :19 (2026-12-03)
+                lt = ts.astimezone()
+                at = lt.replace(hour=int(f.group(1)), minute=int(f.group(2)), second=int(f.group(3)), microsecond=0)
+                if at > lt + datetime.timedelta(minutes=1):
+                    at -= datetime.timedelta(days=1)      # the phrase was before midnight
+                line["t"] = at.strftime("%d.%m %H:%M:%S")
+            evs.append(dict(line, msg=f.group(4)[:300], status="pending", details=[]))
         elif st and evs and evs[-1]["status"] == "pending":
             evs[-1]["status"], evs[-1]["result"] = st.group(1), st.group(2)[:500]
             evs[-1]["details"].append(line)
