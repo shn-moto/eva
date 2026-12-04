@@ -47,6 +47,20 @@ def paid_on():
     return _paid["on"]
 
 
+def set_paid(on, by=None):
+    """The same switch from her side: «Ева, пожалуйста, будь умничкой» / «Ева, отдыхай» (dialog.py, user, todo 4,
+    2026-12-04). The admin page's format, so its checkbox shows the state."""
+    import datetime
+    rec = {"on": bool(on), "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+    if by:
+        rec["by"] = by
+    tmp = PAID_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(rec, f, ensure_ascii=False)
+    os.replace(tmp, PAID_FILE)
+    log(f"paid API switched {'on' if on else 'off'}" + (f" by {by}" if by else ""))
+
+
 # One turn past the switch: «@# …» in Telegram, «Ева, будь умницей, …» aloud (user, 2026-11-29). Of this thread only,
 # so nothing else slips through meanwhile; the daily limit still holds.
 _forced = threading.local()

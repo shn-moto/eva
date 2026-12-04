@@ -144,7 +144,8 @@ service log or `eva_log`. Say plainly what could not be checked live (e.g. no sp
 - **Over music only her name interrupts**: no unnamed commands, no router exception, no ducking.
 - **The switch «платный API» has one way past it** (2026-11-29): `@# text` in Telegram, «Ева, будь умницей, …» aloud - that turn and the same talk going on
   (`cost.forced`; aloud 10 s by the same person, 5 min in Telegram), no router for the asked phrase, the daily limit still holds.
-  Nothing else may pass the switch.
+  Nothing else may pass the switch. The switch itself turns by voice (todo 4, 2026-12-04): «Ева, пожалуйста, будь умничкой»
+  alone - on (an adult family voice, never a guessed one), «Ева, отдыхай» - off (`dialog.paid_switch`, `cost.set_paid`).
 - **Music on / off without a word**: no spoken «Включаю …» / «Выключила» (router, Claude, listeners) -
   the player on the TV shows it and every confirmation is a paid TTS call (2026-11-26).
 - **The LED ring and the TV's attention bar light only on her own decisions**: called / held by the

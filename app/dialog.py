@@ -64,8 +64,34 @@ def _named_or_stop(text):
 CALL_ONLY = re.compile(r"^\s*(?:эй\s+|слушай\s+)?(ева\w{0,3}|эва\w{0,2}|ев\w{0,2}|эв\w{0,2}|ив\w?|иве)\s*$", re.I)
 # «Ева, будь умницей, распечатай отчёт»: Claude, past the router and past the switch «Платный API» (user, 2026-11-29).
 # Only with her name in front: «будь умницей, убери в комнате» is said to a child.
-SMART = re.compile(r"^\W*(?:(?:эй|слушай)\W+)?(?:ева\w{0,3}|эва\w{0,2}|евочка|евушка|ев|эв|е)\W+(?:ну\W+|пожалуйста\W+)?"
-                   r"(?:будь|буть|побудь)\W+(?:же\W+|пожалуйста\W+)?умниц\w*\b[\W]*", re.I)
+HEAD = r"^\W*(?:(?:эй|слушай)\W+)?(?:ева\w{0,3}|эва\w{0,2}|евочка|евушка|ев|эв|е)\W+"
+SMART = re.compile(HEAD + r"(?:ну\W+|пожалуйста\W+)*(?:будь|буть|побудь)\W+(?:же\W+|пожалуйста\W+)?умни(?:ц|чк)\w*\b[\W]*",
+                   re.I)
+# The switch itself by voice (user, todo 4, 2026-12-04): «Ева, пожалуйста, будь умничкой» on its own turns the paid API
+# on, «Ева, отдыхай» off. «пожалуйста» tells the first from the one-turn call «Ева, будь умницей» + pause + the
+# request, which stays as it was. Said after a bare «Ева» (the call window) the name is not repeated.
+RESTING = re.compile(r"^\W*(?:ну\W+|можешь\W+|пожалуйста\W+|иди\W+|теперь\W+|вс[её]\W+|пока\W+)*"
+                     r"(?:отдыхай|отдохни|отдыхать|отдыхаем)\W*$", re.I)
+PAID_ON_SAY, PAID_OFF_SAY, PAID_ALREADY_SAY = "Хорошо, буду умницей.", "Хорошо, отдыхаю.", "Я и так умница."
+
+
+def paid_switch(text, called):
+    """-> True (turn the paid API on), False (off) or None (not the switch)."""
+    head = re.match(HEAD, text, re.I)
+    if head:
+        tail = text[head.end():]
+    elif called:
+        tail, text = text, "ева " + text
+    else:
+        return None
+    if RESTING.match(tail):
+        return False
+    m = SMART.match(text)
+    if m and not text[m.end():].strip() and "пожалуйста" in text.lower():
+        return True
+    return None
+
+
 CALL_WINDOW = profile.tune("dialog.call_window", 6.0)             # s after a call: the next phrase is for her
 FOLLOW_WINDOW = profile.tune("dialog.follow_window", 10.0)   # s after asking: the same person going on is the same request
 STOP = re.compile(r"\b(стоп|хватит|замолчи|молчи|тихо|тише|подожди|погоди|остановись|"
@@ -594,6 +620,35 @@ def _first_sound(gen, t):
         log(f"latency: phrase end -> first sound {t - end:.2f}s")
 
 
+def voice_paid_switch(on, person, text, item, sim=None):
+    """«Ева, пожалуйста, будь умничкой» / «Ева, отдыхай»: the switch «Платный API» by a family voice (todo 4,
+    2026-12-04). On - adults only (it spends money: a child's voice does not), never on a guessed voice; off -
+    anyone of the family. The answers are fixed phrases: their sound is cached, no paid synthesis after the first.
+    -> True when the switch was turned."""
+    if person.known and item is not None:     # None: said over her voice, the interruption path keeps the phrase
+        memory.write("user", text, speaker=person.profile, dialog=False, addressed=True, voice_sim=sim,
+                     dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"),
+                     at=item.get("heard_at"))
+    if person.guessed or not person.may("adult" if on else "known"):
+        log(f"paid switch by voice: {person.name or 'unknown voice'} may not turn it {'on' if on else 'off'}: {text!r}")
+        ui({"type": "hear", "state": "ignored", "text": text + "  — платный API голосом переключают взрослые из семьи"})
+        return
+    if on == cost.paid_on():
+        log(f"paid switch by voice: already {'on' if on else 'off'} ({person.name})")
+        if on:
+            VOICE.say(PAID_ALREADY_SAY)
+        else:
+            ui({"type": "hear", "state": "ignored", "text": text + "  — платный API и так выключен"})
+        return
+    try:
+        cost.set_paid(on, by=person.name)
+    except OSError as e:
+        log(f"paid switch by voice failed: {e}")
+        return
+    VOICE.say(PAID_ON_SAY if on else PAID_OFF_SAY)
+    return True
+
+
 def on_phrase(item):
     text = item.get("text", "").strip()
     if len(text) < 2:
@@ -756,6 +811,11 @@ def on_phrase(item):
     in_dialog = in_dialog or following
     called = began < state["called_until"]
     state["called_until"] = 0.0
+    sw = paid_switch(text, called)
+    if sw is not None:
+        if voice_paid_switch(sw, person, text, item, sim) and sw:     # what follows within the call window is a request past the router, as after «будь умницей»
+            state.update(called_until=time.time() + CALL_WINDOW, smart_until=time.time() + CALL_WINDOW)
+        return
     if called and began < state.pop("smart_until", 0.0) and not SMART.match(text):
         text = "Ева, будь умницей, " + text            # the prefix, a pause, then the request
     m = SMART.match(text)
@@ -1295,6 +1355,10 @@ def worker():
                 continue
             if not person.known and not UNKNOWN_TO_CLAUDE and text != CONTINUE:
                 unknown_voice(text)
+                continue
+            sw = None if note or text == CONTINUE else paid_switch(text, False)
+            if sw is not None:             # «Ева, отдыхай» said over her answer: the switch, not a question
+                voice_paid_switch(sw, person, text, None)
                 continue
             m = SMART.match(text)
             smart = bool(m and text[m.end():].strip())
