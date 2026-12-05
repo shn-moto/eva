@@ -3,6 +3,7 @@
 the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a recording asks for it.
 
     GET  /health                        frames a second, the nodes, the recording going on
+    GET/POST /switch {"on"}             sensing on / off (admin «Датчики»): off - no pings, no rooms, the nodes stop sending
     GET  /node/hello, /node/firmware/<board>.bin     for the nodes: their number and settings, the new firmware
     GET  /nodes; POST /nodes {"mac", "name"?, "cmd"? wifi | restart | scan, "ssid"?}   the nodes as they are; a name; its
                                         setup page; what it hears of the saved networks; the network it joins
@@ -60,6 +61,23 @@ LOCK = threading.Lock()
 STATE = {"error": None, "frames": 0, "rate": 0, "since": time.time()}
 LINKS = {}                                        # "tx>rx" -> live state
 REC = {"on": False}
+
+# Sensing on / off (the user, 2026-12-05: a button on «Датчики»). Off: measurements dropped, no pings of the
+# plugs and routers, no rooms; the nodes are told by their hello (firmware v9) to stop their ESP-NOW beacons
+# and measurements - the 2.4 GHz air is free again. The phones and the network journal go on (cheap, separate).
+SWITCH = os.path.join(DATA, "switch.json")
+
+
+def _switch_load():
+    try:
+        with open(SWITCH, encoding="utf-8") as f:
+            d = json.load(f)
+        return {"on": bool(d.get("on", True)), "since": float(d.get("since") or time.time())}
+    except (OSError, ValueError):
+        return {"on": True, "since": time.time()}
+
+
+ON = _switch_load()
 
 
 def conf():
@@ -150,7 +168,7 @@ def receiver():
         if data[:4] == b"EVA?":                   # a node looks for the hub
             sock.sendto(b"EVA!", addr)
             continue
-        if len(data) < HEAD.size or data[:4] != b"EVS5":
+        if len(data) < HEAD.size or data[:4] != b"EVS5" or not ON["on"]:
             continue
         _, nid, ver, count, _, seq, us = HEAD.unpack_from(data)
         if len(data) < HEAD.size + count * REC_N:
@@ -183,7 +201,7 @@ def pinger():
         c = conf()
         with LOCK:
             mine = sorted(n["ip"] for n in NODES.values() if time.time() - n.get("seen", 0) < 60 and n.get("ip"))
-        want = (tuple(c.get("ping", []) + mine), float(c.get("ping_rate", 25)))
+        want = (tuple(c.get("ping", []) + mine) if ON["on"] else (), float(c.get("ping_rate", 25)))
         dead = any(p.poll() is not None for p in procs)
         if want != what or dead:
             for p in procs:
@@ -291,7 +309,31 @@ def run(label, seconds, delay, do_teach, camera, place=None, path=None, lead=0):
 def health():
     with LOCK:
         rec = {k: v for k, v in REC.items() if k not in ("data", "quiet")}
-    return {"ok": True, **STATE, "nodes": len(NODES), "ping": conf().get("ping", []), "recording": rec}
+    return {"ok": True, **STATE, "on": ON["on"], "nodes": len(NODES), "ping": conf().get("ping", []), "recording": rec}
+
+
+@app.get("/switch")
+def switch_get():
+    return ON
+
+
+@app.post("/switch")
+async def switch_post(request: Request):
+    on = bool((await request.json()).get("on"))
+    if not on and (REC.get("busy") or TEACH["phase"] != "idle"):
+        raise HTTPException(409, "идёт запись или обучение — сначала закончи их")
+    if on != ON["on"]:
+        ON.update(on=on, since=time.time())
+        tmp = SWITCH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(ON, f)
+        os.replace(tmp, SWITCH)
+        if not on:
+            with LOCK:
+                LINKS.clear()                      # back on, every link finds its floor anew (600 frames)
+            POS["room"] = {}
+        print(time.strftime("%H:%M:%S"), "sensing", "on" if on else "off", flush=True)
+    return ON
 
 
 @app.get("/links")
@@ -335,7 +377,7 @@ def node_hello(request: Request):
         n.update({k: q.get(k) for k in ("board", "ip", "bssid", "ch", "rssi", "up", "heard", "lost_tx", "drop", "ssid", "join")}, hello=time.time())
     tx = [[v["id"], m] for m, v in d.items() if v["id"] != me["id"]]
     tx += [[int(i), t["mac"].lower()] for i, t in c.get("transmitters", {}).items()]
-    out = {"id": me["id"], "name": me["name"], "tx": tx, "fw": int(c.get("fw", 0))}
+    out = {"id": me["id"], "name": me["name"], "tx": tx, "fw": int(c.get("fw", 0)), "off": not ON["on"]}
     cmd, at = CMDS.pop(mac, (None, 0))
     if cmd and time.time() - at < 300:
         out["cmd"] = cmd
@@ -444,6 +486,8 @@ async def record(request: Request):
             if not REC.get("busy"):
                 break
             await asyncio.sleep(.1)
+    if not ON["on"]:
+        raise HTTPException(409, "датчики выключены")
     if REC.get("busy"):
         raise HTTPException(409, "уже идёт другая запись, подожди")
     REC["busy"] = True
@@ -633,6 +677,8 @@ async def teach_start(request: Request):
             if not REC.get("busy"):
                 break
             await asyncio.sleep(.1)
+    if not ON["on"]:
+        raise HTTPException(409, "датчики выключены — включи их на странице «Датчики»")
     if REC.get("busy") or TEACH["phase"] != "idle":
         raise HTTPException(409, "уже идёт запись")
     place = place_of(x, y)
@@ -852,7 +898,7 @@ def position_get(truth: int = 0):
     with LOCK:
         shapes = {k: v.shape(now) for k, v in LINKS.items()}
         links = {k: {"motion": round(v.motion, 1), "rate": v.view(now)["rate"]} for k, v in LINKS.items() if v.times and now - v.times[-1] < 3}
-    out = {"t": now, "room": POS["room"], "rooms": report(links) if POS["rooms"] else None, "links": links, "model": POS["report"], "busy": POS["busy"], "error": POS["error"] or STATE["error"]}
+    out = {"t": now, "off": not ON["on"], "room": POS["room"], "rooms": report(links) if POS["rooms"] else None, "links": links, "model": POS["report"], "busy": POS["busy"], "error": POS["error"] or STATE["error"]}
     if POS["model"]:
         g = POS["model"].guess({k: v for k, v in shapes.items() if v is not None})
         out["guess"] = g
@@ -878,6 +924,9 @@ def room_watch():
     n = 0
     while True:
         time.sleep(.1)
+        if not ON["on"]:
+            time.sleep(1)
+            continue
         try:
             n += 1
             if n % 20 == 1:                        # the plan or a node was moved: the rooms are made anew

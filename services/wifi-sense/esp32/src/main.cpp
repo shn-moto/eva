@@ -30,7 +30,7 @@
 #define BOARD_NAME "bare"
 #endif
 
-static const int VERSION = 8;
+static const int VERSION = 9;
 static const int RATE = 40, NC = 51, MAX_TX = 24, HTTP_PORT = 8915, UDP_PORT = 8916;
 static const uint8_t ALL[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
@@ -50,6 +50,7 @@ static int node = 0;
 static String node_name = "";
 static IPAddress hub;
 static bool have_hub = false, in_portal = false;
+static bool off = false;                          // the hub's switch (hello "off", v9): no beacons, no measurements
 static String join_state = "";                          // "" | ok | fail: the last assigned network
 static Tx txs[MAX_TX];
 static volatile int n_tx = 0;
@@ -277,6 +278,12 @@ static void read_config(const String &body) {
   }
   n_tx = n;
   hub_seen = millis();
+  bool o = d["off"] | false;
+  if (o != off) {                                         // sensing switched on the hub (admin «Датчики»)
+    off = o;
+    esp_wifi_set_csi(!off);
+    Serial.printf("# sensing %s\n", off ? "off" : "on");
+  }
   String cmd = d["cmd"] | "";
   if (cmd == "scan") {                                    // the assigned networks' levels as THIS node hears them
     int n = WiFi.scanNetworks(false, false, false, 120);
@@ -523,6 +530,10 @@ void loop() {
     ESP.restart();
   }
 
+  if (off) {                                              // switched off: nothing measured goes out
+    xQueueReset(q);
+    in_pkt = 0;
+  }
   while (in_pkt < PER_PACKET && xQueueReceive(q, &r, 0) == pdTRUE) {
     Rec *o = (Rec *)(pkt + sizeof(Head) + in_pkt * sizeof(Rec));
     o->tx = r.tx;
@@ -556,7 +567,7 @@ void loop() {
     pkt_at = millis();
   }
 
-  if ((int32_t)(micros() - next_tx) >= 0) {
+  if (!off && (int32_t)(micros() - next_tx) >= 0) {       // the beacon the other nodes measure: none while off
     next_tx = micros() + 1000000 / RATE - 1500 + (esp_random() % 3000);     // a jitter: no two nodes in step for long
     beat++;
     if (esp_now_send(ALL, (uint8_t *)&beat, sizeof(beat)) == ESP_OK) n_sent++;
