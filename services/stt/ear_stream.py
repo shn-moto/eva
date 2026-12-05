@@ -99,10 +99,16 @@ COLLECT_EVERY = _f("collect_every", 300.0)
 # cut at the name: what came before goes as the TV's, his words start a phrase of their own, ended by
 # NAME_TAIL_MAX at the latest (the ducked TV still talks under it, so no pause may come).
 TV_URL = os.environ.get("EAR_TV_URL", "http://host.docker.internal:8904/dlna/state")
-SPOT_WIN = _f("spot_win", 2.0)
-SPOT_EVERY = _f("spot_every", 0.5)
+# one recogniser for all: a 2 s window every 0.5 s kept it busy all the time (240 ms per second of sound)
+# and the phrases waited for it (2026-12-05 13:12)
+SPOT_WIN = _f("spot_win", 1.6)
+SPOT_EVERY = _f("spot_every", 1.0)
 NAME_PAD = _f("name_pad", 0.35)          # the letters come a little after their sound
 NAME_TAIL_MAX = _f("name_tail_max", 6.0)
+NAME_END_SILENCE = _f("name_end_silence", 0.5)
+# the TV's speech in pieces of TV_MAX s at most while a video plays, never held and glued: a 16 s piece
+# glued with the next was recognised again for 7 s, and his «ева стоп» waited behind it - 9 s (13:12:58)
+TV_MAX = _f("tv_max", 8.0)
 NAME_RX = re.compile(r"(ева|эва|евочка|евушка)")
 TV = {"on": False, "at": 0.0}
 
@@ -523,7 +529,9 @@ class Ear:
             voiced = (len(self.seg) - self.n_pre) * CHUNK / SR - self.silence
             end_silence = END_SILENCE_SHORT if voiced < SHORT_HEAD and not play_now else END_SILENCE
             paused = self.silence >= end_silence
-            if paused or dur >= MAX_SPEECH or (dur >= SOFT_MAX and self.silence >= DIP)                     or (self.name_tail and dur >= NAME_TAIL_MAX):
+            tv = TV["on"] and not self.name_tail
+            if paused or dur >= MAX_SPEECH or (dur >= SOFT_MAX and self.silence >= DIP) or (tv and dur >= TV_MAX)                     or (self.name_tail and (dur >= NAME_TAIL_MAX or self.silence >= NAME_END_SILENCE)):
+                name_tail = self.name_tail
                 self.speaking, self.name_tail, self.cut_at = False, False, None
                 speech = dur - self.silence
                 played = [(i, o) for r, i, o in self.seg_ref if r]
@@ -534,6 +542,10 @@ class Ear:
                         "music": bool(self.flags & 1) or None,      # hear.py recognises the raw mics too
                         # cut from the linear canceller (music, not her voice) or from AEC3's output
                         "src": "lin" if self.flags & 1 and not self.flags & 2 and self.front.lin is not None else "aec3"}
+                if name_tail:
+                    meta["name_tail"] = True          # his words after her name: recognised first (hear.submit)
+                elif tv:
+                    meta.update(tv_cut=True, chained=False)
                 if speech < MIN_SPEECH:
                     self.send(None, None, meta)          # a click: the hub only learns it ended
                     self.ui("none")

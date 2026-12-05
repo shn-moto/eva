@@ -506,7 +506,8 @@ class Hearing:
         (the utterances came out of order) and a piece still being recognised
         could not be glued with its rest. Windows over her voice go at once,
         apart - a «стоп» must not wait."""
-        if meta.get("window"):
+        if meta.get("window") or meta.get("name_tail"):
+            # his words after her name over the TV jump the queue of the TV's pieces (ear_stream.tv_cut)
             threading.Thread(target=self.fragment, args=(seg, mics, meta), daemon=True).start()
             return
         if self.q is None:
@@ -546,6 +547,9 @@ class Hearing:
                 self.ui("none")
                 return
             held = None if self.dry else self.merge()
+            if held is not None and (meta.get("tv_cut") or meta.get("name_tail")):
+                self.utterance(held[2])          # over a TV video nothing is glued: each piece goes alone
+                held = None
             with self.lock:
                 self.last_end = max(self.last_end, meta["end"])
             self.ui("stt")
