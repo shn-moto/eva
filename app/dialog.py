@@ -670,6 +670,15 @@ def on_phrase(item):
         hub_ear.mark_echo(item, flag="noise")
         ui({"type": "hear", "state": "ignored", "text": text})
         return
+    tail = tv_tail(text)
+    if tail:
+        # a video on the TV and her name inside the phrase: the words before it are the TV's. His
+        # «Ева, пауза» over a YouTube news video was glued to the presenter's sentence and dropped
+        # as the TV's (muted place), the next «...на календаре ева стоп» went to the router whole and
+        # she refused a calendar to an unknown voice (2026-12-05 13:00). From her name on it is his.
+        log(f"the TV under the phrase, from her name on: {text!r} -> {tail!r}")
+        text = tail
+        item = dict(item, text=tail, muted=None, tv_head=True)
     if item.get("muted") and NAME.search(text) and film_command(re.findall(r"\w+", text.lower()), item):
         # a film on the TV: the whole phrase's direction is the TV's (its sound under his voice), so
         # «Ева, стоп» was dropped as the TV's own (2026-12-02 19:41); her name with a film command passes
@@ -1155,6 +1164,20 @@ def music_command(words, item, addressed=False):
 
 
 FILM_VOLUME_STEP = profile.tune("dialog.film_volume_step", 5)    # the TV's volume units per «громче» / «тише»
+
+
+def tv_tail(text):
+    """The phrase from her last name on, when a video plays on the TV and words came before the name
+    (they are the TV's: its sound under his voice makes one phrase of both); else None."""
+    words = text.split()
+    at = [k for k, w in enumerate(words) if NAME.fullmatch(re.sub(r"\W+", "", w))]
+    if not at or at[-1] == 0:
+        return None
+    import library
+    f = library.film()
+    if not f or f.get("state") not in ("playing", "paused", "open"):
+        return None
+    return " ".join(words[at[-1]:])
 
 
 def film_command(words, item, addressed=False):
