@@ -410,14 +410,36 @@ def serve_remux(h, tok):
                            "-map", f"0:{aidx}", *vcodec, "-c:a", "mp2", "-b:a", "256k", "-ac", "2",
                            "-ar", "48000", "-f", "mpegts", "pipe:1"], stdout=subprocess.PIPE, stderr=sys.stderr)
     err(f"remux from {start:.1f} s ({'exact, ' + vcodec[1] if vcodec[1] != 'copy' else 'copy'}): {os.path.basename(p)}")
+    sent, split, t0 = 0, False, time.time()
     try:
         while chunk := ff.stdout.read(188 * 1400):
             h.wfile.write(chunk)
+            sent += len(chunk)
+            if not split and sent >= SPLIT_BYTES:
+                split = True
+                _split(p, start, sent)
     except (BrokenPipeError, ConnectionResetError):
         pass
     finally:
         if ff.poll() is None:
             ff.kill()
+        if sent > 100e6:            # the TV's probes of a few MB at every start are not worth a line
+            err(f"remux end: {sent / 1e9:.2f} GB in {time.time() - t0:.0f} s from {start:.0f} s")
+
+
+# The TV's DLNA player stops one HTTP stream at 4 GiB: its byte count is 32-bit (2026-12-05: Toy Story 3
+# stopped at 4516 s with 4 291 965 740 bytes sent = 2^32 less its buffer, status OK, no key, no network
+# loss). A heavy film is cut before that: the film starts again from where the TV is (?t=), a new stream.
+SPLIT_BYTES = 4_000_000_000
+
+
+def _split(p, start, sent):
+    with _slock:
+        if not S["queue"] or S["queue"][S["index"]] != p or _restart["timer"] is not None:
+            return
+        err(f"remux: {sent / 1e9:.2f} GB in one stream (from {start:.0f} s), the TV stops at 4 GiB:"
+            f" a new stream at {S['pos']:.0f} s")
+        _schedule_restart(S["pos"], 0.1)
 
 
 def serve_file(h, tok):
