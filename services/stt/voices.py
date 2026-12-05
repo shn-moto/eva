@@ -44,7 +44,10 @@ def tune(key, default):
 
 AUTO_MAX, AUTO_MIN_SEC, AUTO_MIN_SIM, AUTO_MIN_LEAD = 30, 2.0, 0.6, 0.2
 THRESHOLD = tune("voices.threshold", 0.5)
-ID_MARGIN = tune("voices.margin", 0.1)             # over the next known voice (profiles cross at up to 0.49)
+# over the next known voice (profiles cross at up to 0.49). 0.1 -> 0.12 (todo 2, 2026-12-05): on the
+# 180 phrases corrected on the admin page (30 days) 0.1 named 102 right, 2 wrong (Лиза for Соня),
+# 0.12 - 90 right, none wrong; the sisters' prints are 0.62-0.67 to each other
+ID_MARGIN = tune("voices.margin", 0.12)
 LOW_THRESHOLD, LOW_MARGIN = tune("voices.low_threshold", 0.42), tune("voices.low_margin", 0.15)   # a weaker match (another room) with a clear lead
 SHORT_SEC, SHORT_MIN = tune("voices.short_sec", 1.5), tune("voices.short_min", 0.7)     # a phrase shorter than this needs a strong match to be named
 CLAIM_MIN = tune("voices.claim_min", 0.38)         # «запомни мой голос, я Иван» from a voice this close to Иван: a refresh
@@ -258,7 +261,7 @@ class VoiceBase:
         return round(self.self_sim(e), 3), round(fam, 3)
 
     def who(self, emb):
-        """The family member this voice clearly is (best >= 0.5, 0.1 ahead), or None."""
+        """The family member this voice clearly is (best >= THRESHOLD, ID_MARGIN ahead), or None."""
         best = self.ranked(emb)
         if not best or best[0][0] < THRESHOLD or (len(best) > 1 and best[0][0] - best[1][0] < ID_MARGIN):
             return None

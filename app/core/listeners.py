@@ -51,7 +51,7 @@ import threading
 import time
 import urllib.request
 
-from core import fired, router
+from core import fired, profile, router
 from core.util import log
 
 FILE = os.environ.get("EVA_LISTENERS", "/var/lib/eva/listeners.json")
@@ -59,6 +59,9 @@ KEEP = 600                                    # s of phrases remembered for the 
 # a short word is left "unknown" by the voice base (services/stt/voices.py SHORT_SEC): its
 # nearest family voice at least this close is taken as a guess (the base's "another room" level)
 GUESS_SIM = 0.42
+# ...and this far ahead of the next voice (dialog.guess_lead): without it the sisters were guessed
+# for each other at a lead of 0.01-0.05 (todo 2, 2026-12-05)
+GUESS_LEAD = profile.tune("dialog.guess_lead", 0.05)
 # the obscene roots at a word's start (STT writes them in full); editable on the admin page
 SWEAR = (r"(?<![а-яё])([оа]?курв|kurw|ху[йеёяи]|пизд|бля|муда|мудил|пид[оа]р|залуп|гандон|долбо[её]б|ублюд|шлюх|"
          r"[её]б[аилнуыё]|въеб|заеб|уеб|выеб|отъеб|наеб|поеб|разъеб|охуе|нахуй|похуй|сука|суки|сучк)")
@@ -120,6 +123,10 @@ def feed(item, name, known, child, label=None, near=None, kid=False):
     """Every logged phrase comes here (dialog.on_phrase); checked in a thread of
     its own so that the dialog never waits for a listener. `child`: the phrase is a child's;
     `kid`: a child's voice is in its sound (PANNs) - a child near, whoever said the phrase."""
+    if item.get("heard_at") and item.get("speaker"):
+        _voice_of[item["heard_at"]] = voice_text(item["speaker"])
+        while len(_voice_of) > 300:
+            _voice_of.popitem(last=False)
     try:
         _q.put_nowait(("p", item.get("heard_at") or time.time(), item.get("text", "").strip(), name, known, child, label, near,
                        (item.get("audio") or "").split("#")[0] or None, kid))
@@ -180,7 +187,23 @@ def _children_near(now, within):
 
 
 def _guess(near):
-    return near if near and near.get("sim", 0) >= GUESS_SIM else None
+    return near if near and near.get("sim", 0) >= GUESS_SIM and near.get("lead", 0) >= GUESS_LEAD else None
+
+
+# the voice's confidence per phrase (its heard_at): the firing line shows it - «on неизвестный голос»
+# said nothing of how close it was to a family voice (todo 2, 2026-12-05)
+_voice_of = collections.OrderedDict()
+
+
+def voice_text(sp):
+    """«Ольга 0.72 +0.15» / «не узнан 0.68, ближе всего Лиза 0.68 +0.03» from the hub's speaker."""
+    if not sp:
+        return ""
+    if sp.get("known"):
+        return f"{sp.get('label')} {sp.get('sim', 0):.2f}" + (f" +{sp['lead']:.2f}" if sp.get("lead") is not None else "")
+    near = sp.get("nearest")
+    return f"не узнан {sp.get('sim', 0):.2f}" + (f", ближе всего {near['label']} {near['sim']:.2f} +{near.get('lead', 0):.2f}"
+                                                  if near else "")
 
 
 def _whose(x, text, name, known, child, label=None, near=None):
@@ -243,7 +266,8 @@ def _act(x, ts, text, name, kids, extra=None, why=None, kind="listener", context
         msg = msg.replace("{" + k + "}", str(v))
     action = x.get("action", "log")
     log(f"{pre}: fired " + (f"at {time.strftime('%H:%M:%S', time.localtime(at))} " if at else "")
-        + f"on {who}: " + (f"{why}: " if why else "") + f"{text!r}"
+        + f"on {who}" + (f" ({_voice_of[at]})" if at in _voice_of else "") + ": "
+        + (f"{why}: " if why else "") + f"{text!r}"
         + (f" (children: {', '.join(kids)})" if kids else ""))
     heard = f"{why}: {text}" if why else f"«{text}»"
     # every firing ends in a status line "listener <id>: ok: ..." / "error: ..." (the admin page

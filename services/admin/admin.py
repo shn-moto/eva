@@ -105,9 +105,38 @@ def _sound(base, info=None):
     return {"emo": emo.get("label"), "score": emo.get("score"), "probs": emo.get("probs"), "kinds": kinds}
 
 
+def _info(base):
+    p = base and _path(base, ".json")
+    if not p:
+        return None
+    try:
+        return json.load(open(p, encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _voice(info, frag=""):
+    """How sure the voice was (hear.py note_who): {sim, lead, near} of the clip's part - the journal
+    shows it by the name; Соня and Лиза were swapped with nothing saying how close it was (todo 2)."""
+    who = (info or {}).get("who") or []
+    if not who:
+        return None
+    f = 0.0
+    if frag.startswith("#t="):
+        try:
+            f = float(frag[3:].split(",")[0])
+        except ValueError:
+            pass
+    w = next((w for w in who if abs((w.get("from") or 0) - f) < 0.05), who[0])
+    if w.get("sim") is None:
+        return None
+    return {k: w[k] for k in ("label", "sim", "lead", "near") if w.get(k) is not None}
+
+
 def _row(r):
     (uid, ts, role, speaker, text, dialog, woke, stt, audio, keep, text_heard, speaker_heard, corrected_at) = r
     base, frag = _clip(audio)
+    info = _info(base) if base and role == "user" else None
     # the parts of a split clip were written to the memory at one moment: each
     # shows its own start (the clip's + its offset in it), not one time for all
     off = 0.0
@@ -122,7 +151,7 @@ def _row(r):
             "speaker": speaker, "text": text, "dialog": dialog, "woke": woke, "stt": stt,
             "audio": base, "frag": frag, "has_audio": bool(base and _path(base)), "keep": keep,
             "text_heard": text_heard, "speaker_heard": speaker_heard, "corrected": corrected_at is not None,
-            "sound": _sound(base) if base and role == "user" else None}
+            "sound": _sound(base, info) if info else None, "voice": _voice(info, frag)}
 
 
 COLS = "id, ts, role, speaker, text, dialog, woke, stt, audio, keep, text_heard, speaker_heard, corrected_at"
@@ -208,7 +237,8 @@ def _heard(day, linked):
                         "text_heard": info.get("text") if fix else None, "speaker_heard": None,
                         "corrected": bool(fix), "audio": base, "frag": "",
                         "has_audio": os.path.exists(os.path.join(d, fn[:-5] + ".wav")),
-                        "keep": root == KEEP_DIR, "dur": info.get("duration"), "sound": _sound(base, info)})
+                        "keep": root == KEEP_DIR, "dur": info.get("duration"), "sound": _sound(base, info),
+                        "voice": None if info.get("muted") or info.get("echo") else _voice(info)})
     return out
 
 

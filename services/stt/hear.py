@@ -594,6 +594,12 @@ class Hearing:
             log(f"#{meta.get('seq')} over music: {text!r} / raw mics {meta['raw_text']!r} "
                 f"({int(1000 * (time.time() - t_raw))} ms)")
         out = st._place_and_split(norm, text, letters, mics if not meta.get("window") else None, split)
+        if (out.get("doa") or {}).get("az") is not None and meta.get("doa"):
+            # the place is judged by the direction while the words sound - the one kept in the clip's
+            # json and shown on the admin's radar. The whole clip's angle counts the pauses and the
+            # noise too: «ладно ебать» from the toilet was 180° whole, 234° in its words, so the
+            # muted toilet (246°) let it through and the swearing listener fired (2026-12-04 19:39)
+            meta["doa"]["az"] = out["doa"]["az"]
         mix = mixed_at((out.get("doa") or {}).get("blocks"))
         if mix is not None:
             # two places in one phrase: the voice is told by the head, before the other place
@@ -679,17 +685,23 @@ class Hearing:
             if not self.dry and meta.get("audio") and text:
                 mark_muted(meta["audio"], muted)
         if v and vb is not None and not window and text:
+            # the nearest voice and its lead over the next, before identify() may learn this very
+            # print (then the phrase is 1.0 like itself): the lead is the confidence, shown in the
+            # logs and the journal - one sim said nothing about the sisters, 0.62-0.67 apart (todo 2)
+            n, s, lead = vb.nearest(v)
             # a mixed phrase teaches nothing (mixed_at), nor one from a muted place: it is only recognised
             label, sim, known = vb.identify(v, meta.get("dur", 0),
                                             learn=not self.dry and meta.get("mixed") is None and not muted)
             meta["speaker"] = {"label": label, "sim": sim, "known": known}
-            if not known:
+            if n == label:
+                meta["speaker"]["lead"] = round(lead, 3)
+            near = None
+            if not known and n:
                 # not signed (too short, too close): the nearest family voice goes along as a guess
-                n, s, lead = vb.nearest(v)
-                if n:
-                    meta["speaker"]["nearest"] = {"label": n, "sim": round(s, 3), "lead": round(lead, 3)}
+                near = meta["speaker"]["nearest"] = {"label": n, "sim": round(s, 3), "lead": round(lead, 3)}
             if not self.dry and meta.get("audio"):
-                note_who(meta["audio"], meta.get("audio_span"), label, sim)
+                note_who(meta["audio"], meta.get("audio_span"), label, sim,
+                         lead=meta["speaker"].get("lead"), near=near)
                 # the phrase's print, whole, kept once: a rescan reads it instead of the sound
                 try:
                     full = v
@@ -703,7 +715,7 @@ class Hearing:
                     log("print not kept:", e)
         log(f"#{meta.get('seq')} {'window' if window else 'phrase'} {meta['dur']:.1f}s playback {meta.get('playback', 0):.0%} "
             f"residual {meta.get('residual')} stt {meta.get('stt_ms')}ms self {meta.get('self_sim')} "
-            f"fam {meta.get('fam_sim')} {(meta.get('speaker') or {}).get('label', '')}"
+            f"fam {meta.get('fam_sim')} {voice_note(meta.get('speaker'))}"
             f"{' [muted: ' + str(muted['place'] or 'outside') + ']' if muted else ''}: {text!r}")
         # her own echo is never held: joined with his next phrase it swallowed his
         # "хорошо" (echo "снова я" held, the merge came out "снова я" again, 2026-11-19)
@@ -741,16 +753,35 @@ def note_field(audio, key, value):
         log("note_field:", e)
 
 
-def note_who(audio, span, label, sim):
+def voice_note(sp):
+    """The speaker as the log line shows it: «Ольга 0.72 +0.15», «unknown 0.68 ~Лиза +0.03»."""
+    if not sp:
+        return ""
+    s = f"{sp.get('label', '')} {sp.get('sim', 0):.2f}"
+    if sp.get("lead") is not None:
+        s += f" +{sp['lead']:.2f}"
+    near = sp.get("nearest")
+    if near:
+        s += f" ~{near['label']} {near['sim']:.2f} +{near['lead']:.2f}"
+    return s
+
+
+def note_who(audio, span, label, sim, lead=None, near=None):
     """Who said it, kept with the clip in the STT log ("who": per part): the
     admin page shows the voices she did not know by their group - the same
-    stranger's phrases under one «Неизвестный N» (2026-11-25)."""
+    stranger's phrases under one «Неизвестный N» (2026-11-25). lead: over the next
+    voice; near: the nearest family voice of an unsigned phrase (the journal shows both)."""
     import os
     p = os.path.join(S().LOG_DIR, audio.split("#")[0] + ".json")
     try:
         info = json.load(open(p, encoding="utf-8"))
         who = [w for w in info.get("who", []) if w.get("from") != (span or [0])[0]]
-        who.append({"from": (span or [0, None])[0], "to": (span or [0, None])[1], "label": label, "sim": sim})
+        w = {"from": (span or [0, None])[0], "to": (span or [0, None])[1], "label": label, "sim": sim}
+        if lead is not None:
+            w["lead"] = lead
+        if near:
+            w["near"] = near
+        who.append(w)
         info["who"] = sorted(who, key=lambda w: w.get("from") or 0)
         with open(p, "w", encoding="utf-8") as f:
             json.dump(info, f, ensure_ascii=False)

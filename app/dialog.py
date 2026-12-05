@@ -764,16 +764,19 @@ def on_phrase(item):
     # who is it
     label, sim, known = who_said(item)
     person = identity.from_voice(label, known)
-    near = (item.get("speaker") or {}).get("nearest") if not known else None
-    if near and near.get("sim", 0) >= GUESS_SIM and near["label"] in VOICES.names():
+    near = guess_near(item, known)
+    lead = (item.get("speaker") or {}).get("lead")
+    if near:
         # a short phrase the voice base left unsigned, but plainly a family voice («ева ты тут»
         # at 0.68 went unanswered, 2026-11-26): she answers it as that person, guessed - no
         # private notes, no acting in the house on a guess
         person = identity.from_voice(near["label"], True)
         person.guessed = True
-        log(f"voice: {label} ({sim}) - taken for {person.name} by the nearest voice {near['sim']}")
+        log(f"voice: {label} ({sim}) - taken for {person.name} by the nearest voice {near['sim']} +{near.get('lead', 0)}")
     else:
-        log(f"voice: {label} ({sim})")
+        far = (item.get("speaker") or {}).get("nearest")
+        log(f"voice: {label} ({sim}" + (f", +{lead}" if lead is not None else "")
+            + (f", nearest {far['label']} {far['sim']} +{far.get('lead', 0)} - no guess" if far and not known else "") + ")")
     if introduction(text, item, label, sim, known, person):
         return
     if CALL_ONLY.match(" ".join(words)):
@@ -1079,8 +1082,8 @@ def _remember_command(text, item):
     сборку» as mere heard talk, the router's commands as said to Eva (2026-11-27)."""
     try:
         label, sim, known = who_said(item)
-        near = (item.get("speaker") or {}).get("nearest") if not known else None
-        if near and near.get("sim", 0) >= GUESS_SIM and near["label"] in VOICES.names():
+        near = guess_near(item, known)
+        if near:
             label, known = near["label"], True
         person = identity.from_voice(label, known)
         memory.write("user", text, speaker=person.profile if person.known else None, dialog=False, addressed=True,
@@ -1215,8 +1218,8 @@ def _to_listeners(item):
         label, _, known = who_said(item)
     except Exception:
         label, known = "unknown", False
-    near = (item.get("speaker") or {}).get("nearest") if not known else None
-    if near and near.get("sim", 0) >= GUESS_SIM and near["label"] in VOICES.names():
+    near = guess_near(item, known)
+    if near:
         # the same guess the dialog makes (on_phrase): a short phrase left unsigned but plainly
         # a family voice is that person for the listeners too - «немечка хуя» from Лиза
         # (0.67) passed as "an unknown adult" and got «не ругайтесь при детях» (2026-11-26)
@@ -1323,7 +1326,22 @@ def introduction(text, item, label, sim, known, person):
 # the TV - and each such request cost a cache of its own. The router's commands (music,
 # volume, screen, print) and «запомни мой голос» stay for every voice: they are free.
 UNKNOWN_TO_CLAUDE = profile.tune("dialog.unknown_to_claude", False)
-GUESS_SIM = profile.tune("dialog.guess_sim", 0.55)     # an unsigned phrase this close to a family voice is that person
+# An unsigned phrase this close to a family voice, and this far ahead of the next one, is that
+# person (guessed). The lead was not asked before (todo 2, 2026-12-05): 47 of the journal's
+# corrected names in 30 days were such guesses - the base said «too close» (Соня 0.60 vs 0.55),
+# the guess took the nearest anyway: Ольга as Иван, the sisters for each other. On the 88 unsigned
+# corrected phrases sim 0.55 alone guessed 5 wrong of 71, with lead 0.05 - 2 of 52.
+GUESS_SIM = profile.tune("dialog.guess_sim", 0.6)
+GUESS_LEAD = profile.tune("dialog.guess_lead", 0.05)
+
+
+def guess_near(item, known):
+    """The nearest family voice of an unsigned phrase when it is sure enough to guess, else None."""
+    near = (item.get("speaker") or {}).get("nearest") if not known else None
+    sure = near and near.get("sim", 0) >= GUESS_SIM and near.get("lead", 0) >= GUESS_LEAD
+    if sure and near["label"] in VOICES.names():
+        return near
+    return None
 UNKNOWN_SAY = profile.tune("dialog.unknown_say_every", 120.0)   # s between two «я тебя не узнала»
 _unknown_said = [0.0]
 

@@ -64,6 +64,8 @@ label.tog { display: inline-flex; align-items: center; gap: 6px; color: var(--mu
 .row:hover { background: var(--sel); }
 .row.sel { background: var(--accent-soft); }
 .row .t { font-family: var(--mono); font-size: 12px; color: var(--mute); padding-top: 2px; }
+.tag.vsim { opacity: .75; font-variant-numeric: tabular-nums; }
+.tag.vsim.weak { color: var(--danger); }
 .row .who { font-size: 12px; font-weight: 600; padding-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .txt { word-break: break-word; }
 .row .tags { display: inline-flex; gap: 4px; margin-left: 6px; vertical-align: 1px; }
@@ -775,6 +777,17 @@ function render(keepSel) {
       }
       for (const [k, v] of Object.entries(s.kinds || {}))
         soundHtml += `<span class="tag kind" title="звук (PANNs)">${KIND[k] || k} ${v.toFixed(2)}</span>`;
+    }
+    // how sure the voice was (hear.py): similarity, lead over the next voice; an unsigned one - its nearest
+    // family voice (todo 2, 2026-12-05). A lead under 0.12 is what the base no longer names (red).
+    const v = r.voice;
+    if (v) {
+      const near = v.near, lead = v.lead != null ? v.lead : near ? near.lead : null;
+      const tip = v.lead != null ? `голос: сходство ${v.sim.toFixed(2)}, отрыв от следующего голоса +${v.lead.toFixed(2)}`
+        : near ? `голос не узнан: сходство ${v.sim.toFixed(2)}; ближе всего ${near.label} ${near.sim.toFixed(2)}, отрыв +${near.lead.toFixed(2)}`
+        : `голос: сходство ${v.sim.toFixed(2)}`;
+      soundHtml += `<span class="tag vsim${lead != null && lead < 0.12 ? " weak" : ""}" title="${esc(tip)}">голос ${v.sim.toFixed(2)}`
+        + (lead != null ? ` +${lead.toFixed(2)}` : "") + (near && v.lead == null ? ` ~${esc(near.label)}` : "") + `</span>`;
     }
     // retagged by voice (a new voice print re-scored old phrases), not by a person: speaker_heard without corrected
     const retag = !r.corrected && r.speaker_heard;
