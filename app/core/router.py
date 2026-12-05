@@ -58,7 +58,7 @@ INTENTS = {
     "calendar_day": "что запланировано в календаре (будильники, напоминания, дела, дни рождения): args.day - today, tomorrow (без уточнения - tomorrow), week",
     "power": "электричество дома: сколько потребляем сейчас, за сегодня, за месяц, сколько стоит. Про одно устройство, за прошлый период, график - claude",
     "photo_indexing": "индексация фотоархива: args.action - start (запусти, начни), status (как идёт, сколько осталось), stop (останови)",
-    "youtube_play": "включить на ютубе (YouTube) на телевизоре, только если сказано «ютуб»: args.feed - search (найти по запросу, args.query - что искать), subscriptions (новое из моих подписок), liked (понравившиеся, лайки), playlist (мой плейлист, args.query - его название)",
+    "youtube_play": "включить на ютубе (YouTube) на телевизоре, только если сказано «ютуб» или на телевизоре открыт ютуб: args.feed - search (найти по запросу, args.query - что искать), channel (последний выпуск, новое видео канала или передачи, args.query - название канала), subscriptions (новое из моих подписок), liked (понравившиеся, лайки), playlist (мой плейлист, args.query - его название)",
     "youtube_stop": "выключить / закрыть ютуб на телевизоре",
     "youtube_link": "привязать свой аккаунт ютуба к голосу (args.action start) или отвязать (args.action stop)",
     "print_screen": "распечатать то, что УЖЕ на экране, без описания что это: «распечатай это», «напечатай эту картинку / это фото / раскраску», «распечатай» без уточнения. Если сказано, что печатать, и это не «это» (список покупок, рецепт, фото с моря, отчёт) - claude",
@@ -75,7 +75,7 @@ SCHEMA = {
         # query first every library_find lost its title (2026-12-04, since 11-27 at least).
         # Keep the examples' key order the same as this one.
         "lib": {"type": "string", "enum": ["video", "music"]},
-        "feed": {"type": "string", "enum": ["search", "subscriptions", "liked", "playlist"]},
+        "feed": {"type": "string", "enum": ["search", "channel", "subscriptions", "liked", "playlist"]},
         "query": {"type": "string"},
         "time": {"type": "string"},
         "minutes": {"type": "integer"},
@@ -107,6 +107,8 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 - Если сомневаешься между простой командой и claude - claude.
 - Вопрос, просьба рассказать, найти, посмотреть, передать, запомнить, показать фото или данные - claude.
 - "ева ты слушаешь", "ева ты тут" - claude.
+- На телевизоре открыт ютуб: «найди / включи / покажи X», «последний выпуск X» - youtube_play, не claude и не library_find
+  (если не сказано «в медиатеке»); «пауза», «дальше», «стоп» - video_control.
 - music_* и what_playing - только про музыку; "стоп"/"выключи" при играющей музыке - music_stop.
 - complete: false, если просьба явно не договорена и человек сейчас продолжит: не сказано,
   что написать или передать, что включить, или фраза оборвана на полуслове. Законченная
@@ -182,6 +184,10 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "ева включи новое из моих подписок на ютубе" -> {"to_eva":true,"intent":"youtube_play","feed":"subscriptions"}
 "включи мои лайки на ютубе" -> {"to_eva":true,"intent":"youtube_play","feed":"liked"}
 "ева включи на ютубе мой плейлист для тренировки" -> {"to_eva":true,"intent":"youtube_play","feed":"playlist","query":"для тренировки"}
+"ева включи на ютубе последний выпуск вдудь" -> {"to_eva":true,"intent":"youtube_play","feed":"channel","query":"вДудь"}
+(на телевизоре открыт ютуб) "ева найди последний выпуск редакции" -> {"to_eva":true,"intent":"youtube_play","feed":"channel","query":"Редакция"}
+(на телевизоре открыт ютуб) "ева найди как приготовить плов" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"как приготовить плов"}
+(на телевизоре открыт ютуб) "ева покажи новое видео на канале галилео" -> {"to_eva":true,"intent":"youtube_play","feed":"channel","query":"Галилео"}
 "ева выключи ютуб" -> {"to_eva":true,"intent":"youtube_stop"}
 "ева привяжи мой ютуб" -> {"to_eva":true,"intent":"youtube_link","action":"start"}
 "отвяжи мой аккаунт ютуба" -> {"to_eva":true,"intent":"youtube_link","action":"stop"}
@@ -194,12 +200,15 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "выключи музыку" -> {"to_eva":true,"intent":"music_stop"}""")
 
 
-def route(text, named=False, in_dialog=False, music_on=False, screen=None, last_reply=None):
+def route(text, named=False, in_dialog=False, music_on=False, screen=None, last_reply=None, tv=None):
     """-> {"intent", ...args, "ms"} or None when the router is not reachable."""
     ctx = [f"Обращение по имени: {'да' if named else 'нет'}",
            f"Идёт разговор с Евой: {'да' if in_dialog else 'нет'}",
            f"Музыка играет: {'да' if music_on else 'нет'}",
            f"На экране: {screen or 'её лицо'}"]
+    if tv:
+        # the TV's YouTube app open: «найди X» is a search there (2026-12-05), not Claude's
+        ctx.append(f"На телевизоре: {tv}")
     if last_reply:
         ctx.append(f"Последняя реплика Евы: {last_reply[:200]}")
     body = {"messages": [{"role": "system", "content": SYSTEM},

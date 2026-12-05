@@ -12,7 +12,9 @@ client of type "TVs and Limited Input devices"; YOUTUBE_CLIENT_ID / YOUTUBE_CLIE
 The consent screen published "In production" (unverified is fine for a family): in "Testing" Google drops
 the refresh tokens after 7 days. YOUTUBE_API_KEY (optional) lets search work before anybody has linked.
 
-Files: /var/lib/eva/youtube.json - {person key: {"name", "channel", "refresh", "at"}} (secrets: never shown).
+Files: /var/lib/eva/youtube.json - {person key: {"name", "channel", "refresh", "at"}} (secrets: never shown);
+/var/lib/eva/youtube-channels.json - {name as said: [channel id, its title]}: a channel is looked up once
+(a search costs 100 units), its newest video then costs 2.
 Free of the paid API: the local router's intents youtube_play / youtube_stop / youtube_link (core/simple.py);
 the Data API's own quota is 10 000 units a day (a search costs 100, a feed of subscriptions ~60)."""
 import json
@@ -28,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from core.util import log, secrets
 
 FILE = os.environ.get("EVA_YOUTUBE", "/var/lib/eva/youtube.json")
+CHANNELS = os.environ.get("EVA_YOUTUBE_CHANNELS", "/var/lib/eva/youtube-channels.json")
 SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
 API = "https://www.googleapis.com/youtube/v3/"
 OAUTH = "https://oauth2.googleapis.com/"
@@ -288,6 +291,44 @@ def subscriptions_new(k):
     return v
 
 
+def _channel(name, k):
+    """A channel by its name as said -> (id, title) or None; remembered, a search is 100 units."""
+    n = _norm(name)
+    try:
+        known = json.load(open(CHANNELS, encoding="utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    if n in known:
+        return tuple(known[n])
+    r = _api("search", {"part": "snippet", "q": name, "type": "channel", "maxResults": 1, "relevanceLanguage": "ru"}, k)
+    it = (r.get("items") or [None])[0]
+    if not it:
+        return None
+    known[n] = [it["snippet"]["channelId"], it["snippet"]["title"]]
+    with _lock:
+        tmp = CHANNELS + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(known, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, CHANNELS)
+    return tuple(known[n])
+
+
+def channel_latest(name, k=None, child=False):
+    """«последний выпуск <канал>» (2026-12-05): the channel's newest watchable video - its uploads ("UU"
+    playlist, newest first), no Short, nothing upcoming. A child's goes through the strict-safe search instead."""
+    ch = _channel(name, k)
+    if not ch:
+        return None
+    if child:
+        r = _api("search", {"part": "snippet", "channelId": ch[0], "type": "video", "order": "date", "maxResults": 10,
+                            "safeSearch": "strict"}, k)
+        ids = [it["id"]["videoId"] for it in r.get("items") or [] if it.get("id", {}).get("videoId")]
+    else:
+        r = _api("playlistItems", {"part": "contentDetails", "playlistId": "UU" + ch[0][2:], "maxResults": 10}, k)
+        ids = [it["contentDetails"]["videoId"] for it in r.get("items") or []]
+    return _pick(ids, k) if ids else None
+
+
 def liked(k):
     r = _api("videos", {"part": "id", "myRating": "like", "maxResults": 20}, k)
     ids = [it["id"] for it in r.get("items") or []]
@@ -319,7 +360,7 @@ def _music_get(path):
 
 
 def play(feed, query, person):
-    """-> (answer for the person, the result for the history). feed: search | subscriptions | liked | playlist."""
+    """-> (answer for the person, the result for the history). feed: search | channel | subscriptions | liked | playlist."""
     k = key(person) if person.known else None
     has = bool(k and k in _load())
     query = (query or "").strip()
@@ -338,9 +379,14 @@ def play(feed, query, person):
             # «включи ютуб»: the app itself, its own home screen
             _music_get("/dlna/youtube")
             return "Открыла ютуб на телевизоре.", "YouTube открыт на телевизоре (главная)"
-        v = search(query, k if has else None, child)
-        if not v:
-            raise NotReady(f"На ютубе не нашла «{query}».")
+        if feed == "channel":
+            v = channel_latest(query, k if has else None, child)
+            if not v:
+                raise NotReady(f"На ютубе не нашла канал «{query}».")
+        else:
+            v = search(query, k if has else None, child)
+            if not v:
+                raise NotReady(f"На ютубе не нашла «{query}».")
     q = {"v": v.get("v"), "list": v.get("list"), "title": v.get("title")}
     _music_get("/dlna/youtube?" + urllib.parse.urlencode({kk: x for kk, x in q.items() if x}))
     what = f"«{v.get('title')}»" + (f" ({v['channel']})" if v.get("channel") else "")

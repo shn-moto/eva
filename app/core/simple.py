@@ -195,7 +195,7 @@ def _youtube(intent, r, person):
                 send_code, tell = (lambda text: False), (lambda text: notify(person, text))
             out = youtube.link(person, send_code, tell)
             return out, ("youtube_link", {}, out)
-        feed = r.get("feed") if r.get("feed") in ("search", "subscriptions", "liked", "playlist") else "search"
+        feed = r.get("feed") if r.get("feed") in ("search", "channel", "subscriptions", "liked", "playlist") else "search"
         inp = {"feed": feed, "query": (r.get("query") or "").strip()}
         out, result = youtube.play(feed, inp["query"], person)
         return ("" if person.channel == "voice" else out), ("youtube_play", inp, result)

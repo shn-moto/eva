@@ -863,7 +863,7 @@ def on_phrase(item):
     screen_ctx = p0.get("kind") == "library" and time.time() - screen.state.get("touched", 0) < 60
     r = router.route(text, named=maybe_named or called, in_dialog=(in_dialog and not other) or screen_ctx,
                      music_on=music.PLAYER.active(), screen=screen.describe() if screen.state["p"] else None,
-                     last_reply=last if isinstance(last, str) else None)
+                     last_reply=last if isinstance(last, str) else None, tv=tv_desc())
     # past the switch only what is plainly the same talk: room talk the router drops is not worth a paid call,
     # unless she has just asked something
     asked = isinstance(last, str) and last.rstrip().rstrip("\"»)").endswith("?")
@@ -1343,6 +1343,17 @@ UNKNOWN_TO_CLAUDE = profile.tune("dialog.unknown_to_claude", False)
 # corrected phrases sim 0.55 alone guessed 5 wrong of 71, with lead 0.05 - 2 of 52.
 GUESS_SIM = profile.tune("dialog.guess_sim", 0.6)
 GUESS_LEAD = profile.tune("dialog.guess_lead", 0.05)
+
+
+def tv_desc():
+    """What the TV shows, for the router - only the YouTube app for now: «найди X» goes there (2026-12-05)."""
+    import library
+    f = library.film()
+    if not f or f.get("source") != "youtube":
+        return None
+    if f.get("video"):
+        return f"открыт ютуб, идёт видео «{f.get('title')}»"
+    return "открыт ютуб, видео не идёт"
 
 
 def guess_near(item, known):
