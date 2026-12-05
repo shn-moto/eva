@@ -605,6 +605,26 @@ for _path, _fn, _m in (("/voices/identify", _identify, "POST"), ("/voices/claim"
 
 
 RAW_DAYS = int(os.environ.get("STT_RAW_DAYS", "7"))   # the 7 raw mics of every phrase: re-run new splitters on them
+PURGE_EVERY = 3600.0          # s between cleanups of the old days
+_purged = [0.0]
+
+
+def _purge():
+    """Older days go, the raw mics sooner; a phrase marked to keep on the admin page was copied out to
+    the keep folder before that. Once an hour: it ran on every phrase and listed every file of 23 days
+    each time - 9000 clips on a day of the TV (2026-12-05)."""
+    import shutil
+    if time.time() - _purged[0] < PURGE_EVERY:
+        return
+    _purged[0] = time.time()
+    days = log_days()
+    for old in days[:-LOG_DAYS]:
+        shutil.rmtree(os.path.join(LOG_DIR, old), ignore_errors=True)
+    for old in days[-LOG_DAYS:-RAW_DAYS]:
+        with os.scandir(os.path.join(LOG_DIR, old)) as it:
+            for e in it:
+                if e.name.endswith("-mics.wav"):
+                    os.remove(e.path)
 
 
 def keep(audio, out, ms, raw=None):
@@ -615,7 +635,6 @@ def keep(audio, out, ms, raw=None):
     memory, the admin page plays it), None if not kept."""
     if not LOG_DIR:
         return None
-    import shutil
     d = os.path.join(LOG_DIR, time.strftime("%Y-%m-%d"))
     try:
         os.makedirs(d, exist_ok=True)
@@ -641,15 +660,7 @@ def keep(audio, out, ms, raw=None):
                 w.setsampwidth(2)
                 w.setframerate(16000)
                 w.writeframes(raw.astype("<i2").tobytes())
-        # older days go; a phrase marked to keep on the admin page was copied
-        # out to the keep folder before that
-        days = log_days()
-        for old in days[:-LOG_DAYS]:
-            shutil.rmtree(os.path.join(LOG_DIR, old), ignore_errors=True)
-        for old in days[-LOG_DAYS:-RAW_DAYS]:                  # the raw mics go sooner
-            for fn in os.listdir(os.path.join(LOG_DIR, old)):
-                if fn.endswith("-mics.wav"):
-                    os.remove(os.path.join(LOG_DIR, old, fn))
+        _purge()
         return os.path.basename(d) + "/" + name
     except OSError as e:
         print("keep:", e, flush=True)

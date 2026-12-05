@@ -166,6 +166,9 @@ git archive "$sha" "$src" | "${SSH[@]}" "rm -rf ~/eva-src/$svc && mkdir -p ~/eva
 # the old images of this service go, the 3 newest kept for a rollback: one per deploy,
 # never removed, they filled the hub's disk (2026-12-04: 390 images, 93 % full)
 "${SSH[@]}" "docker images $image --format '{{.Tag}}' | grep -vx latest | tail -n +4 | sed 's|^|$image:|' | xargs -r docker rmi >/dev/null 2>&1; true"
+# and the build cache: every build added to it and nothing took from it - 62 GB, the disk 100 % full
+# (2026-12-05). The newest 5 GB stay, enough for the next build's pip layers.
+"${SSH[@]}" "docker builder prune -f --keep-storage 5GB >/dev/null 2>&1; true"
 
 if [ "$svc" = eyes ]; then
     # the GoPro link watchdog on the host (services/eyes/gopro_link.sh), from the user's crontab
