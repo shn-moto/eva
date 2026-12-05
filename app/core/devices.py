@@ -39,17 +39,26 @@ def find(said=""):
     return None, None
 
 
-def is_up(d, timeout=1.0):
-    """Does any of its ports answer."""
+def is_up(d, timeout=0.5):
+    """Does any of its ports answer. All ports at once: one after another with a second each, a
+    sleeping computer kept her silent 3 s before «Включаю компьютер» (2026-12-05); on the home
+    network an awake one answers in milliseconds."""
     if not d.get("ip"):
         return False
-    for port in d.get("ports") or PORTS:
+    import concurrent.futures
+
+    def probe(port):
         try:
             with socket.create_connection((d["ip"], int(port)), timeout=timeout):
                 return True
         except OSError:
-            pass
-    return False
+            return False
+    ports = d.get("ports") or PORTS
+    ex = concurrent.futures.ThreadPoolExecutor(len(ports))
+    try:
+        return any(f.result() for f in concurrent.futures.as_completed([ex.submit(probe, p) for p in ports]))
+    finally:
+        ex.shutdown(wait=False)             # the first answer is enough; the rest time out on their own
 
 
 def _magic(d):

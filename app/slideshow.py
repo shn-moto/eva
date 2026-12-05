@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 
 import photolib
-from core import profile
+from core import profile, router
 from core.speech import ui
 from core.util import log
 
@@ -144,10 +144,12 @@ def themes(today):
             "properties": {"themes": {"type": "array", "items": {
                 "type": "object", "required": ["title", "query"],
                 "properties": {"title": {"type": "string"}, "query": {"type": "string"}}}}}}}}
-    req = urllib.request.Request(profile.service("router"), data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        out = json.loads(json.loads(r.read())["choices"][0]["message"]["content"]).get("themes", [])
+    # yields the router's single slot to any voice phrase (2026-12-05: it held it for
+    # tens of seconds and a voice command timed out behind it)
+    content = router.background(body)
+    if content is None:
+        raise RuntimeError("the router gave no themes")
+    out = json.loads(content).get("themes", [])
     seen, keep = set(), []
     for t in out:
         key = (t.get("title") or "").strip().lower()

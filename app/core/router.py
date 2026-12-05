@@ -11,9 +11,13 @@ The output is JSON held to SCHEMA by llama.cpp's grammar, so a small model
 cannot answer in prose. On any failure route() returns None and the caller
 falls back to the old way (gate + Claude).
 """
+import http.client
 import json
 import os
+import socket
+import threading
 import time
+import urllib.parse
 import urllib.request
 
 from core import profile
@@ -21,6 +25,77 @@ from core.util import log
 
 URL = profile.service("router")
 TIMEOUT = profile.tune("router.timeout", 3.0)
+# a background call (the slideshow's themes) waits this long after the last voice phrase
+BG_QUIET = profile.tune("router.background_quiet", 10.0)
+
+# The server has one slot (-np 1): a 1500-token background answer held it for tens of
+# seconds and a voice command behind it timed out at 3 s (2026-12-04 19:19). A voice
+# phrase cuts the background call (streamed, so llama.cpp stops on the dropped
+# connection) and the background call is redone once the voice is quiet.
+_BG_LOCK = threading.Lock()
+_BG = {"conn": None, "cut": False}
+_LAST_VOICE = [0.0]
+
+
+def preempt():
+    """The voice needs the slot now: drop the running background generation."""
+    _LAST_VOICE[0] = time.time()
+    conn = _BG["conn"]
+    if conn is None:
+        return
+    _BG["cut"] = True
+    try:
+        conn.sock.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        pass
+
+
+def background(body, timeout=120.0, tries=5):
+    """A long, unhurried call to the router's model that yields to the voice.
+    -> the answer's content, or None on failure / after `tries` cuts."""
+    u = urllib.parse.urlsplit(URL)
+    with _BG_LOCK:
+        for _ in range(tries):
+            while time.time() - _LAST_VOICE[0] < BG_QUIET:
+                time.sleep(0.5)
+            _BG["cut"] = False
+            conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+            parts = []
+            try:
+                conn.connect()
+                _BG["conn"] = conn
+                if _BG["cut"]:
+                    raise ConnectionAbortedError("cut before the request")
+                conn.request("POST", u.path, json.dumps(dict(body, stream=True)),
+                             {"Content-Type": "application/json"})
+                r = conn.getresponse()
+                if r.status != 200:
+                    raise RuntimeError(f"HTTP {r.status}")
+                for line in r:
+                    if _BG["cut"]:
+                        raise ConnectionAbortedError("cut")
+                    line = line.strip()
+                    if not line.startswith(b"data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == b"[DONE]":
+                        break
+                    ch = json.loads(data)["choices"][0]
+                    parts.append((ch.get("delta") or {}).get("content") or "")
+                    if ch.get("finish_reason"):
+                        break
+                if _BG["cut"]:
+                    raise ConnectionAbortedError("cut")
+                return "".join(parts)
+            except Exception as e:
+                if not _BG["cut"]:
+                    log("router background error:", e)
+                    return None
+                log("router: background call yielded to a voice phrase, redone later")
+            finally:
+                _BG["conn"] = None
+                conn.close()
+    return None
 
 # intent -> what it needs in args. "claude": anything that needs thinking,
 # facts, memory, photos, money, people, conversation.
@@ -208,6 +283,7 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 
 def route(text, named=False, in_dialog=False, music_on=False, screen=None, last_reply=None, tv=None):
     """-> {"intent", ...args, "ms"} or None when the router is not reachable."""
+    preempt()
     ctx = [f"Обращение по имени: {'да' if named else 'нет'}",
            f"Идёт разговор с Евой: {'да' if in_dialog else 'нет'}",
            f"Музыка играет: {'да' if music_on else 'нет'}",
