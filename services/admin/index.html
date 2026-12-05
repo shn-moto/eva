@@ -59,7 +59,10 @@ section:last-child { border-right: 0; }
 label.tog[hidden] { display: none; }
 label.tog { display: inline-flex; align-items: center; gap: 6px; color: var(--mute); font-size: 13px; cursor: pointer; user-select: none; }
 .row { display: grid; grid-template-columns: 70px 140px 1fr auto; gap: 10px; align-items: start; padding: 6px 14px;
-       border-bottom: 1px solid var(--line); cursor: default; }
+       border-bottom: 1px solid var(--line); cursor: default;
+       /* a day is 2000+ rows: only the ones on screen are laid out and painted
+          (2026-12-05: render + layout 338 -> 60 ms, a row selected 114 -> 18 ms) */
+       content-visibility: auto; contain-intrinsic-size: auto 46px; }
 .row.emo { background: var(--emo); }                 /* the emotion's tint, the surer the deeper */
 .row:hover { background: var(--sel); }
 .row.sel { background: var(--accent-soft); }
@@ -811,15 +814,20 @@ function render(keepSel) {
   $("#rows").innerHTML = html;
   if (keepSel && S.sel >= 0 && S.sel < rows.length) select(S.sel, false); else S.sel = -1;
 }
+let selT;
 function select(i, scroll = true) {
-  const rows = document.querySelectorAll("#rows .row");
-  if (!rows.length) return;
-  i = Math.max(0, Math.min(rows.length - 1, i));
-  rows.forEach(r => r.classList.remove("sel"));
-  const el = rows[i]; el.classList.add("sel"); S.sel = i;
+  const n = S.view ? S.view.length : 0;
+  if (!n) return;
+  i = Math.max(0, Math.min(n - 1, i));
+  const el = document.querySelector(`#rows .row[data-i="${i}"]`); if (!el) return;
+  // only the old and the new row are touched - not all of the day's thousands
+  document.querySelector("#rows .row.sel")?.classList.remove("sel");
+  el.classList.add("sel"); S.sel = i;
   if (scroll) el.scrollIntoView({ block: "nearest" });
-  if (S.logMode === "around") loadLogs();
-  radar();
+  // the side panels follow once the keys rest: an arrow held down asked the server
+  // for every row it passed and the answers came back out of order
+  clearTimeout(selT);
+  selT = setTimeout(() => { if (S.logMode === "around") loadLogs(); radar(); }, 120);
 }
 const cur = () => S.view && S.sel >= 0 ? S.view[S.sel] : null;
 
@@ -950,6 +958,7 @@ async function loadLogs(before) {
     p.set("around", r.t);
   } else if (before) p.set("before_id", before);
   const rows = await api("/api/logs?" + p);
+  if (S.logMode === "around" && cur() !== r) return;                          // another phrase was chosen meanwhile
   const html = rows.map(l => {
     const err = l.prio != null && l.prio <= 3 || /error|traceback|exception/i.test(l.msg);
     const at = S.logMode === "around" && r && l.t === r.t;
@@ -1010,6 +1019,7 @@ async function radarPhrase() {
   if (!r || !r.audio) { svg.innerHTML = frame(); info.innerHTML = r ? "У этой записи нет звука — направления нет." : "Выбери фразу."; return; }
   let c;
   try { c = await api(`/api/clip?audio=${encodeURIComponent(r.audio)}`); } catch { c = null; }
+  if (cur() !== r) return;                          // another phrase was chosen meanwhile
   if (!c || !c.doa) { svg.innerHTML = frame(); info.innerHTML = "Для этой фразы направление не записано (записи до 24 ноября, или без микрофонов)."; return; }
   const dur = c.duration || 1, blocks = (c.doa.blocks || []).filter(b => b[1] != null);
   let s = frame();
@@ -1056,6 +1066,7 @@ async function radarPhrase() {
 async function radarDay() {
   const day = S.day; if (!day) return;
   const pts = await api(`/api/room?d=${day}`);
+  if (S.day !== day || RMODE !== "day") return;
   ROOMDAY = pts;
   let s = frame();
   const sel = cur();
