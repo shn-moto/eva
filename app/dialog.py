@@ -442,6 +442,15 @@ def local(text, person, r):
             result = library.control(r["_call"][1], person)
             reply = "Видео не играет." if "не играет" in result else None
         elif intent.startswith("screen_"):
+            if intent == "screen_close":
+                # «на главный экран» with the TV's YouTube app open means out of it: closed, the TV's profile
+                # then brings back her screen (2026-12-05 12:48: «ева на главный экран» twice, YouTube stayed)
+                import library
+                f = library.film()
+                if f and f.get("source") == "youtube":
+                    library.film_control("stop")
+                    r["_call"] = ("video_control", {"action": "stop"})
+                    result = "YouTube на телевизоре закрыт, на экране снова Ева"
             screen.act(intent[7:], r.get("n"))          # next | prev | open | back | close
             reply = None
         elif intent == "avatar":
@@ -1184,7 +1193,8 @@ def film_command(words, item, addressed=False):
     return True
 
 
-FILM_FILLER = {"фильм", "фильма", "кино", "мультик", "видео", "серию", "серия", "звук", "сделай", "поставь", "на"}
+FILM_FILLER = {"фильм", "фильма", "кино", "мультик", "видео", "серию", "серия", "звук", "сделай", "поставь", "на",
+               "ютуб", "ютюб", "ютуба", "ютюба"}
 
 
 def attention_until():

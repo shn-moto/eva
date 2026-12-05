@@ -907,7 +907,7 @@ def play(path, all_=False, renderer=None):
 
 
 def control(action, to=None):
-    if not (S["renderer"] and S["queue"]) and lounge.active():
+    if not (S["renderer"] and S["queue"]) and (lounge.active() or _yt_open()):
         return _yt_control(action, to)
     with _slock:
         if not S["renderer"] or not S["queue"]:
@@ -989,7 +989,7 @@ def control(action, to=None):
 def state(full=False):
     """The film now. full: also the TV's volume and the sound track (the remote's view; a SOAP call more)."""
     q = S["queue"]
-    if not q and lounge.active():
+    if not q and (lounge.active() or _yt_open()):
         return _yt_state(full)
     cur = q[S["index"]] if q else None
     held = S.get("held")
@@ -1130,12 +1130,19 @@ def youtube(v=None, lst=None, t=None, title=None):
 # the TV's YouTube app as "the film" for the remote page and her voice («Ева, пауза», «дальше», «громче»):
 # /dlna/state and /dlna/control speak for it while no film of ours is on (todo 3, 2026-12-05). No path in
 # the state: the brain's film-end watcher (library.folder_after_film) leaves it alone.
+def _yt_open():
+    """The TV's YouTube app is open (its home too, nothing playing): «Ева, стоп» / «на главный экран» closed
+    nothing while the children's «включи ютуб» sat on its home screen (2026-12-05 12:48)."""
+    return bool(_YTR["was"] or lounge.ST["running"])
+
+
 def _yt_state(full=False):
     st = lounge.ST
-    out = {"state": "playing" if st["state"] in ("buffering", "cued") else st["state"],
-           "title": st["title"] or YT.get("title") or "YouTube", "path": None, "index": 1, "count": 1,
-           "pos": round(lounge.pos()), "dur": round(st["dur"] or 0), "renderer": None, "switching": False,
-           "source": "youtube", "video": st["video"]}
+    playing = lounge.active()
+    out = {"state": ("playing" if st["state"] in ("buffering", "cued") else st["state"]) if playing else "open",
+           "title": (st["title"] or YT.get("title") or "YouTube") if playing else "YouTube", "path": None, "index": 1, "count": 1,
+           "pos": round(lounge.pos()) if playing else 0, "dur": round(st["dur"] or 0) if playing else 0,
+           "renderer": None, "switching": False, "source": "youtube", "video": st["video"] if playing else None}
     if full:
         r = (settings().get("renderer") or {}).get("url")
         out["volume"] = _volume_now(r) if r else st["volume"]

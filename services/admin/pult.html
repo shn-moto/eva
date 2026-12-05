@@ -161,7 +161,7 @@ function show(s) {
   $("sub").classList.toggle("busy", !!b);
   // the TV's YouTube app (the music service drives it as a cast remote): previous / next are its own
   const yt = s.source === "youtube";
-  $("subt").textContent = (yt ? "YouTube · " : "") + (b || ({ playing: "идёт", paused: "пауза", starting: "запускается…" }[s.state] || s.state))
+  $("subt").textContent = (yt ? "YouTube · " : "") + (b || ({ playing: "идёт", paused: "пауза", starting: "запускается…", open: "открыт" }[s.state] || s.state))
     + (s.count > 1 ? ` · серия ${s.index} из ${s.count}` : "");
   document.querySelectorAll("#prev small, #next small").forEach(x => x.textContent = yt ? "видео" : "серия");
   // a restart under way (not one still waiting): its heavy buttons wait for it
