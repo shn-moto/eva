@@ -17,6 +17,7 @@ Files: /var/lib/eva/youtube.json - {person key: {"name", "channel", "refresh", "
 (a search costs 100 units), its newest video then costs 2.
 Free of the paid API: the local router's intents youtube_play / youtube_stop / youtube_link (core/simple.py);
 the Data API's own quota is 10 000 units a day (a search costs 100, a feed of subscriptions ~60)."""
+import difflib
 import json
 import os
 import re
@@ -35,6 +36,7 @@ SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
 API = "https://www.googleapis.com/youtube/v3/"
 OAUTH = "https://oauth2.googleapis.com/"
 SHORT_SEC = 70               # a video shorter than this is a Short: never picked unless asked for
+CHANNEL_MATCH = 0.6          # query vs the found channel's title (difflib): «время прядко» 1.0, «дудь» / «вдудь» 0.89
 SUBS_MAX = 60                # channels of the subscriptions looked at for «новое»
 _lock = threading.Lock()
 _tokens = {}                 # person key -> (access token, expires at)
@@ -253,10 +255,19 @@ def _pick(ids, k, shorts=False):
     return None
 
 
-def search(q, k=None, child=False):
+def search(q, k=None, child=False, order=None):
+    """YouTube's own search with the query the router wrote (todo 3, 2026-12-05: the router turns the spoken
+    request into what a person would type there). order: None (relevance), "date" (the newest), "views"."""
     shorts = bool(re.search(r"шортс|shorts", q, re.I))
-    r = _api("search", {"part": "snippet", "q": q, "type": "video", "maxResults": 10, "relevanceLanguage": "ru",
-                        "safeSearch": "strict" if child else "moderate"}, k)
+    if order == "date":
+        v = _newest_of_channel(q, k, child)
+        if v:
+            return v
+    p = {"part": "snippet", "q": q, "type": "video", "maxResults": 10, "relevanceLanguage": "ru",
+         "safeSearch": "strict" if child else "moderate"}
+    if order in ("date", "views"):
+        p["order"] = {"date": "date", "views": "viewCount"}[order]
+    r = _api("search", p, k)
     ids = [it["id"]["videoId"] for it in r.get("items") or [] if it.get("id", {}).get("videoId")]
     return _pick(ids, k, shorts) if ids else None
 
@@ -313,11 +324,13 @@ def _channel(name, k):
     return tuple(known[n])
 
 
-def channel_latest(name, k=None, child=False):
-    """«последний выпуск <канал>» (2026-12-05): the channel's newest watchable video - its uploads ("UU"
-    playlist, newest first), no Short, nothing upcoming. A child's goes through the strict-safe search instead."""
-    ch = _channel(name, k)
-    if not ch:
+def _newest_of_channel(q, k=None, child=False):
+    """«последний выпуск <канал>» (2026-12-05): when the query is a channel's name (its title close to it),
+    the channel's newest watchable video - its uploads ("UU" playlist, newest first, 1 unit), no Short,
+    nothing upcoming; a child's through the strict-safe search. Not a channel -> None: the plain newest search.
+    A search sorted by date alone gives whatever was uploaded last with the words - re-uploads, clips."""
+    ch = _channel(q, k)
+    if not ch or difflib.SequenceMatcher(None, _norm(q), _norm(ch[1])).ratio() < CHANNEL_MATCH:
         return None
     if child:
         r = _api("search", {"part": "snippet", "channelId": ch[0], "type": "video", "order": "date", "maxResults": 10,
@@ -359,8 +372,9 @@ def _music_get(path):
     return music._get(path, 40)
 
 
-def play(feed, query, person):
-    """-> (answer for the person, the result for the history). feed: search | channel | subscriptions | liked | playlist."""
+def play(feed, query, person, order=None):
+    """-> (answer for the person, the result for the history). feed: search | subscriptions | liked | playlist;
+    a search's order: None, "date", "views"."""
     k = key(person) if person.known else None
     has = bool(k and k in _load())
     query = (query or "").strip()
@@ -379,18 +393,13 @@ def play(feed, query, person):
             # «включи ютуб»: the app itself, its own home screen
             _music_get("/dlna/youtube")
             return "Открыла ютуб на телевизоре.", "YouTube открыт на телевизоре (главная)"
-        if feed == "channel":
-            v = channel_latest(query, k if has else None, child)
-            if not v:
-                raise NotReady(f"На ютубе не нашла канал «{query}».")
-        else:
-            v = search(query, k if has else None, child)
-            if not v:
-                raise NotReady(f"На ютубе не нашла «{query}».")
+        v = search(query, k if has else None, child, order)
+        if not v:
+            raise NotReady(f"На ютубе не нашла «{query}».")
     q = {"v": v.get("v"), "list": v.get("list"), "title": v.get("title")}
     _music_get("/dlna/youtube?" + urllib.parse.urlencode({kk: x for kk, x in q.items() if x}))
     what = f"«{v.get('title')}»" + (f" ({v['channel']})" if v.get("channel") else "")
-    log(f"youtube: {person.name or 'unknown'} {feed} {query!r} -> {v}")
+    log(f"youtube: {person.name or 'unknown'} {feed} {query!r} {order or ''} -> {v}")
     return f"Включила на телевизоре: {what}.", f"YouTube на телевизоре: {what}"
 
 

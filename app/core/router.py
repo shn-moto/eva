@@ -58,7 +58,7 @@ INTENTS = {
     "calendar_day": "что запланировано в календаре (будильники, напоминания, дела, дни рождения): args.day - today, tomorrow (без уточнения - tomorrow), week",
     "power": "электричество дома: сколько потребляем сейчас, за сегодня, за месяц, сколько стоит. Про одно устройство, за прошлый период, график - claude",
     "photo_indexing": "индексация фотоархива: args.action - start (запусти, начни), status (как идёт, сколько осталось), stop (останови)",
-    "youtube_play": "включить на ютубе (YouTube) на телевизоре, только если сказано «ютуб» или на телевизоре открыт ютуб: args.feed - search (найти по запросу, args.query - что искать), channel (последний выпуск, новое видео канала или передачи, args.query - название канала), subscriptions (новое из моих подписок), liked (понравившиеся, лайки), playlist (мой плейлист, args.query - его название)",
+    "youtube_play": "включить на ютубе (YouTube) на телевизоре, только если сказано «ютуб» или на телевизоре открыт ютуб: args.feed - search (поиск ютуба), subscriptions (новое из моих подписок), liked (понравившиеся, лайки), playlist (мой плейлист, args.query - его название). Для search args.query - запрос, как его набрали бы в поиске ютуба: суть без слов команды (ева, найди, включи, покажи, на ютубе, видео, последний, новый, выпуск), ошибки распознавания исправлены, имена и каналы в именительном падеже, иностранные названия латиницей; args.order - date, только если сказано «последний», «новый», «свежий», «сегодняшний»; views - «самое популярное», «самое просматриваемое»; иначе order нет",
     "youtube_stop": "выключить / закрыть ютуб на телевизоре",
     "youtube_link": "привязать свой аккаунт ютуба к голосу (args.action start) или отвязать (args.action stop)",
     "print_screen": "распечатать то, что УЖЕ на экране, без описания что это: «распечатай это», «напечатай эту картинку / это фото / раскраску», «распечатай» без уточнения. Если сказано, что печатать, и это не «это» (список покупок, рецепт, фото с моря, отчёт) - claude",
@@ -75,8 +75,9 @@ SCHEMA = {
         # query first every library_find lost its title (2026-12-04, since 11-27 at least).
         # Keep the examples' key order the same as this one.
         "lib": {"type": "string", "enum": ["video", "music"]},
-        "feed": {"type": "string", "enum": ["search", "channel", "subscriptions", "liked", "playlist"]},
+        "feed": {"type": "string", "enum": ["search", "subscriptions", "liked", "playlist"]},
         "query": {"type": "string"},
+        "order": {"type": "string", "enum": ["date", "views"]},
         "time": {"type": "string"},
         "minutes": {"type": "integer"},
         "day": {"type": "string", "enum": ["today", "tomorrow", "week"]},
@@ -184,10 +185,15 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "ева включи новое из моих подписок на ютубе" -> {"to_eva":true,"intent":"youtube_play","feed":"subscriptions"}
 "включи мои лайки на ютубе" -> {"to_eva":true,"intent":"youtube_play","feed":"liked"}
 "ева включи на ютубе мой плейлист для тренировки" -> {"to_eva":true,"intent":"youtube_play","feed":"playlist","query":"для тренировки"}
-"ева включи на ютубе последний выпуск вдудь" -> {"to_eva":true,"intent":"youtube_play","feed":"channel","query":"вДудь"}
-(на телевизоре открыт ютуб) "ева найди последний выпуск редакции" -> {"to_eva":true,"intent":"youtube_play","feed":"channel","query":"Редакция"}
+"ева включи на ютубе последний выпуск вдудь" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"вДудь","order":"date"}
+(на телевизоре открыт ютуб) "ева найди последний выпуск редакции" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"Редакция","order":"date"}
+(на телевизоре открыт ютуб) "ева покажи самый популярный клип рамштайна" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"Rammstein клип","order":"views"}
+"ева поставь на ютубе что-нибудь про устройство чёрных дыр" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"как устроены чёрные дыры"}
+(на телевизоре открыт ютуб) "ева включи песню имэджин драгонс биливер" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"Imagine Dragons Believer"}
+(на телевизоре открыт ютуб) "ева найди лекцию дробышевского про неандертальцев" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"Дробышевский неандертальцы лекция"}
+(на телевизоре открыт ютуб) "ева покажи что нового у пьюдипая" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"PewDiePie","order":"date"}
 (на телевизоре открыт ютуб) "ева найди как приготовить плов" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"как приготовить плов"}
-(на телевизоре открыт ютуб) "ева покажи новое видео на канале галилео" -> {"to_eva":true,"intent":"youtube_play","feed":"channel","query":"Галилео"}
+(на телевизоре открыт ютуб) "ева покажи новое видео на канале галилео" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"Галилео","order":"date"}
 "ева выключи ютуб" -> {"to_eva":true,"intent":"youtube_stop"}
 "ева привяжи мой ютуб" -> {"to_eva":true,"intent":"youtube_link","action":"start"}
 "отвяжи мой аккаунт ютуба" -> {"to_eva":true,"intent":"youtube_link","action":"stop"}

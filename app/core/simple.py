@@ -195,9 +195,15 @@ def _youtube(intent, r, person):
                 send_code, tell = (lambda text: False), (lambda text: notify(person, text))
             out = youtube.link(person, send_code, tell)
             return out, ("youtube_link", {}, out)
-        feed = r.get("feed") if r.get("feed") in ("search", "channel", "subscriptions", "liked", "playlist") else "search"
+        feed = r.get("feed") if r.get("feed") in ("search", "subscriptions", "liked", "playlist") else "search"
         inp = {"feed": feed, "query": (r.get("query") or "").strip()}
-        out, result = youtube.play(feed, inp["query"], person)
+        # the order only on its word: the 4B router sorts by date half the searches unasked (2026-12-05:
+        # «клип металлики», «разбор партии карлсена» came back newest-first)
+        said = (r.get("_text") or "").lower()
+        if feed == "search" and r.get("order") in ("date", "views") and re.search(
+                {"date": r"последн|нов(ое|ый|ая|ые|ого|енько)|свеж|сегодня|вчера", "views": r"популярн|просматр|топ"}[r["order"]], said):
+            inp["order"] = r["order"]
+        out, result = youtube.play(feed, inp["query"], person, inp.get("order"))
         return ("" if person.channel == "voice" else out), ("youtube_play", inp, result)
     except youtube.NotReady as e:
         return str(e), None
