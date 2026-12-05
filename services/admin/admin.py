@@ -23,6 +23,8 @@ public address is refused - this is the family's voices.
     ASSISTANT_PG_DSN   assistant_memory (utterances, segments, eva_log)
     STT_LOG_DIR        the STT log (<day>/<time>.wav + .json), dropped after STT_LOG_DAYS
     KEEP_DIR           sound kept for good (same layout)
+    MEMORY_DAYS        phrases not kept (and their clips) are dropped after so many days (30); kept ones stay till
+                       deleted by hand (the user, 2026-12-05)
 """
 import asyncio
 import datetime
@@ -32,6 +34,8 @@ import json
 import os
 import re
 import shutil
+import threading
+import time
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request
@@ -40,6 +44,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 DSN = os.environ["ASSISTANT_PG_DSN"]
 LOG_DIR = os.environ.get("STT_LOG_DIR", "/log")
 KEEP_DIR = os.environ.get("KEEP_DIR", "/keep")
+MEMORY_DAYS = int(os.environ.get("MEMORY_DAYS", "30"))
 # the hub's voice base (services/stt/voices.py): a corrected speaker teaches it
 VOICES_URL = os.environ.get("VOICES_URL", "http://host.docker.internal:8901/voices")
 # a speaker outside the family (services/stt/voices.py STRANGER): «Неизвестный1», «Гость 2»
@@ -397,6 +402,46 @@ def _forget(c, uid, drop=True):
         texts = [t for (t,) in c.execute("SELECT text FROM utterances WHERE id = ANY(%s) ORDER BY id", (rest,))]
         c.execute("UPDATE segments SET src_ids = %s, text = %s, corrected = NULL, embedding = NULL WHERE id = %s",
                   (rest, " ".join(t.strip() for t in texts if t), sid))
+
+
+def prune(where, args=(), why=""):
+    """Phrases matching `where` (an SQL condition on utterances) go, as /api/delete does one: their memory
+    segments are rebuilt without them (or dropped when nothing is left), their clips removed unless another
+    phrase that stays shares the clip. A kept phrase never matches: the condition is ANDed with NOT keep.
+    -> how many phrases went."""
+    with db() as c:
+        with c.transaction():
+            rows = c.execute(f"DELETE FROM utterances WHERE NOT keep AND ({where}) RETURNING id, audio", args).fetchall()
+            if not rows:
+                return 0
+            ids = [r[0] for r in rows]
+            c.execute("DELETE FROM segments WHERE src_ids <@ %s::bigint[]", (ids,))
+            for sid, src in c.execute("SELECT id, src_ids FROM segments WHERE src_ids && %s::bigint[]", (ids,)).fetchall():
+                rest = [i for i in src if i not in set(ids)]
+                texts = [t for (t,) in c.execute("SELECT text FROM utterances WHERE id = ANY(%s) ORDER BY id", (rest,))]
+                c.execute("UPDATE segments SET src_ids = %s, text = %s, corrected = NULL, embedding = NULL WHERE id = %s",
+                          (rest, " ".join(t.strip() for t in texts if t), sid))
+            bases = {b for b, _ in (_clip(a) for _, a in rows) if b}
+            staying = {b for (a,) in c.execute("SELECT audio FROM utterances WHERE audio = ANY(%s) OR split_part(audio, '#', 1) = ANY(%s)",
+                                               (list(bases), list(bases))) for b in [_clip(a)[0]] if b}
+    for b in bases - staying:
+        _remove(b)
+    print(time.strftime("%H:%M:%S"), f"memory: {len(rows)} phrases dropped{why}, {len(bases - staying)} clips", flush=True)
+    return len(rows)
+
+
+def retention():
+    """Every 6 hours: phrases older than MEMORY_DAYS that are not kept - their text and their sound (the user,
+    2026-12-05: only the kept ones stay for good). The STT log drops its day folders by itself (stt_server)."""
+    while True:
+        try:
+            prune("ts < now() - make_interval(days => %s)", (MEMORY_DAYS,), f" (older than {MEMORY_DAYS} days)")
+        except Exception as e:
+            print(time.strftime("%H:%M:%S"), "memory retention:", e, flush=True)
+        time.sleep(6 * 3600)
+
+
+threading.Thread(target=retention, daemon=True).start()
 
 
 @app.post("/api/delete")
