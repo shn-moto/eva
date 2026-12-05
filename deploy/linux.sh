@@ -155,7 +155,7 @@ if [ "$svc" = music ] && [ -z "${FORCE:-}" ]; then
     # never under a film: the paused film's position lives in the service's memory - a restart left the TV
     # stopped on a black screen and the remote saying nothing plays (2026-12-04). FORCE=1 to deploy anyway.
     # the TV's YouTube app is not ours to lose: it plays on through a restart (2026-12-05)
-    st=$("${SSH[@]}" 'curl -sf -m5 localhost:8904/dlna/state' | grep -v '"source": "youtube"' | grep -o '"state": "[a-z]*"')
+    st=$("${SSH[@]}" 'curl -sf -m5 localhost:8904/dlna/state' | grep -v '"source": "youtube"' | grep -o '"state": "[a-z]*"' || true)
     case "$st" in *idle*|"") ;; *) echo "a film is on the TV ($st) - not deploying music; FORCE=1 to override" >&2; exit 1 ;; esac
 fi
 git archive "$sha" "$src" | "${SSH[@]}" "rm -rf ~/eva-src/$svc && mkdir -p ~/eva-src/$svc && tar -x -C ~/eva-src/$svc --strip-components=$(echo "$src" | tr -cd / | wc -c | awk '{print $1+1}')"
