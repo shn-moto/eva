@@ -640,7 +640,12 @@ def volume_nudge(renderer):
     err(f"volume nudge: {v - 1} -> {v} -> {v - 1}")
 
 
-DLNA_ACTIONS = {"dlna:volume_nudge": volume_nudge}
+def unmute(renderer):
+    """DLNA SetMute 0: harmless when not muted."""
+    soap(renderer, "SetMute", "<Channel>Master</Channel><DesiredMute>0</DesiredMute>", "RenderingControl", timeout=3)
+
+
+DLNA_ACTIONS = {"dlna:volume_nudge": volume_nudge, "dlna:unmute": unmute}
 
 
 def profile_actions(renderer, which, wait=1.0):
@@ -655,7 +660,25 @@ def profile_actions(renderer, which, wait=1.0):
                 DLNA_ACTIONS[a](renderer) if a in DLNA_ACTIONS else tv_key(a, renderer)
             except (OSError, ValueError, KeyError) as e:
                 err(f"{which} {a}: {e}")
+        if which == "after_play" and p:
+            # what the TV says after it: the silent start is still being learned (2026-12-05)
+            try:
+                time.sleep(1.0)
+                x = soap(renderer, "GetMute", "<Channel>Master</Channel>", "RenderingControl", timeout=3)
+                err(f"after_play: TV mute={_tag(x, 'CurrentMute')}")
+            except OSError as e:
+                err(f"after_play: TV mute unknown ({e})")
     threading.Thread(target=go, daemon=True).start()
+
+
+WAKE_MOVED = 2     # s of the film played before after_play
+WAKE_AFTER = 10    # s after Play: after_play anyway (the TV's control hung, no position seen)
+
+
+def _wake():
+    """The profile's after_play, once per start (caller holds _slock)."""
+    S["woke"] = True
+    profile_actions(S["renderer"], "after_play", 0.0)
 
 
 def leave_player(renderer, wait=1.0):
@@ -847,7 +870,7 @@ def _start(i, at=0.0):
     soap(S["renderer"], "SetAVTransportURI", f"<CurrentURI>{escape(url)}</CurrentURI><CurrentURIMetaData>{escape(didl)}</CurrentURIMetaData>")
     soap(S["renderer"], "Play", "<Speed>1</Speed>")
     S.update(index=i, state="starting", pos=float(at or 0), dur=duration(p), seen_play=False, stopped_by_us=False,
-             at=time.time(), base=float(at or 0), base_mode="add" if at else None, held=None)
+             at=time.time(), base=float(at or 0), base_mode="add" if at else None, held=None, woke=False)
     err(f"play {i + 1}/{len(S['queue'])}: {p}")
 
 
@@ -1004,6 +1027,8 @@ def watch():
         with _slock:
             if not S["renderer"] or not S["queue"]:
                 continue
+            if not S.get("woke") and time.time() - S["at"] > WAKE_AFTER:
+                _wake()                         # the TV's control may hang till a key: then by time
             try:
                 # short timeouts: this holds the lock, and a hung TV held stop / seek 20 s a poll (2026-12-04)
                 st = _tag(soap(S["renderer"], "GetTransportInfo", timeout=4), "CurrentTransportState") or "?"
@@ -1017,8 +1042,10 @@ def watch():
             S["fails"] = 0
             pos = _abs(_secs(_tag(pi, "RelTime")))
             if st in ("PLAYING", "PAUSED_PLAYBACK", "TRANSITIONING"):
-                if st == "PLAYING" and not S["seen_play"]:
-                    profile_actions(S["renderer"], "after_play", 1.0)
+                # after_play once the picture really moves, not at the first PLAYING: keys a second after
+                # Play came before the TV muted its start (2026-12-04 evening: 6 starts of 7 silent)
+                if st == "PLAYING" and not S.get("woke") and pos and pos >= S["base"] + WAKE_MOVED:
+                    _wake()
                 S["seen_play"] = S["seen_play"] or st == "PLAYING"
                 S["state"] = {"PLAYING": "playing", "PAUSED_PLAYBACK": "paused"}.get(st, "starting")
                 if pos:
