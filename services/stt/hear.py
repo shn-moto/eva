@@ -199,7 +199,7 @@ def mark_sound(audio, sound):
 # it - unless her name is in it and the voice is a family one.
 PLACES_FILE = os.environ.get("PLACES_FILE", "/keep/admin-settings.json")
 PLACE_TOL = 15.0                 # degrees around the place's mean (one place's phrases spread 2-9)
-_PLACES = {"mtime": None, "places": [], "null": [], "null_on": False}
+_PLACES = {"mtime": None, "places": [], "null": [], "null_on": False, "since": ""}
 
 
 def _places():
@@ -213,16 +213,28 @@ def _places():
         except (OSError, ValueError):
             return _PLACES["places"]
         opts, by = s.get("place_opts") or {}, {}
+        # a place keeps its room angle; the array's angle of it now comes from the newest rotation
+        # period - the Station turned on its shelf no longer moves the TV elsewhere (2026-12-05)
+        rot, sign = float(s.get("rotation") or 0.0), -1.0 if s.get("mirror") else 1.0
         for p in s.get("places", []):
-            by.setdefault(p["name"], []).append(np.radians(float(p["az"])))
+            az = sign * (float(p["room"]) - rot) % 360 if p.get("room") is not None else float(p["az"])
+            by.setdefault(p["name"], []).append(np.radians(az))
         means = {n: float(np.degrees(np.arctan2(np.sin(a).sum(), np.cos(a).sum()))) % 360 for n, a in by.items()}
         _PLACES.update(mtime=m, places=[(n, a, (opts.get(n) or {}).get("mode")) for n, a in means.items()],
                        # the sound null (ear_null.py) is apart from the logical modes: its own
                        # checkbox per place and a master switch, so the two can be tested apart
                        null=[(n, a) for n, a in means.items() if (opts.get(n) or {}).get("null")],
-                       null_on=bool(s.get("null_on")))
+                       null_on=bool(s.get("null_on")),
+                       since=max((t.get("from") or "" for t in s.get("turns") or []), default=""))
         log(f"places: {[(n, round(a), mode) for n, a, mode in _PLACES['places'] if mode]}")
     return _PLACES["places"]
+
+
+def turn_since():
+    """-> when the Station was last turned ("YYYY-MM-DDTHH:MM:SS", "" never): older clips heard
+    the room from other angles of the array."""
+    _places()
+    return _PLACES["since"]
 
 
 def null_places():

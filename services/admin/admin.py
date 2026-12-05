@@ -682,16 +682,56 @@ def _to_memory(base, text, speaker, heard):
 # ---- direction: the radar of a phrase, the room of a day -----------------------------------
 # The STT keeps the direction with the clip (json "doa": {"az", "blocks": [[t, az,
 # strength]...]}, "parts": [{"from", "to", "az", "cut"}]). Angles are the array's;
-# where "in front of the Station" is (rotation) and the mirror are the room's,
-# set here once from a phrase said in front of it.
+# where "in front of the Station" is (rotation) and the mirror are the room's.
+# The rotation goes by periods (user, 2026-12-05): the Station turned on its shelf and set
+# "in front" anew spoiled every older phrase - one rotation was applied to all of them and the
+# places, kept as the array's raw angles, pointed elsewhere. Now "turns" [{"from", "rotation"}]
+# (from: "YYYY-MM-DDTHH:MM:SS" of the first phrase after the turn, "" = since ever): a phrase is
+# shown with the rotation of its time, and a place keeps its room angle ("room", from its raw
+# angle and its phrase's time). The ear turns the room angle back into the array's by the
+# newest period (hear._places). The top-level "rotation" is always the newest period's.
 SETTINGS = os.path.join(KEEP_DIR, "admin-settings.json")
+
+
+def _when(audio=None, at=None):
+    """A clip name "2026-12-05/133031-497" (or an iso time) -> "2026-12-05T13:30:31"; "" unknown."""
+    if audio and len(audio) >= 17 and audio[10] == "/":
+        h = audio[11:17]
+        if h.isdigit():
+            return f"{audio[:10]}T{h[:2]}:{h[2:4]}:{h[4:6]}"
+    return (at or "")[:19]
+
+
+def _rot_at(s, when):
+    rot = s["turns"][0]["rotation"]
+    for t in s["turns"]:
+        if t["from"] <= (when or "9"):           # no time: the newest period
+            rot = t["rotation"]
+    return rot
+
+
+def _room(s, az, when):
+    return ((-az if s.get("mirror") else az) + _rot_at(s, when)) % 360
+
+
+def _normalize(s):
+    turns = s.get("turns") or [{"from": "", "rotation": float(s.get("rotation") or 0.0)}]
+    s["turns"] = sorted(({"from": str(t.get("from") or ""), "rotation": float(t["rotation"]) % 360} for t in turns),
+                        key=lambda t: t["from"])
+    s["turns"][0]["from"] = ""                   # the first period runs since ever
+    s["rotation"] = s["turns"][-1]["rotation"]
+    s.setdefault("mirror", False)
+    for p in s.get("places", []):
+        p["room"] = round(_room(s, float(p["az"]), _when(p.get("audio"), p.get("at"))), 1)
+    return s
 
 
 def _settings():
     try:
-        return json.load(open(SETTINGS, encoding="utf-8"))
+        s = json.load(open(SETTINGS, encoding="utf-8"))
     except (OSError, ValueError):
-        return {"rotation": 0.0, "mirror": False}
+        s = {"rotation": 0.0, "mirror": False}
+    return _normalize(s)
 
 
 @app.get("/api/settings")
@@ -704,7 +744,17 @@ async def set_settings(request: Request):
     b = await request.json()
     s = _settings()
     if "rotation" in b:
-        s["rotation"] = float(b["rotation"]) % 360
+        # "in front" fixed within one period: the one in force at the phrase's time ("at")
+        at = b.get("at") or "9"
+        k = max(i for i, t in enumerate(s["turns"]) if t["from"] <= at)
+        s["turns"][k]["rotation"] = float(b["rotation"]) % 360
+    if "turn" in b:
+        # the Station was turned before this phrase: a new period from it, the older ones untouched
+        t = b["turn"]
+        frm = str(t["from"])[:19]
+        s["turns"] = [x for x in s["turns"] if x["from"] != frm] + [{"from": frm, "rotation": float(t["rotation"]) % 360}]
+    if b.get("turn_remove"):
+        s["turns"] = [x for x in s["turns"] if x["from"] != b["turn_remove"] or x["from"] == ""]
     if "mirror" in b:
         s["mirror"] = bool(b["mirror"])
     # places learned from labelled phrases: from other rooms the sound comes in
@@ -741,6 +791,7 @@ async def set_settings(request: Request):
             opts.pop(o["name"], None)
     if "null_on" in b:
         s["null_on"] = bool(b["null_on"])          # the sound null's master switch
+    _normalize(s)
     os.makedirs(KEEP_DIR, exist_ok=True)
     with open(SETTINGS + ".tmp", "w", encoding="utf-8") as f:
         json.dump(s, f)

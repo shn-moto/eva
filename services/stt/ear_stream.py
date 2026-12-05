@@ -759,7 +759,8 @@ def null_watch():
                     log(f"sound null for {places}: making it")
                     want = list(places)
                     ear_null.recalibrate(places, family,
-                                         wanted=lambda: [(n, round(a)) for n, a in hear.null_places()] == want)
+                                         wanted=lambda: [(n, round(a)) for n, a in hear.null_places()] == want,
+                                         since=hear.turn_since())
                 last, ear = places, null
         except Exception as e:
             log("null watch:", e)

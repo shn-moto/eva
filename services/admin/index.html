@@ -63,7 +63,10 @@ label.tog { display: inline-flex; align-items: center; gap: 6px; color: var(--mu
        /* a day is 2000+ rows: only the ones on screen are laid out and painted
           (2026-12-05: render + layout 338 -> 60 ms, a row selected 114 -> 18 ms) */
        content-visibility: auto; contain-intrinsic-size: auto 46px; }
-.row.emo { background: var(--emo); }                 /* the emotion's tint, the surer the deeper */
+.row.emo { background: var(--emo); }
+#radarinfo .turns { margin-top: 4px; color: var(--mute); font-size: 12px; }
+#radarinfo .turns .on { color: var(--ink); font-weight: 600; }
+#radarinfo .turns a { cursor: pointer; color: var(--danger); text-decoration: none; padding: 0 2px; }                 /* the emotion's tint, the surer the deeper */
 .row:hover { background: var(--sel); }
 .row.sel { background: var(--accent-soft); }
 .row .t { font-family: var(--mono); font-size: 12px; color: var(--mute); padding-top: 2px; }
@@ -974,11 +977,16 @@ $("#logs").addEventListener("click", e => { const m = e.target.closest(".more");
 /* direction: radar of a phrase, room of a day */
 let ROOM = { rotation: 0, mirror: false }, RMODE = "phrase", ROOMDAY = null;
 const R = 105;
-const scr = az => ((ROOM.mirror ? -az : az) + ROOM.rotation + 360) % 360;      // 0 = in front of the Station = up
+// the rotation of a phrase's time ("YYYY-MM-DDTHH:MM:SS"; none - the newest): the Station turned on
+// its shelf starts a new period and the older phrases keep theirs (2026-12-05)
+const rotAt = when => { let rot = ROOM.rotation || 0; for (const t of ROOM.turns || []) if (t.from <= (when || "9")) rot = t.rotation; return rot; };
+const scr = (az, when) => ((ROOM.mirror ? -az : az) + rotAt(when) + 360) % 360;   // 0 = in front of the Station = up
+const whenOf = (day, t) => day && t ? `${day}T${t}` : "";
 // the picture as seen by someone facing the Station: "in front" at the bottom,
 // right still on the right - flipped top to bottom, not turned (turning swapped the sides)
 const scrAngle = deg => (90 - deg) * Math.PI / 180;
-const xy = (az, r) => { const a = scrAngle(scr(az)); return [r * Math.cos(a), r * Math.sin(a)]; };
+const xyR = (deg, r) => { const a = scrAngle(deg); return [r * Math.cos(a), r * Math.sin(a)]; };   // a room angle
+const xy = (az, r, when) => xyR(scr(az, when), r);                                                // an array's angle
 function frame() {
   let s = `<circle class="ring" r="${R}"/><circle class="ring" r="${R * 0.66}"/><circle class="ring" r="${R * 0.33}"/>`;
   for (const [a, l] of [[0, "перед колонкой"], [90, "справа"], [180, "сзади"], [270, "слева"]]) {
@@ -993,7 +1001,7 @@ function frame() {
   for (const p of pm) {
     depth = adiff(p.az, lastAz) < 20 ? depth + 1 : 0;      // close places: their names one under another
     lastAz = p.az;
-    const [x1, y1] = xy(p.az, R - 5), [x2, y2] = xy(p.az, R + 5), [tx, ty] = xy(p.az, R - 14 - depth * 12);
+    const [x1, y1] = xyR(p.az, R - 5), [x2, y2] = xyR(p.az, R + 5), [tx, ty] = xyR(p.az, R - 14 - depth * 12);
     const mode = ((ROOM.place_opts || {})[p.name] || {}).mode;
     const col = mode === "mute" ? "var(--danger)" : mode === "only" ? "var(--accent)" : "var(--keep)";
     s += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="2"/>
@@ -1003,19 +1011,21 @@ function frame() {
 }
 const PLACE_TOL = 12;                                 // degrees: one place's phrases spread 2-9
 const adiff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
-function placeMeans() {                              // one mean angle per place name
+function placeMeans() {                              // one mean room angle per place name
   const by = {};
-  for (const p of ROOM.places || []) (by[p.name] ||= []).push(p.az * Math.PI / 180);
+  for (const p of ROOM.places || []) (by[p.name] ||= []).push((p.room ?? scr(p.az)) * Math.PI / 180);
   return Object.entries(by).map(([name, a]) => ({ name, n: a.length,
     az: (Math.atan2(a.reduce((s, x) => s + Math.sin(x), 0), a.reduce((s, x) => s + Math.cos(x), 0)) * 180 / Math.PI + 360) % 360 }));
 }
-function guess(az) {
+function guess(az, when) {
   if (az == null) return [];
-  return placeMeans().map(p => ({ ...p, d: adiff(p.az, az) })).filter(p => p.d <= PLACE_TOL).sort((a, b) => a.d - b.d);
+  const room = scr(az, when);
+  return placeMeans().map(p => ({ ...p, d: adiff(p.az, room) })).filter(p => p.d <= PLACE_TOL).sort((a, b) => a.d - b.d);
 }
 function timeColor(f) { return `hsl(${210 - 190 * f} 70% 50%)`; }     /* start blue -> end orange */
 async function radarPhrase() {
   const r = cur(), svg = $("#radar"), info = $("#radarinfo");
+  const when = r ? whenOf(r.day || S.day, r.t) : "";
   if (!r || !r.audio) { svg.innerHTML = frame(); info.innerHTML = r ? "У этой записи нет звука — направления нет." : "Выбери фразу."; return; }
   let c;
   try { c = await api(`/api/clip?audio=${encodeURIComponent(r.audio)}`); } catch { c = null; }
@@ -1024,11 +1034,11 @@ async function radarPhrase() {
   const dur = c.duration || 1, blocks = (c.doa.blocks || []).filter(b => b[1] != null);
   let s = frame();
   // the phrase's angle: a line from the Station
-  if (c.doa.az != null) { const [x, y] = xy(c.doa.az, R); s += `<line x1="0" y1="0" x2="${x}" y2="${y}" stroke="var(--ink)" stroke-width="1.5" opacity=".35"/>`; }
+  if (c.doa.az != null) { const [x, y] = xy(c.doa.az, R, when); s += `<line x1="0" y1="0" x2="${x}" y2="${y}" stroke="var(--ink)" stroke-width="1.5" opacity=".35"/>`; }
   // blocks: angle = where, distance from the centre = when (inner = start)
   let prev = null;
   for (const [t, az, st] of blocks) {
-    const f = Math.min(1, (t + 0.25) / dur), [x, y] = xy(az, 18 + f * (R - 18));
+    const f = Math.min(1, (t + 0.25) / dur), [x, y] = xy(az, 18 + f * (R - 18), when);
     if (prev) s += `<line x1="${prev[0]}" y1="${prev[1]}" x2="${x}" y2="${y}" stroke="${timeColor(f)}" stroke-width="1" opacity=".45"/>`;
     s += `<circle cx="${x}" cy="${y}" r="${4 + Math.min(3, (st || 0) * 8)}" fill="${timeColor(f)}" opacity="${Math.max(.25, Math.min(1, (st || 0) * 3))}"><title>${t.toFixed(1)} с · ${az}°</title></circle>`;
     prev = [x, y];
@@ -1040,14 +1050,15 @@ async function radarPhrase() {
     s += `<circle r="${18 + f * (R - 18)}" fill="none" stroke="var(--danger)" stroke-width="1.2" stroke-dasharray="4 3"/>`;
   }
   svg.innerHTML = s;
-  const partTxt = parts.length > 1 ? parts.map((p, k) => `<div>${k + 1}) ${p.from}–${p.to} с${p.az != null ? ` · <b>${Math.round(scr(p.az))}°</b>` : ""}${p.cut ? ` · разрез: ${p.cut.by === "direction" ? "место" : "голос"} ${p.cut.d ?? p.cut.whole ?? ""}` : ""} — ${esc(p.text)}</div>`).join("") : "";
-  const g = guess(c.doa.az);
+  const partTxt = parts.length > 1 ? parts.map((p, k) => `<div>${k + 1}) ${p.from}–${p.to} с${p.az != null ? ` · <b>${Math.round(scr(p.az, when))}°</b>` : ""}${p.cut ? ` · разрез: ${p.cut.by === "direction" ? "место" : "голос"} ${p.cut.d ?? p.cut.whole ?? ""}` : ""} — ${esc(p.text)}</div>`).join("") : "";
+  const g = guess(c.doa.az, when);
   const where = g.length ? g.map(p => `<b>${esc(p.name)}</b>`).join(" или ") : "не знаю — отметь место";
   info.innerHTML = `<div>откуда: ${where}</div>
-    <div>угол фразы <b>${c.doa.az != null ? Math.round(scr(c.doa.az)) + "°" : "—"}</b> · сила ${c.doa.strength ?? "—"} · ${dur} с</div>
+    <div>угол фразы <b>${c.doa.az != null ? Math.round(scr(c.doa.az, when)) + "°" : "—"}</b> · сила ${c.doa.strength ?? "—"} · ${dur} с</div>
     <div class="legend"><span><i style="background:${timeColor(0)}"></i>начало</span><span><i style="background:${timeColor(1)}"></i>конец</span><span><i style="background:var(--danger)"></i>разрез</span></div>
     ${partTxt || `<div>не резалась${c.split ? " (старый разрез по голосу)" : ""}</div>`}
-    <div><button id="place" title="Запомнить: фразы с этого угла — из этого места">Отметить место…</button><button id="calib" title="Повернуть комнату так, чтобы эта фраза была «перед колонкой»">Это сказано перед колонкой</button><button id="mirror">${ROOM.mirror ? "Зеркально ✓" : "Зеркально"}</button></div>`;
+    <div><button id="place" title="Запомнить: фразы с этого угла — из этого места">Отметить место…</button><button id="calib" title="Поправить поворот того периода, в который сказана эта фраза: она — «перед колонкой». Другие периоды не меняются">Это сказано перед колонкой</button><button id="turned" title="Колонку физически повернули до этой фразы: с неё начинается новый поворот, записи до неё остаются как были">Колонку повернули: перед — здесь</button><button id="mirror">${ROOM.mirror ? "Зеркально ✓" : "Зеркально"}</button></div>
+    <div class="turns">поворот: ${(ROOM.turns || []).map((t, k, all) => `<span class="${k === all.reduce((m, x, j) => x.from <= (when || "9") ? j : m, 0) ? "on" : ""}">${t.from ? "с " + esc(t.from.slice(5, 16).replace("T", " ")) : "с начала"} ${Math.round(t.rotation)}°${t.from ? ` <a class="turn-del" data-f="${esc(t.from)}" title="Убрать этот поворот">×</a>` : ""}</span>`).join(" · ")}</div>`;
   $("#place").onclick = async () => {
     if (c.doa.az == null) return;
     const names = placeMeans().map(p => p.name).join(", ");
@@ -1056,11 +1067,20 @@ async function radarPhrase() {
     ROOM = await api("/api/settings", { place: { name: name.trim(), az: c.doa.az, audio: r.audio } });
     toast(`Запомнила: ${name.trim()}`); radar();
   };
+  const front = () => { const raw = ROOM.mirror ? -c.doa.az : c.doa.az; return ((360 - raw) % 360 + 360) % 360; };
   $("#calib").onclick = async () => {
     if (c.doa.az == null) return;
-    const raw = ROOM.mirror ? -c.doa.az : c.doa.az;
-    ROOM = await api("/api/settings", { rotation: (360 - raw) % 360 }); toast("Комната повернута"); radar();
+    ROOM = await api("/api/settings", { rotation: front(), at: when }); toast("Поворот этого периода поправлен"); radar();
   };
+  $("#turned").onclick = async () => {
+    if (c.doa.az == null || !when) return;
+    if (!confirm(`Колонку повернули до этой фразы (${when.replace("T", " ")})?\nС неё — новый поворот, записи до неё останутся как были.`)) return;
+    ROOM = await api("/api/settings", { turn: { from: when, rotation: front() } }); toast("Новый поворот с этой фразы"); radar();
+  };
+  info.querySelectorAll(".turn-del").forEach(b => b.onclick = async () => {
+    if (!confirm(`Убрать поворот с ${b.dataset.f.replace("T", " ")}? Записи с этого времени получат поворот предыдущего периода.`)) return;
+    ROOM = await api("/api/settings", { turn_remove: b.dataset.f }); radar();
+  });
   $("#mirror").onclick = async () => { ROOM = await api("/api/settings", { mirror: !ROOM.mirror }); radar(); };
 }
 async function radarDay() {
@@ -1072,10 +1092,11 @@ async function radarDay() {
   const sel = cur();
   pts.forEach((p, k) => {
     const jitter = 30 + ((k * 37) % 60);           // spread the dots out from the centre so they don't overlap
-    const [x, y] = xy(p.az, jitter + 10);
+    const pw = whenOf(day, p.t);
+    const [x, y] = xy(p.az, jitter + 10, pw);
     const isSel = sel && sel.audio === p.audio;
     s += `<circle class="dot" data-k="${k}" cx="${x}" cy="${y}" r="${isSel ? 6 : 4}" fill="${p.speaker ? color(p.speaker) : "var(--faint)"}"
-           opacity="${p.speaker ? .85 : .45}" ${isSel ? 'stroke="var(--ink)" stroke-width="2"' : ""}><title>${p.t} ${esc(p.speaker || "—")} · ${Math.round(scr(p.az))}°${guess(p.az).length ? " · " + guess(p.az).map(x => x.name).join("/") : ""}: ${esc((p.text || "").slice(0, 60))}</title></circle>`;
+           opacity="${p.speaker ? .85 : .45}" ${isSel ? 'stroke="var(--ink)" stroke-width="2"' : ""}><title>${p.t} ${esc(p.speaker || "—")} · ${Math.round(scr(p.az, pw))}°${guess(p.az, pw).length ? " · " + guess(p.az, pw).map(x => x.name).join("/") : ""}: ${esc((p.text || "").slice(0, 60))}</title></circle>`;
   });
   $("#radar").innerHTML = s;
   const by = {};
@@ -1744,9 +1765,9 @@ $("#bx-del").onclick = async () => {
 function plRender() {
   const opts = ROOM.place_opts || {};
   const MODES = [["", "обычно"], ["mute", "подавлять звук отсюда"], ["only", "слушать только отсюда"]];
-  const rows = placeMeans().sort((a, b) => scr(a.az) - scr(b.az)).map(p => {
+  const rows = placeMeans().sort((a, b) => a.az - b.az).map(p => {
     const mode = (opts[p.name] || {}).mode || "";
-    return `<div class="pl-row ${mode}"><b>${esc(p.name)}</b><span>${Math.round(scr(p.az))}°</span>
+    return `<div class="pl-row ${mode}"><b>${esc(p.name)}</b><span>${Math.round(p.az)}°</span>
       <span style="color:var(--faint)">${p.n} ${p.n === 1 ? "отметка" : p.n < 5 ? "отметки" : "отметок"}</span>
       <select class="pl-mode" data-n="${esc(p.name)}">${MODES.map(([v, l]) => `<option value="${v}"${v === mode ? " selected" : ""}>${l}</option>`).join("")}</select>
       <label class="${ROOM.null_on ? "" : "off"}" title="${ROOM.null_on ? "Направленный фильтр по микрофонам гасит звук отсюда" : "Не действует: общий выключатель «Звуковое подавление» сверху выключен"}"><input type="checkbox" class="pl-nullp" data-n="${esc(p.name)}"${(opts[p.name] || {}).null ? " checked" : ""}${ROOM.null_on ? "" : " disabled"}> глушить микрофонами</label>

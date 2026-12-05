@@ -108,11 +108,15 @@ def _stft(x):
     return np.fft.rfft(x[idx] * WIN[None, :, None], axis=1)
 
 
-def _clips():
-    days = sorted(d for d in os.listdir(LOG_DIR) if len(d) == 10 and d[4] == "-")[-DAYS:]
+def _clips(since=""):
+    """since: the Station's last turn - clips before it heard the place from another angle."""
+    days = sorted(d for d in os.listdir(LOG_DIR) if len(d) == 10 and d[4] == "-" and d >= since[:10])[-DAYS:]
     for day in days:
         for f in sorted(glob.glob(os.path.join(LOG_DIR, day, "*.json"))):
             if "-raw" in f or not os.path.exists(f[:-5] + "-mics.wav"):
+                continue
+            h = os.path.basename(f)[:6]
+            if since and f"{day}T{h[:2]}:{h[2:4]}:{h[4:6]}" < since:
                 continue
             try:
                 d = json.load(open(f, encoding="utf-8"))
@@ -156,12 +160,12 @@ def _band_db(X, W, f0=300, f1=4000):
     return float(10 * np.log10((np.abs(Y[:, sel]) ** 2).sum() / ((np.abs(Y0[:, sel]) ** 2).sum() + 1e-20) + 1e-20))
 
 
-def calibrate(places, family):
+def calibrate(places, family, since=""):
     """places: [(name, az)] muted; family: the voice base's known names (their phrases from
     elsewhere are the speech to keep). -> (W, info) or (None, reason)."""
     azs = [a for _, a in places]
     tv, fam = [], []
-    for base, d, doa in _clips():
+    for base, d, doa in _clips(since):
         if adiff(doa["az"], min(azs, key=lambda a: adiff(doa["az"], a))) <= TOL and (d.get("duration") or 0) > 2:
             tv.append((base, doa))
         elif min(adiff(doa["az"], a) for a in azs) > 60 and (d.get("duration") or 0) > 1.2 \
@@ -195,12 +199,12 @@ def calibrate(places, family):
     return W, info
 
 
-def recalibrate(places, family, wanted=None):
+def recalibrate(places, family, wanted=None, since=""):
     """In a thread: new weights for the places, saved and put into the running ear - if they are
     still wanted when ready (wanted(): the switch may have gone off meanwhile)."""
     def run():
         try:
-            W, info = calibrate(places, family)
+            W, info = calibrate(places, family, since)
         except Exception as e:
             log(f"calibration failed: {e}")
             return
