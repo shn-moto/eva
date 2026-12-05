@@ -159,8 +159,11 @@ function show(s) {
   $("title").textContent = s.title || "";
   const b = busy();
   $("sub").classList.toggle("busy", !!b);
-  $("subt").textContent = (b || ({ playing: "идёт", paused: "пауза" }[s.state] || s.state))
+  // the TV's YouTube app (the music service drives it as a cast remote): previous / next are its own
+  const yt = s.source === "youtube";
+  $("subt").textContent = (yt ? "YouTube · " : "") + (b || ({ playing: "идёт", paused: "пауза", starting: "запускается…" }[s.state] || s.state))
     + (s.count > 1 ? ` · серия ${s.index} из ${s.count}` : "");
+  document.querySelectorAll("#prev small, #next small").forEach(x => x.textContent = yt ? "видео" : "серия");
   // a restart under way (not one still waiting): its heavy buttons wait for it
   const locked = s.state === "starting" || (Date.now() < waitUntil && s.state !== "playing" && s.state !== "paused");
   document.querySelectorAll(".heavy").forEach(x => x.disabled = locked);
@@ -174,8 +177,8 @@ function show(s) {
   const cur = tl.find(t => t.index === s.track);
   $("aud").textContent = cur ? cur.label : (s.audio || "дорожка");
   $("audn").textContent = tl.length > 1 ? `дорожек: ${tl.length} · выбрать` : "";
-  $("prev").disabled = locked || !(s.count > 1 && s.index > 1);
-  $("next").disabled = locked || !(s.count > 1 && s.index < s.count);
+  $("prev").disabled = locked || !(yt || (s.count > 1 && s.index > 1));
+  $("next").disabled = locked || !(yt || (s.count > 1 && s.index < s.count));
   if (document.body.classList.contains("sheet") && pick.idx == null) fillList();
 }
 function setPos(p) {

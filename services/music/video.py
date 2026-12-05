@@ -36,6 +36,8 @@ import urllib.parse
 import urllib.request
 from xml.sax.saxutils import escape
 
+import lounge
+
 SETTINGS = os.environ.get("MEDIA_SETTINGS", "/settings/media.json")
 CACHE = os.environ.get("CACHE_DIR", "/cache")
 POSTERS = os.path.join(CACHE, "posters")
@@ -597,7 +599,8 @@ def profile_of(desc_url):
 
 def tv_key(key, renderer=None):
     """Press a key of the renderer's own remote, by its profile ("back", "home"...). -> True if taken."""
-    r = renderer or S.get("renderer")
+    # no film playing: the TV chosen on the admin page (Exit after YouTube found no renderer, 2026-12-05)
+    r = renderer or S.get("renderer") or (settings().get("renderer") or {}).get("url")
     p, f = profile_of(r)
     rc = (p or {}).get("remote") or {}
     code = ((p or {}).get("keys") or {}).get(key)
@@ -904,6 +907,8 @@ def play(path, all_=False, renderer=None):
 
 
 def control(action, to=None):
+    if not (S["renderer"] and S["queue"]) and lounge.active():
+        return _yt_control(action, to)
     with _slock:
         if not S["renderer"] or not S["queue"]:
             return {"error": "видео не играет"}
@@ -984,6 +989,8 @@ def control(action, to=None):
 def state(full=False):
     """The film now. full: also the TV's volume and the sound track (the remote's view; a SOAP call more)."""
     q = S["queue"]
+    if not q and lounge.active():
+        return _yt_state(full)
     cur = q[S["index"]] if q else None
     held = S.get("held")
     out = {"state": S["state"], "title": os.path.splitext(os.path.basename(cur))[0] if cur else None,
@@ -1098,6 +1105,14 @@ def youtube(v=None, lst=None, t=None, title=None):
             time.sleep(2.5)      # its after_stop (Back, a second later) must not land in the YouTube app
         except (OSError, ValueError) as e:
             err(f"youtube: the film did not stop: {e}")
+    if v and not lst and not t and lounge.ST["connected"]:
+        # the app is open and ours: the video goes in like a phone's cast, no restart of the app
+        try:
+            if lounge.cmd("play_video", v):
+                YT.update(v=v, list=None, title=title, at=time.time())
+                return {"ok": True, "lounge": True}
+        except Exception as e:
+            err(f"youtube by lounge: {e!r} - by DIAL")
     body = urllib.parse.urlencode({k: x for k, x in (("v", v), ("list", lst), ("t", t)) if x})
     req = urllib.request.Request(base + "YouTube", data=body.encode() or b"", method="POST",
                                  headers={"Content-Type": 'text/plain; charset="utf-8"'})
@@ -1110,6 +1125,76 @@ def youtube(v=None, lst=None, t=None, title=None):
     YT.update(v=v, list=lst, title=title, at=time.time(), run=run)
     err(f"youtube: {code} v={v} list={lst} {title or ''} run={run}")
     return {"ok": True, "run": run}
+
+
+# the TV's YouTube app as "the film" for the remote page and her voice («Ева, пауза», «дальше», «громче»):
+# /dlna/state and /dlna/control speak for it while no film of ours is on (todo 3, 2026-12-05). No path in
+# the state: the brain's film-end watcher (library.folder_after_film) leaves it alone.
+def _yt_state(full=False):
+    st = lounge.ST
+    out = {"state": "playing" if st["state"] in ("buffering", "cued") else st["state"],
+           "title": st["title"] or YT.get("title") or "YouTube", "path": None, "index": 1, "count": 1,
+           "pos": round(lounge.pos()), "dur": round(st["dur"] or 0), "renderer": None, "switching": False,
+           "source": "youtube", "video": st["video"]}
+    if full:
+        r = (settings().get("renderer") or {}).get("url")
+        out["volume"] = _volume_now(r) if r else st["volume"]
+    return out
+
+
+def _yt_control(action, to=None):
+    if action == "pause":
+        lounge.cmd("pause")
+    elif action == "resume":
+        lounge.cmd("play")
+    elif action in ("next", "previous"):
+        lounge.cmd(action)
+    elif action == "seek" and to:
+        t = lounge.pos() + float(to) if str(to)[:1] in "+-" else (_secs(to) if ":" in str(to) else float(to))
+        lounge.cmd("seek_to", max(0.0, min(t, (lounge.ST["dur"] or t + 1) - 3)))
+    elif action == "volume" and to:
+        # the TV's own volume, as for a film: the number the remote shows and the TV's bar agree
+        return dict(_yt_state(), volume=volume(_renderer(), to))
+    elif action == "stop":
+        out = youtube_stop()
+        if not out.get("ok"):
+            return {"error": out.get("error")}
+        return {"state": "idle", "count": 0}
+    elif action == "audio":
+        return {"error": "у YouTube звуковую дорожку выбирают на телевизоре"}
+    else:
+        return {"error": f"не знаю действия {action}"}
+    return _yt_state()
+
+
+# The app closed - by her, or by the TV's Back - leaves this TV on its Smart Center portal, a page of
+# TP Vision's cloud with SQL errors (2026-12-05), not on the input it came from. The renderer profile's
+# after_app_exit (keys of its own remote) is pressed then; the app's state is watched by DIAL.
+_YTR = {"base": None, "at": 0.0, "was": False}
+
+
+def _yt_running():
+    if not _YTR["base"] or time.time() - _YTR["at"] > 300:
+        try:
+            _YTR.update(base=_dial_apps(), at=time.time())
+        except (OSError, ValueError, KeyError, AttributeError):
+            _YTR.update(base=None, at=time.time() - 240)      # asked again in a minute, not every few seconds
+            return False
+    if not _YTR["base"]:
+        return False
+    try:
+        x = urllib.request.urlopen(_YTR["base"] + "YouTube", timeout=3).read().decode(errors="replace")
+        now = "<state>running</state>" in x
+    except OSError:
+        _YTR["base"] = None
+        now = False
+    if _YTR["was"] and not now:
+        err("youtube: the app closed")
+        r = (settings().get("renderer") or {}).get("url")
+        if r and not S.get("queue"):
+            profile_actions(r, "after_app_exit", 1.5)
+    _YTR["was"] = now
+    return now
 
 
 def youtube_state():
@@ -1195,3 +1280,14 @@ def route(h, path, q):
 
 
 threading.Thread(target=watch, daemon=True).start()
+
+
+def _yt_watch():
+    while True:
+        _yt_running()
+        time.sleep(5)
+
+
+if not lounge.start(_yt_running):
+    # no lounge (no paired screen): the app's close is still watched, for the profile's after_app_exit
+    threading.Thread(target=_yt_watch, daemon=True, name="yt-watch").start()
