@@ -340,6 +340,25 @@ LOCAL_SAY = {"unclear": "Не расслышала. Повтори, пожалу
 AVATAR_SAY = {"ascii": "Лицо из символов.", "image": "Аниме лицо.", "eq": "Эквалайзер.", "live2d": "Живая модель."}
 
 
+# a slow local action: the line said before its outcome ("filler": one of FILLERS); EARLY_IF - who gets it
+# (a refusal must not follow «Включаю компьютер»)
+EARLY_S = profile.tune("dialog.early_say_s", 0.7)
+EARLY_SAY = {"device_wake": "Включаю компьютер.", "print_screen": "Печатаю.", "weather": "filler",
+             "calendar_day": "filler", "power": "filler", "photo_indexing": "filler"}
+EARLY_IF = {"device_wake": lambda p: p.may("adult"), "print_screen": lambda p: p.may("screen"),
+            "calendar_day": lambda p: p.may("known"), "power": lambda p: p.may("adult"),
+            "photo_indexing": lambda p: p.may("admin")}
+
+
+def _sentences(text):
+    """A reply cut into sentences for the voice, as Claude's stream is (answer.on_chunk)."""
+    out, rest = [], text.strip()
+    while m := re.search(r"[.!?…]+[\")»]*\s", rest):
+        out.append(rest[:m.end()].strip())
+        rest = rest[m.end():]
+    return [x for x in out + [rest.strip()] if x]
+
+
 class _Done(Exception):
     """A local branch finished early (its result and reply are set)."""
 
@@ -350,7 +369,9 @@ def local(text, person, r):
     intent, p = r["intent"], music.PLAYER
     reply = LOCAL_SAY.get(intent, "")
     result = None                       # what the action itself returned (print_screen: the job)
-    try:
+
+    def act():
+        nonlocal reply, result
         if intent == "ack":
             reply = "Пожалуйста!" if re.search(r"спасиб", text, re.I) else None
         elif intent == "music_play":
@@ -480,25 +501,64 @@ def local(text, person, r):
                 raise PermissionError("screen")
             out = result = import_module("skills.print").print_screen({}, person)
             reply = "Печатаю." if out.startswith("Отправила") else out
-    except _Done:
-        pass
-    except Exception as e:
+
+    # the action runs aside: one done within EARLY_S says its own outcome as before; a slower one (a print,
+    # waking a computer, a weather fetch) has its interim line said first, the outcome after - she waited
+    # 3 s in silence on «включи комп» (5.3 s to the first sound, 2026-12-04). Not said ahead blindly: «уже
+    # включён» comes from a 0.5 s probe and would follow «Включаю компьютер».
+    box = {}
+
+    def run():
+        try:
+            act()
+        except _Done:
+            pass
+        except Exception as e:
+            box["error"] = e
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(EARLY_S)
+    early = None
+    if th.is_alive():
+        early = EARLY_SAY.get(intent)
+        if early == "filler":
+            early = random.choice(FILLERS)
+        if early and (intent not in EARLY_IF or EARLY_IF[intent](person)):
+            ui({"type": "chat", "who": "me", "text": text})
+            VOICE.say(early)
+            ui({"type": "chat", "who": "eva", "text": early})
+            log(f"local {intent}: slow, said first: {early!r}")
+            state["last_spoke"] = state["last_answer"] = time.time()
+        else:
+            early = None
+        th.join()
+    if "error" in box:
+        e = box["error"]
         log(f"local {intent} failed: {e} - to Claude")
         if r.get("listener"):
             log(f"{listeners.tag(r['listener'])}: error: {intent}: {e} - passed to Claude")
         answer(text, person)
         return
+    if early and reply and reply == EARLY_SAY.get(intent):
+        reply_said, reply = reply, None          # «Печатаю.» was the early line itself
+    else:
+        reply_said = None
     log(f"local {intent}: {reply!r}")
-    ui({"type": "chat", "who": "me", "text": text})
+    if not early:
+        ui({"type": "chat", "who": "me", "text": text})
     if reply:
-        VOICE.say(reply)
+        # sentence by sentence: the first one sounds while the rest is synthesized (a weather or calendar
+        # brief went to the TTS whole - 4.2 s to the first sound, 2026-12-04)
+        for sent in _sentences(reply):
+            VOICE.say(sent)
         ui({"type": "chat", "who": "eva", "text": reply})
         state["last_spoke"] = state["last_answer"] = time.time()
     else:
         ui({"type": "hear", "state": "called", "text": text})
     if intent != "unclear":
         history.append({"role": "user", "content": f"[{ru_now()}] [{person.name or 'голос не узнан'}] {text}"})
-        call = _local_call(intent, r, result, reply)
+        call = _local_call(intent, r, result, reply or reply_said)
         if call:
             # the action as a real call with its result, as if she had made it herself: with
             # only her word «Печатаю.» in the history she took it for a promise she had not
@@ -506,7 +566,7 @@ def local(text, person, r):
             tid = f"toolu_local{int(time.time() * 1000)}"
             history.append({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": call[0], "input": call[1]}]})
             history.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": call[2]}]})
-        history.append({"role": "assistant", "content": reply or "(сделано)"})
+        history.append({"role": "assistant", "content": " ".join(x for x in (early, reply) if x) or reply_said or "(сделано)"})
         llm.trim(history)
         save_history()
 
