@@ -67,6 +67,7 @@ IDLE_FACE_EVERY = 5.0     # s between face passes with no event (a person sittin
 FACE_LOG_EVERY = 3.0      # s between logged faces of one event: a person at the desk is not 400 rows
 QUERY_EVERY = 2.0         # s between photolib questions of one camera (~0.7 s each there)
 HEALTH_WINDOW = 600        # s: problems this recent make a camera yellow
+RETRY_MAX = 30.0           # s between attempts to reach a camera that has been down a while
 LAG_MAX = 3.0              # s an RTSP stream may fall behind real time before it is reconnected
 GAP_RESET = 2.0            # s without frames: the background starts anew (no motion out of a stall)
 ACTIVE_EVERY = 10.0        # s between "still moving" events of an open event (the scenarios)
@@ -239,8 +240,13 @@ class Reader(threading.Thread):
                 if self.down_since is None or "behind" in self.error:
                     self.note("error", self.error)
                 self.down_since = self.down_since or time.time()
-            if self.running:
-                time.sleep(3)
+            # the pause grows with the outage: 3 s, then a quarter of it so far, 30 s at most. A camera off
+            # its network was tried every 8 s (3 s + a 5 s open timeout) for days - the eyes held 25-35 % of a
+            # core for nothing (2026-12-05: cam2 and zal unreachable)
+            down = time.time() - self.down_since if self.down_since else 0.0
+            end = time.time() + min(RETRY_MAX, max(3.0, down / 4))
+            while self.running and time.time() < end:
+                time.sleep(min(1.0, max(0.0, end - time.time())))
 
     def _http(self):
         with urllib.request.urlopen(self.url, timeout=5) as r:
