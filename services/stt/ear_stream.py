@@ -175,7 +175,9 @@ class Vad:
         o = ort.SessionOptions()
         o.intra_op_num_threads = 1
         o.inter_op_num_threads = 1
-        self.s = ort.InferenceSession(VAD_MODEL, sess_options=o)
+        # CPU named: the image has onnxruntime-gpu since 2026-12-05 (the STT encoder), and Silero's
+        # 32 ms chunks would only pay the copies on the GPU
+        self.s = ort.InferenceSession(VAD_MODEL, sess_options=o, providers=["CPUExecutionProvider"])
         self.reset()
         self.sr = np.array(SR, dtype=np.int64)
         self.resets = 0

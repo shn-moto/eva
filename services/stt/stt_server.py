@@ -37,6 +37,7 @@ THREADS = int(os.environ.get("STT_THREADS", "8"))
 # AVX-only Xeon)
 ENGINE = os.environ.get("STT_ENGINE", "whisper")
 GIGA_DIR = os.environ.get("GIGAAM_DIR", "/models/gigaam")
+DEVICE = os.environ.get("STT_DEVICE", "cpu")
 
 app = FastAPI()
 model = None
@@ -52,16 +53,27 @@ def get_model():
     return model
 
 
+def _sherpa_rnnt():
+    import sherpa_onnx
+    return sherpa_onnx.OfflineRecognizer.from_transducer(
+        encoder=f"{GIGA_DIR}/encoder.int8.onnx", decoder=f"{GIGA_DIR}/decoder.onnx",
+        joiner=f"{GIGA_DIR}/joiner.onnx", tokens=f"{GIGA_DIR}/tokens.txt",
+        model_type="nemo_transducer", num_threads=THREADS)
+
+
 def get_recognizer():
-    """GigaAM (sherpa-onnx), Russian: CTC or RNNT by STT_ENGINE."""
+    """GigaAM, Russian: CTC or RNNT by STT_ENGINE. RNNT with STT_DEVICE=cuda: the encoder on the GPU
+    (giga_gpu.py: ~40 ms a phrase instead of ~330, GigaAM's own front end - WER 15.4 vs 17.1 % on
+    docs/stt-test, 2026-12-05), sherpa-onnx int8 on the CPU when the GPU fails."""
     global _rec
     if _rec is None:
         import sherpa_onnx
         if ENGINE == "gigaam-rnnt":
-            _rec = sherpa_onnx.OfflineRecognizer.from_transducer(
-                encoder=f"{GIGA_DIR}/encoder.int8.onnx", decoder=f"{GIGA_DIR}/decoder.onnx",
-                joiner=f"{GIGA_DIR}/joiner.onnx", tokens=f"{GIGA_DIR}/tokens.txt",
-                model_type="nemo_transducer", num_threads=THREADS)
+            if DEVICE == "cuda":
+                import giga_gpu
+                _rec = giga_gpu.Recognizer(GIGA_DIR, _sherpa_rnnt)
+            else:
+                _rec = _sherpa_rnnt()
             return _rec
         _rec = sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
             model=f"{GIGA_DIR}/model.int8.onnx",

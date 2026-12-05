@@ -30,7 +30,9 @@ stt)
     src=services/stt; image=newalisa-stt; name=newalisa-stt; port=8901
     # ~/eva-data/admin.env: ASSISTANT_PG_DSN - the voice base (services/stt/voices.py)
     # 8912: the Station's raw sound stream (ear_stream.py)
-    run="-p 8901:8901 -p 8912:8912 --add-host=host.docker.internal:host-gateway --env-file \$HOME/eva-data/admin.env -e STT_ENGINE=gigaam-rnnt -e GIGAAM_DIR=/models/giga3-rnnt -e STT_THREADS=8 \
+    # --gpus + STT_DEVICE=cuda: GigaAM's encoder on the card, ~1.3 GB VRAM (services/stt/giga_gpu.py; the
+    # model dir needs encoder.fp32.onnx + rnnt_head.npz from tools/export_giga_encoder.py), the CPU if it fails
+    run="--gpus all -e STT_DEVICE=cuda -p 8901:8901 -p 8912:8912 --add-host=host.docker.internal:host-gateway --env-file \$HOME/eva-data/admin.env -e STT_ENGINE=gigaam-rnnt -e GIGAAM_DIR=/models/giga3-rnnt -e STT_THREADS=8 \
 -e STT_LOG_DIR=/log -v /etc/localtime:/etc/localtime:ro \
 -v \$HOME/newalisa-stt-v3/models:/models:ro -v \$HOME/eva-data/stt-log:/log \
 -v \$HOME/eva-data/stt-keep:/keep:ro"
