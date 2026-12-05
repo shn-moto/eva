@@ -246,6 +246,31 @@ def muted_place(az):
     return None
 
 
+# Skipped before the STT (user, 2026-12-05): the TV's sound took the one recogniser for 4-7 s a piece
+# and his commands waited behind it. A piece whose whole direction and most of its 0.5 s blocks are a
+# muted place (whole angle, MUTE_SHARE of the blocks) is dropped at once: no STT, no voice print, no clip. His words cut off at her name
+# (ear_stream: name_tail) are never skipped - her name over the TV is spotted there, before this.
+# the TV's blocks spread: 37-77 % of them on its place in its own pieces (2026-12-05 13:00-13:13)
+MUTE_SHARE = float(os.environ.get("EVA_HEAR_MUTE_SHARE", "0.3"))
+
+
+def muted_by_sound(mics, dur):
+    """-> {"place", "why", "az", "share"} when the piece's sound is a muted place's, else None."""
+    st = S()
+    m = mics.astype(np.float32) / 32768.0
+    m = m - m.mean(0)
+    fr = st.frames(m)
+    if fr is None or len(fr[0]) < 2:
+        return None
+    d = st.dir_summary(fr, dur)
+    azs = [b[1] for b in d["blocks"] if b[1] is not None]
+    whole = muted_place(d.get("az"))
+    if not whole or len(azs) < 2:
+        return None
+    share = sum(1 for a in azs if muted_place(a)) / len(azs)
+    return dict(whole, az=d["az"], share=round(share, 2)) if share >= MUTE_SHARE else None
+
+
 def mark_muted(audio, muted):
     """The clip came from a muted place: the admin page shows it as who."""
     p = os.path.join(S().LOG_DIR, audio.split("#")[0] + ".json")
@@ -570,6 +595,13 @@ class Hearing:
 
     def recognise(self, seg, mics, meta, t):
         st = S()
+        if mics is not None and not meta.get("window") and not meta.get("record") and not meta.get("name_tail")                 and abs(len(mics) - len(seg)) <= 0.2 * SR:
+            mu = muted_by_sound(mics, len(seg) / SR)
+            if mu:
+                log(f"#{meta.get('seq')} {meta.get('dur', 0):.1f}s from {mu['place'] or 'outside'} "
+                    f"({mu['az']:.0f}°, {mu['share']:.0%} of it): skipped, not recognised")
+                self.ui("none")
+                return
         peak = float(np.abs(seg).max()) or 1.0
         norm = (seg / peak * 0.9).astype(np.float32)
         v = st.spk_emb(norm[:int(SR * SPK_SECONDS)]).round(5).tolist() if len(norm) >= SR // 2 else None
