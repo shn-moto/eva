@@ -383,14 +383,19 @@ def dir_summary(fr, length_s):
     """For the clip's json and the admin's radar: the phrase's angle and one per 0.5 s."""
     X, t, pairs = fr
     whole = angle(X, pairs)
-    blocks = []
+    E = (np.abs(X) ** 2).sum((1, 2))
+    blocks, db = [], []
     b = 0.0
     while b < length_s:
         sel = (t >= b) & (t < b + DOA_BLOCK)
         a = angle(X[sel], pairs) if sel.sum() >= 2 else None
         blocks.append([round(b, 2)] + (list(a) if a else [None, None]))
+        # each block's loudness: a block far under the rest is the room in a pause (a reflection of the
+        # TV came from 330° where it was 45° in its words, 2026-12-05 box 13:00) - hear.sources drops it
+        db.append(round(float(10 * np.log10(E[sel].mean() + 1e-20)), 1) if sel.sum() else None)
         b += DOA_BLOCK
-    return {"az": whole[0] if whole else None, "strength": whole[1] if whole else None, "blocks": blocks}
+    return {"az": whole[0] if whole else None, "strength": whole[1] if whole else None, "blocks": blocks,
+            "block_db": db}
 
 
 # the raw mics of a phrase wait here for its /stt (same X-Phrase id)
@@ -695,7 +700,7 @@ def _finish(audio, out, raw, record, t):
     if name:
         out = dict(out, audio=name)
     if out.get("doa"):
-        out["doa"] = {k: v for k, v in out["doa"].items() if k != "blocks"}   # the ear needs the angle only
+        out["doa"] = {k: v for k, v in out["doa"].items() if k not in ("blocks", "block_db")}   # the ear needs the angle only
     return out
 
 

@@ -246,16 +246,60 @@ def muted_place(az):
     return None
 
 
-# Skipped before the STT (user, 2026-12-05): the TV's sound took the one recogniser for 4-7 s a piece
-# and his commands waited behind it. A piece whose whole direction and most of its 0.5 s blocks are a
-# muted place (whole angle, MUTE_SHARE of the blocks) is dropped at once: no STT, no voice print, no clip. His words cut off at her name
-# (ear_stream: name_tail) are never skipped - her name over the TV is spotted there, before this.
-# the TV's blocks spread: 37-77 % of them on its place in its own pieces (2026-12-05 13:00-13:13)
-MUTE_SHARE = float(os.environ.get("EVA_HEAR_MUTE_SHARE", "0.3"))
+# Which sources a piece's sound came from (user, 2026-12-05 13:35): the muting judged by one angle, or by
+# "30 % of the blocks are the TV", dropped his «Ева, стоп» said over the TV four times in five. Now the
+# 0.5 s blocks (inside the words) are grouped by direction; a group of CLUSTER_MIN+ blocks is a source,
+# a lone block is a reflection, a block QUIET_DB under the piece's median is the room in a pause.
+# Muted only when EVERY source is a muted place; one other source - somebody else speaks, nothing is
+# dropped (a split then judges each part by its own blocks).
+CLUSTER_GAP = float(os.environ.get("EVA_HEAR_CLUSTER_GAP", "25"))   # degrees between two neighbours of a group
+CLUSTER_MIN = 2
+QUIET_DB = 10.0
+
+
+def _cmean(angles):
+    r = np.radians(angles)
+    return float(np.degrees(np.arctan2(np.sin(r).sum(), np.cos(r).sum()))) % 360
+
+
+def sources(blocks, db=None):
+    """[[t, az, strength], ...] (+ each block's dB) -> [(mean angle, blocks)] of the groups, biggest first."""
+    pts = [(b[1], db[k] if db and k < len(db) else None) for k, b in enumerate(blocks or []) if b[1] is not None]
+    lv = [d for _, d in pts if d is not None]
+    if lv:
+        med = float(np.median(lv))
+        pts = [(a, d) for a, d in pts if d is None or d >= med - QUIET_DB]
+    s = sorted(float(a) % 360 for a, _ in pts)
+    if len(s) < 2:
+        return [(s[0], 1)] if s else []
+    gaps = [((s[(i + 1) % len(s)] - s[i]) % 360, i) for i in range(len(s))]
+    start = max(gaps)[1] + 1                                   # a group never straddles the widest gap
+    order = s[start:] + s[:start]
+    groups = [[order[0]]]
+    for x in order[1:]:
+        if (x - groups[-1][-1]) % 360 > CLUSTER_GAP:
+            groups.append([x])
+        else:
+            groups[-1].append(x)
+    return sorted(((_cmean(g), len(g)) for g in groups), key=lambda g: -g[1])
+
+
+def muted_by_dirs(blocks, db=None, whole_az=None):
+    """-> {"place", "why", "sources"} when every source of the sound is a muted place, else None.
+    No source of CLUSTER_MIN blocks (a short piece): the whole angle decides, as before."""
+    big = [(a, n) for a, n in sources(blocks, db) if n >= CLUSTER_MIN]
+    if not big:
+        return muted_place(whole_az)
+    hits = [muted_place(a) for a, _ in big]
+    if not all(hits):
+        return None
+    return dict(hits[0], sources=[[round(a), n] for a, n in big])
 
 
 def muted_by_sound(mics, dur):
-    """-> {"place", "why", "az", "share"} when the piece's sound is a muted place's, else None."""
+    """Before the STT: the piece's sound all from muted places -> its verdict (it is skipped), else None.
+    Its blocks from every voiced frame (no words yet); the TV's pieces then took the recogniser 4-7 s each
+    and his commands waited behind them (2026-12-05 13:12)."""
     st = S()
     m = mics.astype(np.float32) / 32768.0
     m = m - m.mean(0)
@@ -263,12 +307,7 @@ def muted_by_sound(mics, dur):
     if fr is None or len(fr[0]) < 2:
         return None
     d = st.dir_summary(fr, dur)
-    azs = [b[1] for b in d["blocks"] if b[1] is not None]
-    whole = muted_place(d.get("az"))
-    if not whole or len(azs) < 2:
-        return None
-    share = sum(1 for a in azs if muted_place(a)) / len(azs)
-    return dict(whole, az=d["az"], share=round(share, 2)) if share >= MUTE_SHARE else None
+    return muted_by_dirs(d["blocks"], d.get("block_db"), d.get("az"))
 
 
 def mark_muted(audio, muted):
@@ -598,8 +637,8 @@ class Hearing:
         if mics is not None and not meta.get("window") and not meta.get("record") and not meta.get("name_tail")                 and abs(len(mics) - len(seg)) <= 0.2 * SR:
             mu = muted_by_sound(mics, len(seg) / SR)
             if mu:
-                log(f"#{meta.get('seq')} {meta.get('dur', 0):.1f}s from {mu['place'] or 'outside'} "
-                    f"({mu['az']:.0f}°, {mu['share']:.0%} of it): skipped, not recognised")
+                log(f"#{meta.get('seq')} {meta.get('dur', 0):.1f}s all from {mu['place'] or 'outside'} "
+                    f"(sources {mu.get('sources')}): skipped, not recognised")
                 self.ui("none")
                 return
         peak = float(np.abs(seg).max()) or 1.0
@@ -636,6 +675,9 @@ class Hearing:
             # noise too: «ладно ебать» from the toilet was 180° whole, 234° in its words, so the
             # muted toilet (246°) let it through and the swearing listener fired (2026-12-04 19:39)
             meta["doa"]["az"] = out["doa"]["az"]
+        if (out.get("doa") or {}).get("blocks"):
+            # the sources inside the words, for the muting (deliver) - a split part gets its own share of them
+            meta["_blocks"] = (out["doa"]["blocks"], out["doa"].get("block_db"))
         mix = mixed_at((out.get("doa") or {}).get("blocks"))
         if mix is not None:
             # two places in one phrase: the voice is told by the head, before the other place
@@ -702,6 +744,10 @@ class Hearing:
                           audio_span=[p["from"], p["to"] if k < len(parts) - 1 else None])
                 if p.get("lags"):
                     m_["doa"] = {"lags": p["lags"], "az": p.get("az"), "peak": (meta.get("doa") or {}).get("peak")}
+                if meta.get("_blocks"):
+                    bl, db = meta["_blocks"]
+                    keep_k = [k for k, b in enumerate(bl) if p["from"] - 0.25 <= b[0] < p["to"] - 0.25]
+                    m_["_blocks"] = ([bl[k] for k in keep_k], [db[k] for k in keep_k] if db else None)
                 a, b = int(p["from"] * SR), int(p["to"] * SR)
                 self.deliver(seg[a:b], None, m_, p["text"], p["emb"], hold=False)
             return
@@ -715,7 +761,9 @@ class Hearing:
             meta["self_sim"], meta["fam_sim"] = vb.sims(v)
         window = bool(meta.get("window"))
         meta.update(text=text, raw=raw, voice=None if window else v)
-        muted = None if window else muted_place((meta.get("doa") or {}).get("az"))
+        az = (meta.get("doa") or {}).get("az")
+        muted = None if window else muted_by_dirs(*meta["_blocks"], whole_az=az) if meta.get("_blocks") \
+            else muted_place(az)
         if muted:
             meta["muted"] = muted
             if not self.dry and meta.get("audio") and text:
@@ -752,6 +800,7 @@ class Hearing:
         log(f"#{meta.get('seq')} {'window' if window else 'phrase'} {meta['dur']:.1f}s playback {meta.get('playback', 0):.0%} "
             f"residual {meta.get('residual')} stt {meta.get('stt_ms')}ms self {meta.get('self_sim')} "
             f"fam {meta.get('fam_sim')} {voice_note(meta.get('speaker'))}"
+            f"{' sources ' + str([[round(x), n] for x, n in sources(*meta['_blocks'])]) if meta.get('_blocks') else ''}"
             f"{' [muted: ' + str(muted['place'] or 'outside') + ']' if muted else ''}: {text!r}")
         # her own echo is never held: joined with his next phrase it swallowed his
         # "хорошо" (echo "снова я" held, the merge came out "снова я" again, 2026-11-19)
