@@ -721,7 +721,8 @@ class Hearing:
         # "хорошо" (echo "снова я" held, the merge came out "снова я" again, 2026-11-19)
         echo = meta.get("playback", 0) > SHOW_PLAYBACK or (meta.get("self_sim") or 0) >= 0.45
         # a fragment cut by length (the speech went on) waits for its rest like an open end
-        if hold and text and not window and not echo and not self.dry and (incomplete(text) or meta.get("chained")):
+        # the TV's words cut off at her name (ear_stream.tv_cut) never wait for his: glued, the phrase was the TV's again
+        if hold and text and not window and not echo and not self.dry and not meta.get("tv_cut")                 and (incomplete(text) or meta.get("chained")):
             self.hold(seg, mics, meta)
         elif text:
             if not window and meta.get("playback", 0) < SHOW_PLAYBACK:

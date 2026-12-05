@@ -23,9 +23,11 @@ import collections
 import json
 import shutil
 import os
+import re
 import socket
 import threading
 import time
+import urllib.request
 import wave
 
 import numpy as np
@@ -89,6 +91,36 @@ BOX_KEEP = int(_f("box_keep", 60))   # ~19 MB each with the raw mics
 # leaves a black box (mic, reference, output, VAD, flags) - at most one per COLLECT_EVERY.
 COLLECT_FLAG = os.path.join(BOX_DIR, "COLLECT")
 COLLECT_EVERY = _f("collect_every", 300.0)
+
+# Her name over a video on the TV (2026-12-05 13:00): the presenter talks without a pause, so his
+# «Ева, пауза» was cut 12-20 s later glued to the presenter's words, taken for the TV's (its place is
+# muted) and his voice was not known. While a video plays the newest SPOT_WIN s of the speech are read
+# every SPOT_EVERY s; her name there -> a "name" event (the brain ducks the TV's sound) and the phrase is
+# cut at the name: what came before goes as the TV's, his words start a phrase of their own, ended by
+# NAME_TAIL_MAX at the latest (the ducked TV still talks under it, so no pause may come).
+TV_URL = os.environ.get("EAR_TV_URL", "http://host.docker.internal:8904/dlna/state")
+SPOT_WIN = _f("spot_win", 2.0)
+SPOT_EVERY = _f("spot_every", 0.5)
+NAME_PAD = _f("name_pad", 0.35)          # the letters come a little after their sound
+NAME_TAIL_MAX = _f("name_tail_max", 6.0)
+NAME_RX = re.compile(r"(ева|эва|евочка|евушка)")
+TV = {"on": False, "at": 0.0}
+
+
+def _tv_watch():
+    """Whether a video plays on the TV (the music service; YouTube or a film of the media library)."""
+    while True:
+        try:
+            with urllib.request.urlopen(TV_URL, timeout=3) as r:
+                st = json.loads(r.read())
+            on = st.get("state") == "playing"
+        except (OSError, ValueError):
+            on = False
+        if on != TV["on"]:
+            log(f"a video on the TV: {'plays' if on else 'no'} - her name {'spotted' if on else 'not spotted'} in the speech")
+        TV.update(on=on, at=time.time())
+        time.sleep(2)
+
 
 STATE = {"connected": False, "peer": None, "since": None, "minute": None}
 
@@ -266,6 +298,8 @@ class Ear:
         self.stuck_n = 0
         self.stats_t, self.stats = time.time(), collections.Counter()
         self.sent = 0
+        self.nchunk = 0                       # chunks seen: the spotter's clock
+        self.spot_busy, self.spot_at, self.cut_at, self.name_tail = False, 0.0, None, False
         hear.STATION.clock(time.time())      # one clock now: the hub's
 
     # -- out --
@@ -324,8 +358,63 @@ class Ear:
             self.q_raw, self.q_ref, self.q_l = self.q_raw[CHUNK:], self.q_ref[CHUNK:], self.q_l[CHUNK:]
             self.chunk(ce, cy, craw, cref, cl)
 
+    # -- her name over the TV --
+    def spot(self, now):
+        n = int(SPOT_WIN * SR / CHUNK)
+        win = self.seg[-n:]
+        self.spot_busy, self.spot_at = True, now
+        threading.Thread(target=self._spot, args=(np.concatenate(win), self.nchunk, len(win)), daemon=True).start()
+
+    def _spot(self, win, end_n, length):
+        try:
+            peak = float(np.abs(win).max()) or 1.0
+            text, letters = hear.S().decode((win / peak * 0.9).astype(np.float32))
+            words, start = [], None                  # (first letter's time, word)
+            cur = ""
+            for ch, ts in letters + [(" ", 0.0)]:
+                if ch.isspace():
+                    if cur:
+                        words.append((start, cur.lower()))
+                    cur = ""
+                else:
+                    start = ts if not cur else start
+                    cur += ch
+            t = next((ts for ts, w in words if NAME_RX.fullmatch(w)), None)
+            if t is not None:
+                self.cut_at = end_n - length + 1 + int(max(0.0, t - NAME_PAD) * SR / CHUNK)
+                hear.EVENTS.publish({"type": "name", "source": "station", "tv": True, "text": text})
+                log(f"her name over the TV: {text!r}")
+        except Exception as e:
+            log(f"spot: {e!r}")
+        finally:
+            self.spot_busy = False
+
+    def tv_cut(self, cut_n, now):
+        """Her name was heard at chunk cut_n: the phrase before it goes now (the TV's), his words
+        go on as a new one. -> True if it was cut."""
+        self.name_tail = True
+        idx = cut_n - (self.nchunk - len(self.seg) + 1)
+        if idx < int(0.8 * SR / CHUNK) or idx >= len(self.seg) - 2:
+            return False                              # the name opens the phrase: nothing before it
+        head, head_ref, head_raw = self.seg[:idx], self.seg_ref[:idx], self.seg_raw[:idx]
+        self.seg, self.seg_ref, self.seg_raw = self.seg[idx:], self.seg_ref[idx:], self.seg_raw[idx:]
+        played = [(i, o) for r, i, o in head_ref if r]
+        t_cut = now - len(self.seg) * CHUNK / SR
+        meta = {"dur": round(len(head) * CHUNK / SR, 2), "start": self.t_start, "speech_start": self.t_speech,
+                "end": t_cut, "playback": round(len(played) / len(head_ref), 3),
+                "residual": round(sum(o for _, o in played) / (sum(i for i, _ in played) + 1e-12), 3) if played else 1.0,
+                "chained": False, "tv_cut": True, "src": "aec3"}
+        raw7 = np.clip(np.concatenate(head_raw) * 32768, -32768, 32767).astype(np.int16)
+        self.send(np.concatenate(head), raw7, meta)
+        self.n_pre = 0
+        self.t_start = self.t_speech = t_cut
+        hear.EVENTS.publish({"type": "hearing", "on": True, "source": "station"})
+        log(f"cut at her name: {meta['dur']} s before it sent as the TV's")
+        return True
+
     def chunk(self, e, y, raw, ref, lin=None):
         now = time.time()
+        self.nchunk += 1
         music, her_flag = bool(self.flags & 1), bool(self.flags & 2)
         x = ref.astype(np.float64) * REF_GAIN / 32768.0
         ref_on = float(np.sqrt(np.mean(x * x))) > REF_ACTIVE
@@ -425,11 +514,17 @@ class Ear:
                 self.n_pre = 0
                 self.t_start = self.t_speech = now - len(self.seg) * CHUNK / SR
                 return
+            if self.cut_at is not None:
+                cut, self.cut_at = self.cut_at, None
+                if self.tv_cut(cut, now):
+                    return
+            if TV["on"] and not her_now and not music and not self.name_tail and not self.spot_busy                     and dur >= 1.0 and now - self.spot_at >= SPOT_EVERY:
+                self.spot(now)
             voiced = (len(self.seg) - self.n_pre) * CHUNK / SR - self.silence
             end_silence = END_SILENCE_SHORT if voiced < SHORT_HEAD and not play_now else END_SILENCE
             paused = self.silence >= end_silence
-            if paused or dur >= MAX_SPEECH or (dur >= SOFT_MAX and self.silence >= DIP):
-                self.speaking = False
+            if paused or dur >= MAX_SPEECH or (dur >= SOFT_MAX and self.silence >= DIP)                     or (self.name_tail and dur >= NAME_TAIL_MAX):
+                self.speaking, self.name_tail, self.cut_at = False, False, None
                 speech = dur - self.silence
                 played = [(i, o) for r, i, o in self.seg_ref if r]
                 playback = len(played) / len(self.seg_ref)
@@ -662,3 +757,4 @@ def null_watch():
 def start():
     threading.Thread(target=server, daemon=True).start()
     threading.Thread(target=null_watch, daemon=True).start()
+    threading.Thread(target=_tv_watch, daemon=True).start()

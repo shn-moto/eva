@@ -69,6 +69,10 @@ def listen(on_phrase):
                         # a phrase's speech emotion, 1-2 s after it: the emotion listeners
                         from core import listeners
                         listeners.emotion(ev)
+                    elif kind == "name":
+                        # her name over a video on the TV, whoever said it: the TV's sound down first
+                        import library
+                        library.tv_duck()
                     elif kind == "hearing":
                         STATE.update(on=bool(ev.get("on")), at=time.time())
                     elif kind == "ui":

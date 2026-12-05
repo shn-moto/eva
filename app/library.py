@@ -144,6 +144,46 @@ def film_control(action, to=None):
     return _get(f"/dlna/control?action={action}{q}", 15)
 
 
+# Her name over a video (user, 2026-12-05): the TV's sound under his voice kept her from hearing him -
+# called, she first takes the TV down, whoever called (the ear's "name" event, services/stt/ear_stream.py),
+# and keeps it down while he talks to her and she answers; the music service puts it back by itself if
+# the brain stops asking (s=6).
+_DUCK = {"until": 0.0, "on": False}
+
+
+def tv_duck(secs=8.0):
+    import threading
+    import time
+    from core.util import log
+    _DUCK["until"] = max(_DUCK["until"], time.time() + secs)
+    if _DUCK["on"]:
+        return
+    _DUCK["on"] = True
+
+    def run():
+        try:
+            r = _get("/dlna/duck?on=1&s=6", 5)
+            if not r.get("ducked"):
+                log(f"tv duck: not done ({r.get('why')})")
+                return
+            log(f"tv duck: the TV's sound down (was {r.get('volume')})")
+            import dialog
+            while True:
+                time.sleep(2)
+                if dialog.VOICE.speaking():
+                    _DUCK["until"] = max(_DUCK["until"], time.time() + 3)
+                if time.time() > _DUCK["until"]:
+                    break
+                _get("/dlna/duck?on=1&s=6", 5)
+            r = _get("/dlna/duck?on=0", 5)
+            log(f"tv duck: over, the volume back to {r.get('volume')}")
+        except (OSError, ValueError) as e:
+            log(f"tv duck: {e}")
+        finally:
+            _DUCK["on"] = False
+    threading.Thread(target=run, daemon=True, name="tv-duck").start()
+
+
 def folder_after_film():
     """Whatever ends a film - «Ева, стоп», the phone's remote (it goes to the music service, past the
     brain: the folder did not open after its stop, 2026-12-04), the film's end, the TV's own remote -

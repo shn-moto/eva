@@ -670,6 +670,10 @@ def on_phrase(item):
         hub_ear.mark_echo(item, flag="noise")
         ui({"type": "hear", "state": "ignored", "text": text})
         return
+    if NAME.search(text):
+        import library
+        if library._DUCK["on"]:
+            library.tv_duck(3)             # his words to her: the TV stays down a little longer
     tail = tv_tail(text)
     if tail:
         # a video on the TV and her name inside the phrase: the words before it are the TV's. His

@@ -19,6 +19,7 @@ Settings: SETTINGS (json, written by the admin page «Ресурсы»):
     GET /dlna/state                  -> {"state","title","index","count","pos","dur","renderer"}
     GET /dlna/profile[?renderer=<u>] -> the renderer's profile (renderers/*.json) and what it says about itself
     GET /dlna/key?name=back          -> a key of the TV's own remote, by its profile
+    GET /dlna/duck?on=1&s=6          -> the TV's sound down while she is called over a video (on=0: back)
 """
 import base64
 import hashlib
@@ -638,9 +639,9 @@ def volume_nudge(renderer):
         soap(renderer, "SetMute", "<Channel>Master</Channel><DesiredMute>0</DesiredMute>", "RenderingControl")
     except OSError:
         pass
-    v = volume(renderer, "+1")
+    v = _set_volume(renderer, "+1")
     time.sleep(0.4)
-    volume(renderer, str(max(0, v - 1)))
+    _set_volume(renderer, str(max(0, v - 1)))
     err(f"volume nudge: {v - 1} -> {v} -> {v - 1}")
 
 
@@ -751,7 +752,19 @@ def soap(desc_url, action, args="", svc="AVTransport", timeout=10):
 
 def volume(desc_url, to):
     """The TV's own volume (RenderingControl): "+5" / "-5" a step, "30" a level. -> the level now.
-    A film's sound is the TV's: the Station's ring and «громче» moved only her speakers (2026-12-02)."""
+    A film's sound is the TV's: the Station's ring and «громче» moved only her speakers (2026-12-02).
+    While the sound is ducked a change goes to the level it comes back to: «громче» then the duck's
+    end would undo it."""
+    with _duck_lock:
+        if _duck["saved"] is not None:
+            to = str(to).strip()
+            cur = _duck["saved"]
+            _duck["saved"] = max(0, min(100, cur + int(float(to)) if to[:1] in "+-" else int(float(to))))
+            return _duck["saved"]
+    return _set_volume(desc_url, to)
+
+
+def _set_volume(desc_url, to):
     cur = int(_tag(soap(desc_url, "GetVolume", "<Channel>Master</Channel>", "RenderingControl"),
                    "CurrentVolume") or 0)
     to = str(to).strip()
@@ -762,6 +775,63 @@ def volume(desc_url, to):
              "RenderingControl")
     _vol.update(v=new, at=time.time())
     return new
+
+
+# Her name over a video (todo, 2026-12-05): the TV's sound under his voice made one phrase of both, the
+# ear could not hear «Ева, пауза» and did not know his voice. The ear spots her name while a video plays
+# and the brain asks for the duck: the TV's own volume to DUCK_LEVEL of itself, back when the brain
+# says so or when its last ask runs out (s seconds: a brain gone away never leaves the TV quiet).
+DUCK_LEVEL = float(os.environ.get("DUCK_LEVEL", "0.3"))
+DUCK_MAX = 60.0
+_duck = {"saved": None, "until": 0.0, "r": None}
+_duck_lock = threading.Lock()
+
+
+def duck(on, secs=6.0):
+    with _duck_lock:
+        if not on:
+            return _unduck("asked")
+        if _duck["saved"] is None:
+            if S["renderer"] and S["queue"] and S["state"] == "playing":
+                r = S["renderer"]
+            elif lounge.active() and lounge.ST["state"] == "playing":
+                r = _renderer()
+            else:
+                return {"ducked": False, "why": "no video plays"}
+            cur = _set_volume(r, "+0")
+            low = max(1, round(cur * DUCK_LEVEL))
+            if low >= cur:
+                return {"ducked": False, "why": f"volume {cur}"}
+            _set_volume(r, str(low))
+            _duck.update(saved=cur, r=r)
+            err(f"duck: {cur} -> {low}")
+            threading.Thread(target=_duck_watch, daemon=True).start()
+        _duck["until"] = time.time() + max(1.0, min(float(secs), DUCK_MAX))
+        return {"ducked": True, "volume": _duck["saved"]}
+
+
+def _unduck(why):
+    if _duck["saved"] is None:
+        return {"ducked": False}
+    v, r = _duck["saved"], _duck["r"]
+    _duck.update(saved=None, r=None)
+    try:
+        _set_volume(r, str(v))
+        err(f"duck over ({why}): back to {v}")
+    except OSError as e:
+        err(f"duck over ({why}): the volume not set back to {v}: {e}")
+    return {"ducked": False, "volume": v}
+
+
+def _duck_watch():
+    while True:
+        time.sleep(0.5)
+        with _duck_lock:
+            if _duck["saved"] is None:
+                return
+            if time.time() > _duck["until"]:
+                _unduck("time")
+                return
 
 
 # The TV's volume for the remote's view, asked in the background: the TV's DLNA control hangs after a
@@ -1278,6 +1348,8 @@ def route(h, path, q):
             return h._json(200, youtube(q.get("v"), q.get("list"), q.get("t"), q.get("title"))) or True
         if path == "/dlna/youtube/state":
             return h._json(200, youtube_state()) or True
+        if path == "/dlna/duck":
+            return h._json(200, duck(q.get("on") == "1", float(q.get("s") or 6))) or True
         if path == "/dlna/youtube/stop":
             return h._json(200, youtube_stop()) or True
     except (ValueError, OSError, KeyError) as e:
