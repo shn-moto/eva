@@ -37,11 +37,18 @@ tablet page `/teach`). The household's half (addresses, MACs, plan, recordings) 
 
 ## On / off (2026-12-05)
 
-«Датчики» has «Выключить датчики» (`POST /switch {"on"}`, kept in `DATA/switch.json`). Off: the hub drops the nodes'
+«Датчики» has a mode list (`POST /switch {"mode"}`, kept in `DATA/switch.json`): **всегда** (on), **когда дома никого**
+(away: on only while none of the family's introduced phones is at home, checked every 10 s; never off under a recording or
+teaching), **выключены** (off). Off: the hub drops the nodes'
 datagrams, pings no plugs or routers, keeps no rooms; the nodes (firmware v9) hear it in their hello within 10 s and stop
 their ESP-NOW beacons and measurements (CSI off) - measured: 150 packets in 5 s -> 1, the service's CPU 23 % -> 0.
 Recording and teaching are refused while off. The phones and the network journal go on. Back on, every link finds its
-floor again (600 frames, ~15 s); the night zero is kept.
+floor again (600 frames, ~15 s); the night zero is kept. Away trusts the phones: a phone asleep and not answering
+counts as gone (phones.py GONE), so a family member at home with a silent phone does not keep it off.
+
+CPU (py-spy, 2026-12-05): `room_watch` was ~70 % of the service - every link's numbers ten times a second, built from a
+deque of shapes and group means in Python. A numpy ring (`Live.recent`) and `np.add.reduceat` give the same numbers
+(2e-7) at 0.6 ms a link instead of 1.35; the service 23 % -> 19 % of a core with three nodes.
 
 ## Teaching (the tablet page `http://<hub>:8908/teach`)
 
