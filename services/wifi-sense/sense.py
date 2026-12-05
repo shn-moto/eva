@@ -332,6 +332,7 @@ async def switch_post(request: Request):
             with LOCK:
                 LINKS.clear()                      # back on, every link finds its floor anew (600 frames)
             POS["room"] = {}
+            STATE["rate"] = 0                      # the receiver counts no frames while off: not the last rate for ever
         print(time.strftime("%H:%M:%S"), "sensing", "on" if on else "off", flush=True)
     return ON
 

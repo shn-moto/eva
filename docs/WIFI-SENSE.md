@@ -35,6 +35,14 @@ tablet page `/teach`). The household's half (addresses, MACs, plan, recordings) 
    were tried: 1.72 m off against 1.83 m of the room's middle - reflections are stronger than the straight line.
 6. **The figure** appears at once and fades to nothing in 45 s; 15 s if an empty room lights up right after.
 
+## On / off (2026-12-05)
+
+«Датчики» has «Выключить датчики» (`POST /switch {"on"}`, kept in `DATA/switch.json`). Off: the hub drops the nodes'
+datagrams, pings no plugs or routers, keeps no rooms; the nodes (firmware v9) hear it in their hello within 10 s and stop
+their ESP-NOW beacons and measurements (CSI off) - measured: 150 packets in 5 s -> 1, the service's CPU 23 % -> 0.
+Recording and teaching are refused while off. The phones and the network journal go on. Back on, every link finds its
+floor again (600 frames, ~15 s); the night zero is kept.
+
 ## Teaching (the tablet page `http://<hub>:8908/teach`)
 
 Stand on a point, tap it on the plan, move until the ring is full (12 s of motion by the near links, 60 s at most).
