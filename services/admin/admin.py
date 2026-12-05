@@ -1201,36 +1201,71 @@ def _ear(path, body=None):
         return json.loads(r.read())
 
 
+# a day's clips listed once per change of its folder, each clip's json read once per change of the file:
+# the page listed and parsed the whole day's folder (~2800 files) again for every recording and box -
+# 3.8 s a load, the record button looked dead and was pressed twice (2026-12-05 13:40)
+_DAYS, _INFOS = {}, {}
+
+
+def _day_clips(day):
+    d = os.path.join(LOG_DIR, day.isoformat())
+    try:
+        mt = os.path.getmtime(d)
+    except OSError:
+        return []
+    hit = _DAYS.get(day)
+    if hit and hit[0] == mt:
+        return hit[1]
+    clips = []
+    for f in os.listdir(d):
+        m = re.fullmatch(r"(\d{6})-(\d{3})\.json", f)
+        if m:
+            t = datetime.datetime.combine(day, datetime.datetime.strptime(m.group(1), "%H%M%S").time()).timestamp() \
+                + int(m.group(2)) / 1000
+            clips.append((t, f))
+    clips.sort()
+    _DAYS[day] = (mt, clips)
+    return clips
+
+
+def _clip_info(p):
+    try:
+        mt = os.path.getmtime(p)
+        hit = _INFOS.get(p)
+        if hit and hit[0] == mt:
+            return hit[1]
+        info = json.load(open(p, encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if len(_INFOS) > 5000:
+        _INFOS.clear()
+    _INFOS[p] = (mt, info)
+    return info
+
+
 def _phrases_in(t0, t1):
     """What the ear cut and recognised between t0 and t1 (epoch): the STT log's clips, both
     readings (AEC3 output, raw mics) - the black box page lays them over the recording."""
+    import bisect
     out = []
     day = datetime.date.fromtimestamp(t0)
     while day <= datetime.date.fromtimestamp(t1):
         d = os.path.join(LOG_DIR, day.isoformat())
-        if os.path.isdir(d):
-            for f in sorted(os.listdir(d)):
-                m = re.fullmatch(r"(\d{6})-(\d{3})\.json", f)
-                if not m:
-                    continue
-                t = datetime.datetime.combine(day, datetime.datetime.strptime(m.group(1), "%H%M%S").time()).timestamp() \
-                    + int(m.group(2)) / 1000
-                if not t0 - 5 <= t <= t1 + 5:
-                    continue
-                try:
-                    info = json.load(open(os.path.join(d, f), encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
-                dur = float(info.get("duration") or 0)
-                # the clip's own start (hear.py t0); older clips: the name is when STT finished -
-                # minus the STT time and the end silence the cut waited (END_SILENCE 0.8 - TAIL_KEEP 0.3)
-                t0 = info.get("t0") or t - (info.get("ms") or 0) / 1000 - 0.5 - dur
-                if info.get("t0") and not info.get("t1"):
-                    t0 += 0.64             # 27.11 14:46-15:00 t0 was the clip's start: its pre-roll (20 chunks) off
-                if info.get("t1"):
-                    dur = max(0.1, info["t1"] - t0)
-                out.append({"t": round(t0, 2), "dur": dur, "src": info.get("src"), "text": info.get("text") or "",
-                            "raw_text": info.get("raw_text"), "audio": f"{day.isoformat()}/{f[:-5]}"})
+        clips = _day_clips(day)
+        for t, f in clips[bisect.bisect_left(clips, (t0 - 5, "")):bisect.bisect_right(clips, (t1 + 5, "~"))]:
+            info = _clip_info(os.path.join(d, f))
+            if info is None:
+                continue
+            dur = float(info.get("duration") or 0)
+            # the clip's own start (hear.py t0); older clips: the name is when STT finished -
+            # minus the STT time and the end silence the cut waited (END_SILENCE 0.8 - TAIL_KEEP 0.3)
+            c0 = info.get("t0") or t - (info.get("ms") or 0) / 1000 - 0.5 - dur
+            if info.get("t0") and not info.get("t1"):
+                c0 += 0.64             # 27.11 14:46-15:00 t0 was the clip's start: its pre-roll (20 chunks) off
+            if info.get("t1"):
+                dur = max(0.1, info["t1"] - c0)
+            out.append({"t": round(c0, 2), "dur": dur, "src": info.get("src"), "text": info.get("text") or "",
+                        "raw_text": info.get("raw_text"), "audio": f"{day.isoformat()}/{f[:-5]}"})
         day += datetime.timedelta(days=1)
     return out
 
@@ -1355,9 +1390,26 @@ def box_track(file: str, track: str):
 
 @app.post("/api/box/delete")
 async def box_delete(request: Request):
-    """{"from": epoch, "to": epoch, "dry": bool} - recording minutes and boxes of the period
-    (the recording running now is never touched)."""
+    """{"id": <a recording's or a box's id>} - that one (the page's selected item: the period below it took
+    a whole day when one empty recording was meant, 2026-12-05 13:45); or {"from": epoch, "to": epoch,
+    "dry": bool} - recording minutes and boxes of the period. The recording running now is never touched."""
     b = await request.json()
+    if b.get("id"):
+        it = next((i for i in _box_items() if i["id"] == b["id"]), None)
+        if not it:
+            raise HTTPException(404, "no such recording")
+        if it.get("on"):
+            raise HTTPException(409, "the recording is still running: stop it first")
+        if it["kind"] == "box":
+            p = os.path.join(BOX_DIR, it["id"])
+            size = os.path.getsize(p)
+            os.remove(p)
+            return {"files": 1, "bytes": size}
+        d = os.path.join(REC_DIR, it["id"])
+        size = sum(os.path.getsize(os.path.join(d, f)) for f in os.listdir(d))
+        n = sum(1 for f in os.listdir(d) if f.endswith(".wav"))
+        shutil.rmtree(d, ignore_errors=True)
+        return {"files": n, "bytes": size}
     t0, t1, dry = float(b.get("from") or 0), float(b.get("to") or 0), bool(b.get("dry"))
     if not t1 > t0:
         raise HTTPException(400, "from < to")

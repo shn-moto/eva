@@ -1515,7 +1515,7 @@ function bxRender() {
     const dd = new Date(it.start * 1000).toLocaleDateString("ru-RU", { day: "2-digit", month: "long" });
     const head = dd !== day ? `<div class="day">${dd}</div>` : ""; day = dd;
     const what = it.kind === "rec"
-      ? `${it.on ? "● " : ""}Запись ${bxTime(it.start).slice(-8)}<span class="help">${bxDur(it.seconds)} · ${it.parts.length} мин · ${bxMB(it.parts.reduce((m, p) => m + p.bytes, 0))}</span>`
+      ? `${it.on ? "● " : ""}Запись ${bxTime(it.start).slice(-8)}<span class="help">${!it.on && !it.parts.length ? "пустая" : `${bxDur(it.seconds)} · ${it.parts.length} мин · ${bxMB(it.parts.reduce((m, p) => m + p.bytes, 0))}`}</span>`
       : `Ящик ${bxTime(it.end).slice(-8)}<span class="help">${BX_WHY[it.reason] || esc(it.reason)} · минута до · ${bxMB(it.bytes)}</span>`;
     return head + `<div class="li${BX.cur === it.id ? " on" : ""}" data-i="${i}">${what}</div>`;
   }).join("") || '<div class="help">Записей нет.</div>';
@@ -1527,7 +1527,8 @@ function bxView() {
   if (!it) { $("#bx-view").innerHTML = '<div class="help">Выбери запись слева.</div>'; return; }
   const file = it.kind === "rec" ? (it.parts[BX.part] || {}).file : it.file;
   const url = file ? `/api/box/track?file=${encodeURIComponent(file)}&track=${BX.track}` : "";
-  $("#bx-view").innerHTML = `<div style="font-weight:600">${it.kind === "rec" ? "Запись с " + bxTime(it.start) : "Ящик: минута до " + bxTime(it.end)}</div>
+  $("#bx-view").innerHTML = `<div style="display:flex;gap:8px;align-items:center"><span style="font-weight:600">${it.kind === "rec" ? "Запись с " + bxTime(it.start) : "Ящик: минута до " + bxTime(it.end)}</span>
+      <span style="flex:1"></span>${it.on ? "" : `<button class="btn sm" id="bx-del-one" style="color:var(--danger)">Удалить ${it.kind === "rec" ? "эту запись" : "этот ящик"}</button>`}</div>
     ${it.kind === "rec" ? `<div class="bx-parts">${it.parts.map((p, i) => `<button class="btn sm${i === BX.part ? " on" : ""}" data-p="${i}">${p.t} · ${bxDur(p.seconds)}</button>`).join("") || '<span class="help">минут ещё нет</span>'}</div>` : ""}
     <div class="bx-tracks">${Object.entries(BX.data.tracks).map(([k, v]) => `<button class="btn sm${k === BX.track ? " on" : ""}" data-t="${k}">${esc(v)}</button>`).join("")}</div>
     <div class="help">Микрофоны звучат с общей громкостью — их уровни можно сравнивать; остальные дорожки подняты до пика. Переключение дорожки держит позицию.
@@ -1535,6 +1536,15 @@ function bxView() {
     ${file ? `<audio id="bx-audio" controls preload="none" src="${url}"></audio><div><a href="${url}" download="${esc(file.replace(/\//g, "_"))}-${BX.track}.wav">скачать эту дорожку</a></div>` : ""}
     ${file ? bxStrip(it) : ""}`;
   bxStripWire(it);
+  const del = $("#bx-del-one");
+  if (del) del.onclick = async () => {
+    const size = it.kind === "rec" ? it.parts.reduce((m, p) => m + p.bytes, 0) : it.bytes;
+    const what = it.kind === "rec" ? `запись с ${bxTime(it.start)} (${it.parts.length} мин, ${bxMB(size)})` : `ящик ${bxTime(it.end)} (${bxMB(size)})`;
+    if (!confirm(`Удалить ${what}? Это не отменить.`)) return;
+    try { const r = await api("/api/box/delete", { id: it.id }); toast(`Удалено: ${what}`); }
+    catch (e) { toast("ошибка: " + e.message); return; }
+    BX.cur = null; bxLoad();
+  };
   document.querySelectorAll("#bx-view [data-p]").forEach(b => b.onclick = () => { BX.part = +b.dataset.p; bxView(); });
   document.querySelectorAll("#bx-view [data-t]").forEach(b => b.onclick = () => {
     const au = $("#bx-audio"), pos = au ? au.currentTime : 0, playing = au && !au.paused;
@@ -1686,7 +1696,6 @@ $("#bx-open").onclick = () => {
   $("#bx").hidden = false;
   const now = new Date(), pad = n => String(n).padStart(2, "0");
   const loc = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  if (!$("#bx-from").value) { $("#bx-from").value = loc(new Date(now - 86400000)); $("#bx-to").value = loc(now); }
   bxLoad();
   clearInterval(BX.timer);
   BX.timer = setInterval(() => { if (!$("#bx").hidden && BX.data && BX.data.rec && BX.data.rec.on) bxLoad(); }, 5000);
@@ -1694,8 +1703,14 @@ $("#bx-open").onclick = () => {
 $("#bx-close").onclick = () => { $("#bx").hidden = true; clearInterval(BX.timer); const au = $("#bx-audio"); if (au) au.pause(); };
 $("#bx-refresh").onclick = bxLoad;
 $("#bx-rec").onclick = async () => {
-  try { await api("/api/box/rec", { on: !(BX.data.rec || {}).on }); } catch (e) { toast("ошибка: " + e.message); }
-  bxLoad();
+  // at once and once: the button stays pressed until the ear answers; its answer is the new state
+  // (the list took seconds to come back, a second press started another empty recording, 2026-12-05)
+  const b = $("#bx-rec"), on = !(BX.data.rec || {}).on;
+  if (b.disabled) return;
+  b.disabled = true; b.textContent = on ? "запускаю…" : "останавливаю…";
+  try { BX.data.rec = await api("/api/box/rec", { on }); toast(on ? "Запись идёт" : "Запись остановлена"); }
+  catch (e) { toast("ошибка: " + e.message); }
+  b.disabled = false; bxRender(); bxLoad();
 };
 $("#bx-collect").onchange = async e => {
   try { await api("/api/box/collect", { on: e.target.checked }); toast(e.target.checked ? "Автосбор включён" : "Автосбор выключен"); }
@@ -1703,11 +1718,12 @@ $("#bx-collect").onchange = async e => {
   bxLoad();
 };
 $("#bx-del").onclick = async () => {
+  if (!$("#bx-from").value || !$("#bx-to").value) { toast("Задай период: с и по (одну запись удаляют кнопкой у неё)"); return; }
   const t0 = new Date($("#bx-from").value).getTime() / 1000, t1 = new Date($("#bx-to").value).getTime() / 1000;
   if (!(t1 > t0)) { toast("Период: «с» раньше «по»"); return; }
   const dry = await api("/api/box/delete", { from: t0, to: t1, dry: true });
   if (!dry.files) { $("#bx-del-res").textContent = "за этот период записей нет"; return; }
-  if (!confirm(`Удалить ${dry.files} файл(ов), ${bxMB(dry.bytes)}? Это не отменить.`)) return;
+  if (!confirm(`Удалить ВСЕ записи и ящики с ${bxTime(t0)} по ${bxTime(t1)}: ${dry.files} файл(ов), ${bxMB(dry.bytes)}? Это не отменить.`)) return;
   const r = await api("/api/box/delete", { from: t0, to: t1 });
   $("#bx-del-res").textContent = `удалено ${r.files} файл(ов), ${bxMB(r.bytes)}`;
   BX.cur = null; bxLoad();
