@@ -48,7 +48,7 @@ that spends money (paid APIs beyond a normal test), and flashing / rebooting the
 | GoPro kept live over Bluetooth (Open GoPro SDK): starts / restarts its RTMP live stream, follows the eyes' camera switch | `services/gopro` (`~/eva-data/gopro.env`: GOPRO_WIFI_SSID) | `eva-gopro` :8914 /health (host net, D-Bus, apparmor unconfined) | `deploy/linux.sh gopro` |
 | extra speakers (a Raspberry Pi: plays sentences, no mic): `say_at_home` `where`, listeners' / scenarios' «Где сказать» | `services/speaker`, the brain's side `app/core/speakers.py` (`speakers.json`, admin «Динамики») | systemd `eva-speaker` :8086 on that box | `deploy/speaker.sh <ssh host> [alsa device]` |
 | Wi-Fi sensing: ESP32 nodes on the home Wi-Fi measure the channel to each other, the routers and the smart plugs; in which rooms somebody moves and roughly where; the family's phones at home. **Read `docs/WIFI-SENSE.md` before touching it** | `services/wifi-sense` (`sense.py`, `rooms.py`, `floor.py`, `phones.py`; firmware `esp32/`, by cable once, then by air: raise VERSION, `deploy/wifi-sense-fw.sh`) | `eva-wifi-sense` :8915, UDP :8916 (host net; `~/eva-data/wifi-sense`), admin «Датчики», the tablet page `:8908/teach` | `deploy/linux.sh wifi-sense` (never while `/teach` is not idle) |
-| music, media library, films on a DLNA TV (a TV's own remote by its profile: `services/music/renderers/`) | `services/music` | `newalisa-music` :8904 | `deploy/linux.sh music` |
+| music, media library, films on a DLNA TV (a TV's own remote by its profile: `services/music/renderers/`), the TV's YouTube app started by DIAL (`/dlna/youtube`; what to play and the family's linked accounts: `app/core/youtube.py`) | `services/music` | `newalisa-music` :8904 | `deploy/linux.sh music` |
 | print + office->PDF | `services/print` | `eva-print` :8909 (host net, CUPS) | `deploy/linux.sh print` |
 | local router (Qwen3-4B, llama.cpp CUDA) | no source, a prebuilt image | `eva-router` :8906 | `deploy/linux.sh router` |
 | GPU arbiter (router off while photolib indexes) | `services/gpu-arbiter` | `eva-gpu-arbiter` :8907 | `deploy/linux.sh gpu-arbiter` |
@@ -61,7 +61,7 @@ Every logged phrase also goes to `core/listeners.py`. The eyes' events (`service
 `core/watchers.py` (camera scenarios, the same actions as the listeners).
 Telegram -> `brain.py /chat` -> `core/commands.py` first (`@1 text`, `@Name?`, the bot's menu: rules, no Claude;
 `commands.json`, admin «Команды»), then the router for a standard command in plain words (`core/simple.py`:
-wake the PC, weather, alarm, reminder, timer, indexing, the day's calendar, electricity - the voice uses the same), then `chat.py` (Claude).
+wake the PC, weather, alarm, reminder, timer, indexing, the day's calendar, electricity, YouTube on the TV - the voice uses the same), then `chat.py` (Claude).
 
 ## The ear now (2026-11-27) - read before touching it
 

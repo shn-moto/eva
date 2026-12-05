@@ -10,6 +10,9 @@ fills the arguments; this module checks them and acts with the same tools Claude
     photo_indexing   «запусти индексацию», «как идёт индексация»  -> photo_indexing (admins)
     calendar_day     «что у меня завтра», «что в календаре на неделю»  -> skills/calendar day_brief
     power            «сколько потребляем электричества»     -> skills/power brief (adults)
+    youtube_play     «включи на ютубе ...», «новое из моих подписок»  -> core/youtube.py, the TV's YouTube app
+    youtube_stop     «выключи ютуб»
+    youtube_link     «привяжи мой ютуб» (a sure voice or Telegram) / «отвяжи»
 
 A repeat («каждый день», «по будням»), a reminder for someone else, another city's weather: the router
 gives them to Claude. The voice (dialog.local), Telegram's free text (route_text) and Telegram's short
@@ -21,7 +24,8 @@ import re
 from core import router
 from core.util import log
 
-INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing", "calendar_day", "power")
+INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing", "calendar_day", "power",
+           "youtube_play", "youtube_stop", "youtube_link")
 TEXT_MAX = 200               # longer Telegram text is a conversation, never a standard command
 
 
@@ -121,6 +125,8 @@ def run(intent, r, person, ask=False):
             return "Про электричество рассказываю взрослым.", None
         out = power.brief()
         return out, ("power_devices", {}, out)
+    if intent.startswith("youtube_"):
+        return _youtube(intent, r, person)
     if intent == "photo_indexing":
         from skills import photos
         action = r.get("action") if r.get("action") in ("start", "status", "stop") else "status"
@@ -158,6 +164,46 @@ def run(intent, r, person, ask=False):
         out = calendar.add(args, person)
         return (ok if out.startswith("Добавила") else out), ("calendar_add", args, out)
     raise ValueError(f"not a standard command: {intent}")
+
+
+def _youtube(intent, r, person):
+    """YouTube on the TV (todo 3). Its failures are answers, never Claude's: nothing there to reason about.
+    Started aloud, the TV shows it - no word on success (as music, 2026-11-26); in Telegram she says what."""
+    from core import youtube
+    try:
+        if intent == "youtube_stop":
+            out = youtube.stop()
+            return ("" if person.channel == "voice" else out), ("youtube_stop", {}, out)
+        if intent == "youtube_link":
+            if r.get("action") == "stop":
+                if not person.known or person.guessed:
+                    return "Не узнала голос: отвязываю ютуб по знакомому голосу.", None
+                out = youtube.unlink(person)
+                return out, ("youtube_unlink", {}, out)
+            if not person.known or person.guessed:
+                # an account is tied to a voice: a guess may be the sister (todo 2, 2026-12-05)
+                return "Не уверена, чей это голос, - ютуб привязываю к знакомому голосу. Скажи ещё раз чуть дольше.", None
+            from skills.home import notify
+            if person.channel == "voice":
+                send_code = lambda text: notify(person, text)
+
+                def tell(text):
+                    if not notify(person, text):
+                        import dialog
+                        dialog.VOICE.say(text)
+            else:
+                send_code, tell = (lambda text: False), (lambda text: notify(person, text))
+            out = youtube.link(person, send_code, tell)
+            return out, ("youtube_link", {}, out)
+        feed = r.get("feed") if r.get("feed") in ("search", "subscriptions", "liked", "playlist") else "search"
+        inp = {"feed": feed, "query": (r.get("query") or "").strip()}
+        out, result = youtube.play(feed, inp["query"], person)
+        return ("" if person.channel == "voice" else out), ("youtube_play", inp, result)
+    except youtube.NotReady as e:
+        return str(e), None
+    except (OSError, ValueError) as e:
+        log(f"simple: {intent}: {e!r}")
+        return f"С ютубом не вышло: {str(e)[:120]}", None
 
 
 # the standard commands Telegram's free text may take without Claude (the voice has the whole catalog)

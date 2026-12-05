@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from xml.sax.saxutils import escape
@@ -1071,6 +1072,73 @@ def watch():
                 S.update(queue=[], state="idle")
 
 
+# ---- YouTube on the TV: its own app, started by DIAL (todo 3, 2026-12-05) ----
+# The TV (Vestel MB120) lists «YouTube» among its DIAL apps; a POST of "v=<id>" to it starts the app on
+# that video (the way a phone's «cast» does), "list=<id>" plays a playlist. The app is the TV's: its own
+# player, remote and accounts - nothing decoded here. The brain (core/youtube.py) finds what to play.
+YT = {"v": None, "list": None, "title": None, "at": None, "run": None}
+
+
+def _dial_apps():
+    r = S.get("renderer") or _renderer()
+    base = facts(r).get("dial_apps") or ""
+    if not base:
+        _facts.pop(r, None)
+        raise ValueError("телевизор не отвечает по DIAL - он включён?")
+    return base.rstrip("/") + "/"
+
+
+def youtube(v=None, lst=None, t=None, title=None):
+    """The TV's YouTube app on this video (or playlist; nothing - the app's home). A film of ours on the TV
+    is stopped first."""
+    base = _dial_apps()
+    if S.get("renderer") and S.get("queue"):
+        try:
+            control("stop")
+            time.sleep(2.5)      # its after_stop (Back, a second later) must not land in the YouTube app
+        except (OSError, ValueError) as e:
+            err(f"youtube: the film did not stop: {e}")
+    body = urllib.parse.urlencode({k: x for k, x in (("v", v), ("list", lst), ("t", t)) if x})
+    req = urllib.request.Request(base + "YouTube", data=body.encode() or b"", method="POST",
+                                 headers={"Content-Type": 'text/plain; charset="utf-8"'})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            run = resp.headers.get("Location")
+            code = resp.status
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"телевизор не запустил YouTube (DIAL {e.code})") from None
+    YT.update(v=v, list=lst, title=title, at=time.time(), run=run)
+    err(f"youtube: {code} v={v} list={lst} {title or ''} run={run}")
+    return {"ok": True, "run": run}
+
+
+def youtube_state():
+    """The TV's word on its YouTube app: running / stopped / hidden, and what we started last."""
+    try:
+        x = urllib.request.urlopen(_dial_apps() + "YouTube", timeout=5).read().decode(errors="replace")
+        m = re.search(r"<state>(.*?)</state>", x)
+        st = m.group(1).strip() if m else "?"
+    except (OSError, ValueError) as e:
+        st = f"unreachable: {e}"
+    return dict(YT, state=st)
+
+
+def youtube_stop():
+    """The app closed by DIAL (its run instance, else the app's /run); the TV goes back to where it was."""
+    base = _dial_apps()
+    for url in [u for u in (YT.get("run"), base + "YouTube/run") if u]:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, method="DELETE"), timeout=8) as resp:
+                err(f"youtube stop: {resp.status} {url}")
+                YT.update(v=None, list=None, title=None, run=None)
+                return {"ok": True}
+        except urllib.error.HTTPError as e:
+            err(f"youtube stop: {e.code} {url}")
+        except OSError as e:
+            err(f"youtube stop: {e} {url}")
+    return {"ok": False, "error": "телевизор не закрыл YouTube"}
+
+
 def route(h, path, q):
     """music_server's GET for /video/* and /dlna/*. -> True if handled."""
     try:
@@ -1114,6 +1182,12 @@ def route(h, path, q):
                                                          for k, v in f.items()}}) or True
         if path == "/dlna/key":
             return h._json(200, {"ok": tv_key(q.get("name", ""), q.get("renderer") or None)}) or True
+        if path == "/dlna/youtube":
+            return h._json(200, youtube(q.get("v"), q.get("list"), q.get("t"), q.get("title"))) or True
+        if path == "/dlna/youtube/state":
+            return h._json(200, youtube_state()) or True
+        if path == "/dlna/youtube/stop":
+            return h._json(200, youtube_stop()) or True
     except (ValueError, OSError, KeyError) as e:
         err(f"{path} {q}: {e!r}")
         return h._json(400, {"error": str(e)[:300]}) or True

@@ -58,6 +58,9 @@ INTENTS = {
     "calendar_day": "что запланировано в календаре (будильники, напоминания, дела, дни рождения): args.day - today, tomorrow (без уточнения - tomorrow), week",
     "power": "электричество дома: сколько потребляем сейчас, за сегодня, за месяц, сколько стоит. Про одно устройство, за прошлый период, график - claude",
     "photo_indexing": "индексация фотоархива: args.action - start (запусти, начни), status (как идёт, сколько осталось), stop (останови)",
+    "youtube_play": "включить на ютубе (YouTube) на телевизоре, только если сказано «ютуб»: args.feed - search (найти по запросу, args.query - что искать), subscriptions (новое из моих подписок), liked (понравившиеся, лайки), playlist (мой плейлист, args.query - его название)",
+    "youtube_stop": "выключить / закрыть ютуб на телевизоре",
+    "youtube_link": "привязать свой аккаунт ютуба к голосу (args.action start) или отвязать (args.action stop)",
     "print_screen": "распечатать то, что УЖЕ на экране, без описания что это: «распечатай это», «напечатай эту картинку / это фото / раскраску», «распечатай» без уточнения. Если сказано, что печатать, и это не «это» (список покупок, рецепт, фото с моря, отчёт) - claude",
 }
 
@@ -72,6 +75,7 @@ SCHEMA = {
         # query first every library_find lost its title (2026-12-04, since 11-27 at least).
         # Keep the examples' key order the same as this one.
         "lib": {"type": "string", "enum": ["video", "music"]},
+        "feed": {"type": "string", "enum": ["search", "subscriptions", "liked", "playlist"]},
         "query": {"type": "string"},
         "time": {"type": "string"},
         "minutes": {"type": "integer"},
@@ -173,6 +177,14 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "распечатай отчёт по электричеству" -> {"to_eva":true,"intent":"claude"}
 "ева включи комп" -> {"to_eva":true,"intent":"device_wake","query":"комп"}
 "включи компьютер пожалуйста" -> {"to_eva":true,"intent":"device_wake","query":"компьютер"}
+"ева включи на ютубе как собрать кубик рубика" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"как собрать кубик рубика"}
+"включи на ютюбе квин" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"Queen"}
+"ева включи новое из моих подписок на ютубе" -> {"to_eva":true,"intent":"youtube_play","feed":"subscriptions"}
+"включи мои лайки на ютубе" -> {"to_eva":true,"intent":"youtube_play","feed":"liked"}
+"ева включи на ютубе мой плейлист для тренировки" -> {"to_eva":true,"intent":"youtube_play","feed":"playlist","query":"для тренировки"}
+"ева выключи ютуб" -> {"to_eva":true,"intent":"youtube_stop"}
+"ева привяжи мой ютуб" -> {"to_eva":true,"intent":"youtube_link","action":"start"}
+"отвяжи мой аккаунт ютуба" -> {"to_eva":true,"intent":"youtube_link","action":"stop"}
 "ева станет там" -> {"to_eva":true,"intent":"unclear"}
 Без имени и вне разговора:
 "мам почему у меня такая книга" -> {"to_eva":false,"intent":"ignore"}
