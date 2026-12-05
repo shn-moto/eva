@@ -53,7 +53,9 @@ def move(t, a, lo, hi):
     x = a[i:j]
     n = max(2, (j - i) // 6)
     edges = np.linspace(0, len(x), n + 1).astype(int)
-    g = np.array([x[p:q].mean(0) for p, q in zip(edges[:-1], edges[1:])])
+    # the groups' means in one call, not a mean per group in Python: this was a third of the service's CPU
+    # (py-spy, 2026-12-05: room_watch asks every link's two windows ten times a second)
+    g = np.add.reduceat(x, edges[:-1], axis=0, dtype=np.float64) / np.diff(edges)[:, None]
     noise = np.abs(np.diff(x, axis=0)).mean() / np.sqrt(max(1.0, len(x) / n))
     return float(np.log(max(g.std(0).mean(), 1e-6) / max(noise, 1e-6)))
 

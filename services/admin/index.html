@@ -493,7 +493,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <label class="tog" title="Линии между платами и роутерами, по которым меряется канал"><input type="checkbox" id="ws-lines"> линии</label>
       <label class="tog" title="Перетаскивать платы, мебель и опорные места"><input type="checkbox" id="ws-edit"> править план</label>
       <select id="ws-spot" title="Место, которое доучить"></select>
-      <button class="btn" id="ws-on" title="Wi-Fi датчики целиком: выключено — датчики молчат в эфире, хаб не пингует розетки и роутеры, комнаты не считаются (телефоны и журнал сети остаются)">…</button>
+      <select id="ws-mode" title="Wi-Fi датчики целиком. Выключены — датчики молчат в эфире, хаб не пингует розетки и роутеры, комнаты не считаются (телефоны и журнал сети работают всегда). «Когда дома никого» — включаются, только пока дома нет ни одного телефона семьи"><option value="on">датчики: всегда</option><option value="away">датчики: когда дома никого</option><option value="off">датчики: выключены</option></select>
       <a class="btn" href="/teach" target="_blank" title="Страница для планшета: встань в точку, нажми на неё на плане и двигайся">Обучать с планшета</a>
       <button class="btn" id="ws-rec" style="display:none" title="Ходи по этой комнате полторы минуты: запомнится, какие линии от этого шевелятся">Я тут, запомни</button>
       <button class="btn" id="ws-add" style="display:none" title="Новое место на плане">+ место</button>
@@ -2356,29 +2356,30 @@ function wsNodesPaint() {
     const cur = WS.nodes.find(n => n.mac === d.dataset.mac), v = prompt("Название узла (комната, место):", cur.name || "");
     if (v === null) return; try { await api("/api/sense/nodes", { mac: cur.mac, name: v }); WS.nodes = await api("/api/sense/nodes"); } catch (e) { toast(e.message); } });
 }
-// sensing on / off (sense.py /switch, 2026-12-05): off - the nodes go silent within ~10 s, nothing is measured
-function wsOnPaint(on) {
-  WS.on = on; const b = $("#ws-on");
-  b.textContent = on ? "Выключить датчики" : "Включить датчики"; b.classList.toggle("primary", !on);
-  $("#ws-sub").textContent = on ? "Wi-Fi: где человек в комнате" : "выключены: датчики молчат, комнаты не считаются";
+// sensing mode (sense.py /switch, 2026-12-05): on / away - only while no family phone is at home / off
+function wsOnPaint(r) {
+  WS.sw = r; $("#ws-mode").value = r.mode;
+  $("#ws-sub").textContent = r.on ? (r.mode === "away" ? "работают: дома нет ни одного телефона" : "Wi-Fi: где человек в комнате")
+    : r.mode === "away" ? "ждут, пока дома никого" + (r.home && r.home.length ? " (дома: " + r.home.join(", ") + ")" : "") : "выключены: датчики молчат, комнаты не считаются";
 }
-$("#ws-on").onclick = async () => {
-  const on = !WS.on;
-  if (!on && !confirm("Выключить Wi-Fi датчики? Датчики перестанут слать и мерить (через ~10 с), хаб перестанет пинговать розетки и роутеры. Телефоны и журнал сети продолжат работать.")) return;
-  try { wsOnPaint((await api("/api/sense/switch", { on })).on); toast(on ? "Датчики включены: линиям нужна минута, чтобы найти свой ноль" : "Датчики выключены"); } catch (e) { toast(e.message); }
+$("#ws-mode").onchange = async () => {
+  const mode = $("#ws-mode").value;
+  try { wsOnPaint(await api("/api/sense/switch", { mode })); wsPoll();         // the side panel at once, not at the next slow poll
+    toast(mode === "on" ? "Датчики включены: линиям нужна минута, чтобы найти свой ноль" : mode === "off" ? "Датчики выключены: замолчат в течение 10 с" : "Датчики включатся, только пока дома нет ни одного телефона");
+  } catch (e) { toast(e.message); if (WS.sw) $("#ws-mode").value = WS.sw.mode; }
 };
 async function wsPoll() {
   clearTimeout(WS.timer);
   if ($("#ws").hidden) return;
-  try { const r = await api("/api/sense/position" + ($("#ws-truth").checked ? "?truth=1" : "")); if (r.off != null && WS.on !== !r.off) wsOnPaint(!r.off);
-    if (r.off) { $("#ws-side").innerHTML = '<div class="help" style="padding:12px">Датчики выключены. Включить — кнопка «Включить датчики» сверху.</div><div id="ws-nodes"></div><div id="ws-phones"></div>'; wsNodesPaint(); wsPhonesPaint(); WS.timer = setTimeout(wsPoll, 2000); return; }
+  try { const r = await api("/api/sense/position" + ($("#ws-truth").checked ? "?truth=1" : "")); if (r.mode && (!WS.sw || WS.sw.mode !== r.mode || WS.sw.on !== !r.off || String(WS.sw.home) !== String(r.home))) wsOnPaint({ mode: r.mode, on: !r.off, home: r.home });
+    if (r.off) { $("#ws-side").innerHTML = `<div class="help" style="padding:12px">${r.mode === "away" ? "Датчики ждут, пока дома никого: включатся сами, когда пропадут все телефоны семьи." : "Датчики выключены."} Режим — список сверху.</div><div id="ws-nodes"></div><div id="ws-phones"></div>`; wsNodesPaint(); wsPhonesPaint(); WS.timer = setTimeout(wsPoll, 2000); return; }
     if (!WS.drag) { wsPaint(r); wsNodesPaint(); wsPhonesPaint(); if (!$("#ws-3d").checked || $("#ws-edit").checked) document.querySelectorAll("#ws-map [data-i]").forEach(g => { const i = WS.plan.items[g.dataset.i]; if (i) g.style.display = i.kind === "node" && wsOff(i.id) ? "none" : ""; }); } }
   catch (e) { $("#ws-side").innerHTML = `<div class="help" style="color:var(--danger)">${esc(e.message)}</div>`; }
   WS.timer = setTimeout(wsPoll, 200);
 }
 $("#ws-open").onclick = async () => {
   $("#ws").hidden = false;
-  api("/api/sense/switch").then(r => wsOnPaint(r.on)).catch(() => {});
+  api("/api/sense/switch").then(wsOnPaint).catch(() => {});
   try { WS.plan = await api("/api/sense/plan"); WS.home = await api("/api/sense/home").catch(() => null); WS.nodes = await api("/api/sense/nodes").catch(() => null); WS.trail = []; WS.errs = []; WS.pos = null; wsRender(); wsNodes(); wsPoll(); } catch (e) { toast(e.message); }
 };
 $("#ws-close").onclick = () => { $("#ws").hidden = true; clearTimeout(WS.timer); if (WS.t3) { WS.t3.stop(); WS.t3 = null; } };

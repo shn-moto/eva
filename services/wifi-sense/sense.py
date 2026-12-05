@@ -3,7 +3,8 @@
 the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a recording asks for it.
 
     GET  /health                        frames a second, the nodes, the recording going on
-    GET/POST /switch {"on"}             sensing on / off (admin «Датчики»): off - no pings, no rooms, the nodes stop sending
+    GET/POST /switch {"mode": on | away | off}   sensing on, only while no family phone is at home, off (admin «Датчики»);
+                                        off - no pings, no rooms, the nodes stop sending
     GET  /node/hello, /node/firmware/<board>.bin     for the nodes: their number and settings, the new firmware
     GET  /nodes; POST /nodes {"mac", "name"?, "cmd"? wifi | restart | scan, "ssid"?}   the nodes as they are; a name; its
                                         setup page; what it hears of the saved networks; the network it joins
@@ -65,19 +66,55 @@ REC = {"on": False}
 # Sensing on / off (the user, 2026-12-05: a button on «Датчики»). Off: measurements dropped, no pings of the
 # plugs and routers, no rooms; the nodes are told by their hello (firmware v9) to stop their ESP-NOW beacons
 # and measurements - the 2.4 GHz air is free again. The phones and the network journal go on (cheap, separate).
+# Modes (the user, same evening): "on", "off", "away" - on only while none of the family's phones is at home
+# (phones.py): the home empty, motion in it is news. ON["on"] is what the mode means now.
 SWITCH = os.path.join(DATA, "switch.json")
+MODES = ("on", "away", "off")
 
 
 def _switch_load():
     try:
         with open(SWITCH, encoding="utf-8") as f:
             d = json.load(f)
-        return {"on": bool(d.get("on", True)), "since": float(d.get("since") or time.time())}
+        mode = d.get("mode") if d.get("mode") in MODES else ("on" if d.get("on", True) else "off")
     except (OSError, ValueError):
-        return {"on": True, "since": time.time()}
+        mode = "on"
+    return {"mode": mode, "on": mode != "off", "since": time.time(), "home": []}
 
 
 ON = _switch_load()
+
+
+def at_home():
+    """The family's phones at home now (names); only phones introduced on /phone count."""
+    with phones.LOCK:
+        return sorted(n for n, p in phones.P.items() if p.get("home") and (p.get("ips") or p.get("macs")))
+
+
+def _switch_apply(why=""):
+    """Sensing as the mode says now. Never off under a recording or the tablet's teaching (they need it)."""
+    home = at_home()
+    on = ON["mode"] == "on" or (ON["mode"] == "away" and not home)
+    ON["home"] = home
+    if on == ON["on"] or (not on and (REC.get("busy") or TEACH["phase"] != "idle")):
+        return
+    ON.update(on=on, since=time.time())
+    if not on:
+        with LOCK:
+            LINKS.clear()                          # back on, every link finds its floor anew (600 frames)
+        POS["room"] = {}
+        STATE["rate"] = 0                          # the receiver counts no frames while off: not the last rate for ever
+    print(time.strftime("%H:%M:%S"), "sensing", "on" if on else "off", f"({ON['mode']}{why})", flush=True)
+
+
+def switch_watch():
+    """The mode "away" follows the phones; checked every 10 s."""
+    while True:
+        try:
+            _switch_apply(", at home: " + ", ".join(ON["home"]) if ON["home"] else "")
+        except Exception as e:
+            print(time.strftime("%H:%M:%S"), "switch:", e, flush=True)
+        time.sleep(10)
 
 
 def conf():
@@ -92,6 +129,7 @@ NODES = {}                                        # id -> what the node said of 
 NFILE = os.path.join(DATA, "nodes.json")          # mac -> {"id", "name", "board"}
 HEAD = struct.Struct("<4sBBBBII")
 REC_N = 57
+RAW = 420                                         # frames of a link kept for its numbers (~10 s at 40/s)
 
 
 def nodes_file():
@@ -115,7 +153,9 @@ class Live:
         self.b, self.motion, self.ratios = rooms.Bend(), 0.0, collections.deque(maxlen=60)
         self.seen = 0
         self.times, self.rssi = collections.deque(maxlen=200), -127.0
-        self.raw = collections.deque(maxlen=420)      # (t, the normalised shape), for the position
+        # the normalised shapes of the last RAW frames, a ring of numpy arrays: a deque of (t, shape) was made
+        # into arrays anew for every link ten times a second - half of the service's CPU (py-spy, 2026-12-05)
+        self.rt, self.rv, self.rn = np.zeros(RAW), None, 0
 
     def add(self, t, rssi, a):
         a = a.astype(np.float32)
@@ -125,25 +165,37 @@ class Live:
         if m < 1:
             return
         x = a / m
-        self.raw.append((t, x))
+        if self.rv is None:
+            self.rv = np.zeros((RAW, len(x)), np.float32)
+        k = self.rn % RAW
+        self.rt[k], self.rv[k] = t, x
+        self.rn += 1
         r = self.b.add(x)
         self.seen += 1
         if self.seen >= 600:                       # the floor is not found yet after a restart: everything looked a burst
             self.ratios.append((t, r))
             self.motion += .15 * (r - self.motion)
 
+    def recent(self, span, now):
+        """(times, shapes) of the frames of the last `span` s, in the order they came."""
+        n = min(self.rn, RAW)
+        if not n:
+            return np.zeros(0), np.zeros((0, 0), np.float32)
+        idx = np.arange(self.rn - n, self.rn) % RAW
+        idx = idx[now - self.rt[idx] < span]
+        return self.rt[idx], self.rv[idx]
+
     def numbers(self, now):
         r = [r for t, r in self.ratios if now - t < rooms.FLASH]
-        x = [(t, v) for t, v in self.raw if now - t < rooms.W]
-        if len(x) < 8:
+        t, v = self.recent(rooms.W, now)
+        if len(t) < 8:
             return [np.nan] * 3
-        t, v = np.array([t for t, _ in x]), np.array([v for _, v in x])
         return rooms.numbers(float(np.mean(r)) if len(r) >= 2 else 0, rooms.move(t, v, now - rooms.FAST, now), rooms.move(t, v, now - rooms.W, now))
 
     def shape(self, now):
         """The mean shape of the last second, None - too few frames."""
-        x = [v for t, v in self.raw if now - t < position.W]
-        return np.mean(x, 0) if len(x) >= position.MIN_FRAMES else None
+        _, v = self.recent(position.W, now)
+        return v.mean(0) if len(v) >= position.MIN_FRAMES else None
 
     def view(self, now):
         n = sum(1 for t in self.times if now - t < 2)
@@ -260,9 +312,9 @@ def run(label, seconds, delay, do_teach, camera, place=None, path=None, lead=0):
     with LOCK:
         now, data, quiet = time.time(), {}, {}
         for k, v in LINKS.items() if lead else ():     # the seconds before: the windows and the floor need no warming up
-            x = [(t, s) for t, s in v.raw if now - t < lead]
-            if x and v.b.seen >= 600:
-                data[k] = ([t for t, _ in x], [round(v.rssi)] * len(x), [s * 60 for _, s in x])
+            ts, ss = v.recent(lead, now)
+            if len(ts) and v.b.seen >= 600:
+                data[k] = (list(ts), [round(v.rssi)] * len(ts), [s * 60 for s in ss])
                 quiet[k] = v.b.quiet
         REC.update(on=True, label=label, start=now, seconds=seconds, data=data, quiet=quiet, poses=0, people=0, teach_error=None, cancel=False)
     th = threading.Thread(target=lambda: res.extend(teach(camera, stop)), daemon=True) if do_teach else None
@@ -314,26 +366,24 @@ def health():
 
 @app.get("/switch")
 def switch_get():
+    ON["home"] = at_home()
     return ON
 
 
 @app.post("/switch")
 async def switch_post(request: Request):
-    on = bool((await request.json()).get("on"))
-    if not on and (REC.get("busy") or TEACH["phase"] != "idle"):
+    b = await request.json()
+    mode = b.get("mode") if b.get("mode") in MODES else ("on" if b.get("on") else "off") if "on" in b else None
+    if not mode:
+        raise HTTPException(400, "mode: on | away | off")
+    if mode != "on" and (REC.get("busy") or TEACH["phase"] != "idle"):
         raise HTTPException(409, "идёт запись или обучение — сначала закончи их")
-    if on != ON["on"]:
-        ON.update(on=on, since=time.time())
-        tmp = SWITCH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(ON, f)
-        os.replace(tmp, SWITCH)
-        if not on:
-            with LOCK:
-                LINKS.clear()                      # back on, every link finds its floor anew (600 frames)
-            POS["room"] = {}
-            STATE["rate"] = 0                      # the receiver counts no frames while off: not the last rate for ever
-        print(time.strftime("%H:%M:%S"), "sensing", "on" if on else "off", flush=True)
+    ON["mode"] = mode
+    tmp = SWITCH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"mode": mode}, f)
+    os.replace(tmp, SWITCH)
+    _switch_apply(" - set on the page")
     return ON
 
 
@@ -680,7 +730,7 @@ async def teach_start(request: Request):
                 break
             await asyncio.sleep(.1)
     if not ON["on"]:
-        raise HTTPException(409, "датчики выключены — включи их на странице «Датчики»")
+        raise HTTPException(409, "датчики выключены — включи их на странице «Датчики» (режим «всегда»)")
     if REC.get("busy") or TEACH["phase"] != "idle":
         raise HTTPException(409, "уже идёт запись")
     place = place_of(x, y)
@@ -900,7 +950,7 @@ def position_get(truth: int = 0):
     with LOCK:
         shapes = {k: v.shape(now) for k, v in LINKS.items()}
         links = {k: {"motion": round(v.motion, 1), "rate": v.view(now)["rate"]} for k, v in LINKS.items() if v.times and now - v.times[-1] < 3}
-    out = {"t": now, "off": not ON["on"], "room": POS["room"], "rooms": report(links) if POS["rooms"] else None, "links": links, "model": POS["report"], "busy": POS["busy"], "error": POS["error"] or STATE["error"]}
+    out = {"t": now, "off": not ON["on"], "mode": ON["mode"], "home": ON["home"], "room": POS["room"], "rooms": report(links) if POS["rooms"] else None, "links": links, "model": POS["report"], "busy": POS["busy"], "error": POS["error"] or STATE["error"]}
     if POS["model"]:
         g = POS["model"].guess({k: v for k, v in shapes.items() if v is not None})
         out["guess"] = g
@@ -960,6 +1010,7 @@ def room_watch():
 threading.Thread(target=room_watch, daemon=True).start()
 
 threading.Thread(target=phones.watch, daemon=True).start()
+threading.Thread(target=switch_watch, daemon=True).start()
 threading.Thread(target=netwatch.watch, args=(conf, lambda: [dict(NODES.get(v["id"], {}), id=v["id"], name=v["name"]) for v in nodes_file().values()]), daemon=True).start()
 threading.Thread(target=receiver, daemon=True).start()
 threading.Thread(target=pinger, daemon=True).start()
