@@ -90,12 +90,8 @@ def _sound(base, info=None):
     the speech emotion with its probabilities, and the kinds of sound that stood out - shown
     in the log so it can be told by ear whether they are any good (user, 2026-11-26)."""
     if info is None:
-        p = base and _path(base, ".json")
-        if not p:
-            return None
-        try:
-            info = json.load(open(p, encoding="utf-8"))
-        except (OSError, ValueError):
+        info = _info(base)
+        if info is None:
             return None
     s = info.get("sound") or {}
     emo = s.get("emotion") or {}
@@ -105,14 +101,36 @@ def _sound(base, info=None):
     return {"emo": emo.get("label"), "score": emo.get("score"), "probs": emo.get("probs"), "kinds": kinds}
 
 
-def _info(base):
-    p = base and _path(base, ".json")
-    if not p:
-        return None
+# Every clip's json is read through this cache, keyed by the file's mtime (a clip's json changes rarely:
+# a correction, the emotion a second later). A day holds up to ~3000 clips and the journal, «Направление»
+# and the black box read them all on every load - from the disk each time before (2026-12-05: the page
+# slowed down as the days filled; 0.8-1.2 s a day's journal, 3.8 s the black box).
+_JSON = {}
+JSON_CACHE_MAX = 20000          # ~2-4 KB each: tens of MB at most
+
+
+def _clip_info(p):
     try:
-        return json.load(open(p, encoding="utf-8"))
+        mt = os.path.getmtime(p)
+    except OSError:
+        return None
+    hit = _JSON.get(p)
+    if hit and hit[0] == mt:
+        return hit[1]
+    try:
+        info = json.load(open(p, encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if len(_JSON) >= JSON_CACHE_MAX:
+        for k in list(_JSON)[:JSON_CACHE_MAX // 4]:     # the oldest quarter (insertion order)
+            del _JSON[k]
+    _JSON[p] = (mt, info)
+    return info
+
+
+def _info(base):
+    p = base and _path(base, ".json")
+    return _clip_info(p) if p else None
 
 
 def _voice(info, frag=""):
@@ -197,7 +215,7 @@ def _who(info):
 def _heard(day, linked):
     """STT-log clips of the day that no phrase in the memory points to (guests,
     the TV, children's chatter, phrases not to her)."""
-    out = []
+    out, seen = [], set()
     for root in (LOG_DIR, KEEP_DIR):
         d = os.path.join(root, day)
         if not os.path.isdir(d):
@@ -206,12 +224,14 @@ def _heard(day, linked):
             if not fn.endswith(".json") or "-raw" in fn:
                 continue
             base = f"{day}/{fn[:-5]}"
-            if base in linked or any(x["audio"] == base for x in out):
+            # a set: the list was searched for every file - ~3000 x 3000 comparisons a day (2026-12-05)
+            if base in linked or base in seen:
                 continue
-            try:
-                info = json.load(open(os.path.join(d, fn), encoding="utf-8"))
-            except (OSError, ValueError):
+            info = _clip_info(os.path.join(d, fn))
+            if info is None:
                 continue
+            info = dict(info)             # the cache's own dict is never changed: "who" is set below
+            seen.add(base)
             if not (info.get("text") or "").strip():
                 continue                  # noise the STT made nothing of
             if info.get("joined_into"):
@@ -738,16 +758,6 @@ def null_state():
         return {}
 
 
-def _info(base):
-    p = _path(base, ".json")
-    if not p:
-        return None
-    try:
-        return json.load(open(p, encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 @app.get("/api/clip")
 def clip(audio: str):
     base, _ = _clip(audio)
@@ -771,7 +781,7 @@ def room(d: str):
                 " AND (ts AT TIME ZONE current_setting('TimeZone'))::date = %s", (d,)):
             base, frag = _clip(audio)
             who[(base, frag)] = (speaker, text)
-    out = []
+    out, seen = [], set()
     for root in (LOG_DIR, KEEP_DIR):
         dd = os.path.join(root, d)
         if not os.path.isdir(dd):
@@ -780,11 +790,11 @@ def room(d: str):
             if not fn.endswith(".json") or fn == "admin-settings.json":
                 continue
             base = f"{d}/{fn[:-5]}"
-            if any(x["audio"] == base for x in out):
+            if base in seen:
                 continue
-            try:
-                info = json.load(open(os.path.join(dd, fn), encoding="utf-8"))
-            except (OSError, ValueError):
+            seen.add(base)
+            info = _clip_info(os.path.join(dd, fn))
+            if info is None:
                 continue
             doa = info.get("doa") or {}
             parts = info.get("parts") or []
@@ -1204,7 +1214,7 @@ def _ear(path, body=None):
 # a day's clips listed once per change of its folder, each clip's json read once per change of the file:
 # the page listed and parsed the whole day's folder (~2800 files) again for every recording and box -
 # 3.8 s a load, the record button looked dead and was pressed twice (2026-12-05 13:40)
-_DAYS, _INFOS = {}, {}
+_DAYS = {}
 
 
 def _day_clips(day):
@@ -1226,21 +1236,6 @@ def _day_clips(day):
     clips.sort()
     _DAYS[day] = (mt, clips)
     return clips
-
-
-def _clip_info(p):
-    try:
-        mt = os.path.getmtime(p)
-        hit = _INFOS.get(p)
-        if hit and hit[0] == mt:
-            return hit[1]
-        info = json.load(open(p, encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if len(_INFOS) > 5000:
-        _INFOS.clear()
-    _INFOS[p] = (mt, info)
-    return info
 
 
 def _phrases_in(t0, t1):
