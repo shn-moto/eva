@@ -430,7 +430,8 @@ async def networks_post(request: Request):
 def node_firmware(board: str):
     from fastapi.responses import FileResponse
     p = os.path.join(DATA, "fw", f"{board}.bin")
-    if not re.fullmatch(r"[a-z]{2,12}", board) or not os.path.exists(p):
+    # digits too: "s3" was refused (404) and the S3 nodes never updated by air (2026-12-05, v9)
+    if not re.fullmatch(r"[a-z0-9]{2,12}", board) or not os.path.exists(p):
         raise HTTPException(404, "no firmware")
     return FileResponse(p, media_type="application/octet-stream")
 
