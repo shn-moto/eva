@@ -78,6 +78,7 @@ DEFAULTS = {
     "print": "http://{hub}:8909",          # files sent in Telegram + the printer (services/print)
     "eyes": "http://{hub}:8913",           # the cameras: motion, faces, journal (services/eyes)
     "admin": "http://{hub}:8908",          # the admin page; its /pult is the film's remote for a phone
+    "sense": "http://{hub}:8915",          # Wi-Fi sensing; its /home is the home's plan (the vacuum's rooms)
 }
 
 

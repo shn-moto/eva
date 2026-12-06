@@ -11,12 +11,20 @@ The private profile:
                          "кухня": [[...], [...]]},           coordinates (cm), up to 5 per room
                "names": {"гостиная": "зал"}}                 what else a room is called
 
-Robots without room segments (the first Roborock) clean a room as zones; the corners are read off
-Valetudo's map (its zone editor shows them). The voice (router intent vacuum), Telegram (commands.json
+Rooms and places come from the home's plan (2026-12-06): the admin page «Пылесос» keeps
+/var/lib/eva/vacuum.json - {"places": [{"name": "стол", "room": "зал", "x", "y", "r"}], "areas": [{"name":
+"кухня", "poly": [[x, y], ...]}], "align": the manual fit, "names": {"гостиная": "зал"}} in plan metres; the
+rooms of the plan itself (wifi-sense /home) count too. «пропылесось вокруг стола в зале» = a square round the
+place, «убери зал» = the room's outline cut into rectangles (core/vacmap.py) - all local, no paid API.
+The robot's map moves with its dock: watch() lays every new map on the plan by itself (vacuum-align.json).
+Without a plan fit the profile's zones above (corners read off Valetudo's zone editor) still work. The voice (router intent vacuum), Telegram (commands.json
 action "vacuum") and Claude (tool vacuum) all come here; each answer is one short line, the robot
 itself speaks too."""
 import json
+import os
 import re
+import threading
+import time
 import urllib.request
 
 from core import profile
@@ -108,6 +116,188 @@ def _zone_body(rects):
     return {"action": "clean", "zones": zones, "iterations": 1}
 
 
+PAGE = "/var/lib/eva/vacuum.json"          # the admin page's places, areas, manual fit
+AUTO = "/var/lib/eva/vacuum-align.json"    # the fit found by watch()
+GOOD = profile.tune("vacuum.good_fit", 0.55)   # share of the robot's walls on the plan's walls to trust a fit
+_cache = {}
+
+
+def _jread(path, default):
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return default
+    hit = _cache.get(path)
+    if hit and hit[0] == mt:
+        return hit[1]
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return default
+    _cache[path] = (mt, v)
+    return v
+
+
+def page():
+    return _jread(PAGE, {})
+
+
+def home():
+    """The home's plan (wifi-sense /home), kept 10 minutes."""
+    hit = _cache.get("home")
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    try:
+        with urllib.request.urlopen(profile.service("sense") + "/home", timeout=5) as r:
+            h = json.loads(r.read())
+    except Exception as e:
+        log(f"vacuum: no plan: {e}")
+        return hit[1] if hit else None
+    _cache["home"] = (time.time(), h)
+    return h
+
+
+def align():
+    """The fit robot <- plan in use: the newer of the manual one (page) and the found one (watch)."""
+    man, auto = page().get("align"), _jread(AUTO, {})
+    if auto.get("align") and auto.get("on_walls", 0) >= GOOD and (not man or auto.get("at", 0) > man.get("at", 0)):
+        return auto["align"]
+    return man if man and man.get("m") else None
+
+
+def _stem_hit(words, name):
+    """Every word of the name said, by its start: «зале» / «зал», «комнату Маши» / «комната Маши» (not any
+    «комнату» alone)."""
+    def hit(n):
+        k = min(4, len(n))
+        return any(len(w) >= 3 and w[:k] == n[:k] for w in words)
+    parts = re.findall(r"\w+", name.lower())
+    return bool(parts) and all(hit(n) for n in parts)
+
+
+def target(where):
+    """What to clean, by the plan: «вокруг стола в зале», «зал», «кухню» -> {"kind": place | area | room,
+    "name", "poly" or "x", "y", "r", "room"} or None."""
+    words = re.findall(r"\w+", (where or "").lower())
+    if not words:
+        return None
+    pg, h = page(), home() or {}
+    names = {k.lower(): v.lower() for k, v in {**(conf().get("names") or {}), **(pg.get("names") or {})}.items()
+             if not k.startswith("_")}
+    words += [names[w] for w in list(words) if w in names]
+    areas = [dict(a, kind="area") for a in pg.get("areas") or [] if a.get("poly")]
+    rooms = [dict(r, kind="room") for r in h.get("rooms") or [] if r.get("poly")]
+    spaces = [a for a in areas + rooms if _stem_hit(words, a["name"])]
+    places = [p for p in pg.get("places") or [] if _stem_hit(words, p["name"])]
+    if places:
+        # «стол в зале» when there is a table in the kitchen too: the room said picks it
+        inroom = [p for p in places if any(_stem_hit([sp["name"].lower()], p.get("room") or "") for sp in spaces)]
+        p = (inroom or places)[0]
+        return {"kind": "place", "name": p["name"], "room": p.get("room") or "", "x": p["x"], "y": p["y"],
+                "r": float(p.get("r") or 0.5)}
+    if any(w in ("вокруг", "около", "возле", "рядом") for w in words):
+        # «вокруг стола» with no table marked: not the whole room round it - said back instead
+        return None
+    if spaces:
+        sp = spaces[0]
+        return {"kind": sp["kind"], "name": sp["name"], "poly": sp["poly"]}
+    return None
+
+
+def zones_for(t, al):
+    """A target -> rectangles in the robot's cm."""
+    from core import vacmap
+    if t["kind"] == "place":
+        # a square round the place, as wide as the place itself plus the robot's reach round it
+        cx, cy = vacmap.apply(al, [[t["x"], t["y"]]])[0]
+        half = (t["r"] + 0.45) * abs(al["m"][0] ** 2 + al["m"][2] ** 2) ** .5
+        return [[round(cx - half), round(cy - half), round(cx + half), round(cy + half)]]
+    return vacmap.rects(t["poly"], al)
+
+
+def plan_zones(where):
+    """-> (target, rectangles, a line why not) for «what to clean»."""
+    t = target(where)
+    if not t:
+        return None, [], ""
+    al = align()
+    if not al:
+        return t, [], "Карта пылесоса ещё не совмещена с планом: пусть он сначала раз уберёт всю квартиру."
+    z = zones_for(t, al)
+    return t, z, "" if z else f"Не получилось построить зону для «{t['name']}»."
+
+
+def _zone_rects(rects):
+    return {"action": "clean", "iterations": 1, "zones": [
+        {"points": {"pA": {"x": x1, "y": y1}, "pB": {"x": x2, "y": y1}, "pC": {"x": x2, "y": y2}, "pD": {"x": x1, "y": y2}}}
+        for x1, y1, x2, y2 in rects[:5]]}
+
+
+def _said(t):
+    return (f"вокруг места «{t['name']}»" + (f" ({t['room']})" if t.get("room") else "")) if t["kind"] == "place" \
+        else t["name"]
+
+
+# ---- the fit found by itself: every new map of the robot laid on the plan ----
+_watch = {"started": False, "nonce": None, "walls": 0}
+
+
+def fit_now(force=False):
+    """Lay the robot's current map on the plan; saved when it holds. -> the result or None."""
+    from core import vacmap
+    h = home()
+    if not h or not url():
+        return None
+    d = vacmap.decode(_call("/state/map", timeout=10))
+    n = sum(r[2] for r in d["walls"])
+    if d["default"] or n < 150:
+        return None
+    if not force and d["nonce"] == _watch["nonce"] and abs(n - _watch["walls"]) < 50:
+        return None
+    t0 = time.time()
+    res = vacmap.register(h, d)
+    _watch.update(nonce=d["nonce"], walls=n)
+    if not res:
+        return None
+    res.update(at=time.time(), nonce=d["nonce"], walls=n, secs=round(time.time() - t0, 1))
+    log(f"vacuum: map fit on the plan: {res['on_walls']:.0%} of {n} wall pixels on walls, turn {res['deg']}°"
+        f"{' mirrored' if res['mirror'] else ''}, {res['secs']} s" + ("" if res["on_walls"] >= GOOD else " - not trusted"))
+    if res["on_walls"] >= GOOD:
+        try:
+            with open(AUTO + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(res, f)
+            os.replace(AUTO + ".tmp", AUTO)
+        except OSError as e:
+            log(f"vacuum: {e}")
+    return res
+
+
+def watch():
+    """Background: after a run (back on the dock with a new map) the map is fitted again - the dock may
+    have been moved, and the robot's frame with it."""
+    if _watch["started"] or not url():
+        return
+    _watch["started"] = True
+
+    def run():
+        last = None
+        while True:
+            try:
+                st = state().get("status")
+                if st in ("docked", "idle") and last not in (None, "docked", "idle"):
+                    fit_now()
+                elif last is None:
+                    fit_now()
+                last = st
+            except Exception as e:
+                last = None if last is None else last
+                if "timed out" not in str(e):
+                    log(f"vacuum watch: {e}")
+            time.sleep(60)
+    threading.Thread(target=run, daemon=True, name="vacuum-watch").start()
+
+
 def act(action, where=""):
     """-> a line for the person. Repeats are guarded: start while it cleans, home while it is home."""
     if not url():
@@ -124,11 +314,20 @@ def act(action, where=""):
             return "Пылесос подал голос."
         if action == "start":
             if where:
+                t, z, why = plan_zones(where)
+                if t:
+                    if why:
+                        return why
+                    if st == "cleaning":
+                        return "Пылесос уже убирает. Сначала останови его."
+                    _call("/capabilities/ZoneCleaningCapability", _zone_rects(z))
+                    log(f"vacuum: zones for {t['kind']} {t['name']}: {z}")
+                    return f"Пылесос поехал убирать: {_said(t)}."
                 name, rects = room(where)
                 if not rects:
                     known = ", ".join(k for k in (conf().get("zones") or {}) if not k.startswith("_"))
                     return (f"Не знаю, где у пылесоса «{where}». " +
-                            (f"Знаю: {known}." if known else "Комнаты ему ещё не размечены, могу убрать всю квартиру."))
+                            (f"Знаю: {known}." if known else "На плане такой комнаты или места нет, могу убрать всю квартиру."))
                 if st == "cleaning":
                     return "Пылесос уже убирает. Сначала останови его."
                 _call("/capabilities/ZoneCleaningCapability", _zone_body(rects))
@@ -169,6 +368,16 @@ def parse(text):
               "locate" if re.search(r"найд|где|голос", low) else
               "start" if re.search(r"убер|убир|пропылес|старт|запус|включ|начн|продолж", low) else "status")
     return action, (room_said(low) if action == "start" else "")
+
+
+def where_from(query, text):
+    """What to clean, from the router's query and the phrase: whichever names a place or a room of the plan;
+    else a word after «в / на» (an unknown room is said back, never the whole flat); else nothing - all of it."""
+    q = (query or "").strip()
+    for cand in (q, text):
+        if cand and target(cand):
+            return cand
+    return q or room_said(text)
 
 
 NOT_ROOM = {"пылесос", "пылесосом", "базу", "зарядку", "паузу", "пожалуйста", "всё", "все", "всю", "квартиру",

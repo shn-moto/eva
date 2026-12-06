@@ -311,6 +311,18 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 #ws-side .kv b { font-variant-numeric: tabular-nums; font-weight: 600; }
 .ws-grab { cursor: grab; }
 @media (max-width: 800px) { #ws-body { grid-template-columns: 1fr; } #ws-side { border-left: 0; border-top: 1px solid var(--line); } }
+/* the vacuum */
+#vc-body { flex: 1; display: grid; grid-template-columns: 1fr 320px; min-height: 420px; overflow: hidden; }
+#vc-body > div { min-height: 0; min-width: 0; }
+#vc-map { padding: 14px; display: flex; align-items: center; justify-content: center; }
+#vc-map svg { width: 100%; height: 100%; max-height: 78vh; user-select: none; }
+#vc-side { border-left: 1px solid var(--line); padding: 12px 14px; font-size: 13px; overflow: auto; }
+#vc-side .big { font-size: 22px; font-weight: 600; margin: 2px 0 8px; }
+#vc-side .kv { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+#vc-side .kv b { font-variant-numeric: tabular-nums; font-weight: 600; }
+#vc-side input { padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+#vc-side .del { color: var(--faint); font-size: 16px; padding: 0 4px; }
+@media (max-width: 800px) { #vc-body { grid-template-columns: 1fr; } #vc-side { border-left: 0; border-top: 1px solid var(--line); } }
 /* commands */
 #cm-list { overflow: auto; padding: 10px 14px; }
 #cm-list table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -408,6 +420,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <button id="cm-open" class="btn" title="Короткие команды Телеграма: @1 текст, @Имя? — без платного API; @# текст — умный ответ, даже когда он выключен">Команды</button>
     <button id="sp-open" class="btn" title="Дополнительные динамики: где Ева может сказать вслух">Динамики</button>
     <button id="ws-open" class="btn" title="Wi-Fi датчики: где человек в комнате">Датчики</button>
+    <button id="vc-open" class="btn" title="Робот-пылесос на плане дома: где он, его путь, места и комнаты для уборки по словам">Пылесос</button>
     <button id="rc-open" class="btn" title="Медиатека: папки с видео и музыкой на хабе, телевизор для фильмов">Ресурсы</button>
     <span class="sep" title="дальше — ухо"></span>
     <button id="pl-open" class="btn" title="Отмеченные места: откуда звук слушать, а откуда нет">Места</button>
@@ -501,6 +514,18 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <button class="btn primary" id="ws-save">Сохранить план</button>
       <button class="btn" id="ws-close">Закрыть</button></div>
     <div id="ws-body"><div id="ws-map"></div><div id="ws-side"></div></div>
+  </div>
+</div>
+<div id="vc" class="modal" hidden>
+  <div class="rs-box" style="width:min(1250px,100%)">
+    <div class="bar"><span class="title">Пылесос</span><span class="sub">его карта на плане дома</span>
+      <span style="flex:1"></span>
+      <select id="vc-mode" title="Что делает щелчок по плану"><option value="view">смотреть</option><option value="place">ставить места</option><option value="area">рисовать область</option><option value="pair">совместить по точкам</option></select>
+      <label class="tog" title="Стены и пол, как их видит пылесос"><input type="checkbox" id="vc-show" checked> его карта</label>
+      <label class="tog" title="Где он проехал за эту уборку"><input type="checkbox" id="vc-track" checked> путь</label>
+      <button class="btn" id="vc-save">Сохранить</button>
+      <button class="btn" id="vc-close">Закрыть</button></div>
+    <div id="vc-body"><div id="vc-map"></div><div id="vc-side"></div></div>
   </div>
 </div>
 <div id="wn" class="modal" hidden style="z-index:30">
@@ -2402,6 +2427,193 @@ $("#ws-rec").onclick = async () => {
   } catch (e) { toast(e.message); }
   b.textContent = old; b.disabled = false;
 };
+// ---- «Пылесос» (admin.py /api/vacuum/* -> the brain's app/core/vacuum.py, vacmap.py) ----
+// The plan is drawn in metres x K; the robot's map (Valetudo cm) sits in one group under the matrix plan <- robot.
+// align: robot_cm = M @ plan_m + t (vacmap.py). The fit in use is the brain's: the newer of the manual one
+// (saved here) and the one it found itself after a run - so a moved dock needs nothing here (2026-12-06).
+const VC = { home: null, page: null, map: null, K: 1, timer: 0, pairs: [], pend: null, draft: [], zone: null, preview: null, dirty: false, err: "" };
+const VCS = { cleaning: "убирает", paused: "на паузе", returning: "едет на базу", docked: "на базе", idle: "стоит", error: "ошибка",
+              manual_control: "ручное управление", moving: "едет", lost: "потерялся" };
+function vcAlign() {                     // the fit drawn: one being made from points, else the brain's, else a guess
+  if (VC.preview) return VC.preview;
+  if (VC.map && VC.map.align) return VC.map.align;
+  const w = VC.map && VC.map.walls || [], px = VC.map ? VC.map.px : 5, h = VC.home;
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  w.forEach(([x, y, n]) => { x0 = Math.min(x0, x * px); x1 = Math.max(x1, (x + n) * px); y0 = Math.min(y0, y * px); y1 = Math.max(y1, y * px); });
+  if (x0 > x1) { x0 = x1 = 2500; y0 = y1 = 2500; }
+  return { m: [100, 0, 0, 100], t: [(x0 + x1) / 2 - 50 * h.size[0], (y0 + y1) / 2 - 50 * h.size[1]], guess: true };
+}
+function vcMat(al) {                     // robot cm -> svg px
+  const [a, b, c, d] = al.m, det = a * d - b * c, K = VC.K;
+  const n11 = K * d / det, n12 = -K * b / det, n21 = -K * c / det, n22 = K * a / det;
+  return { n11, n12, n21, n22, e: -(n11 * al.t[0] + n12 * al.t[1]), f: -(n21 * al.t[0] + n22 * al.t[1]) };
+}
+const vcR2S = (al, x, y) => { const q = vcMat(al); return [q.n11 * x + q.n12 * y + q.e, q.n21 * x + q.n22 * y + q.f]; };
+const vcS2R = (al, sx, sy) => { const [a, b, c, d] = al.m, x = sx / VC.K, y = sy / VC.K; return [a * x + b * y + al.t[0], c * x + d * y + al.t[1]]; };
+function vcFit(P, R, mirror) {           // = vacmap.from_pairs: plan m -> robot cm, least squares in complex numbers
+  const n = P.length, h = P.map(p => [p[0], mirror ? -p[1] : p[1]]);
+  const hm = [h.reduce((s, p) => s + p[0], 0) / n, h.reduce((s, p) => s + p[1], 0) / n], vm = [R.reduce((s, p) => s + p[0], 0) / n, R.reduce((s, p) => s + p[1], 0) / n];
+  let nr = 0, ni = 0, dd = 0;
+  h.forEach((p, i) => { const hx = p[0] - hm[0], hy = p[1] - hm[1], vx = R[i][0] - vm[0], vy = R[i][1] - vm[1]; nr += vx * hx + vy * hy; ni += vy * hx - vx * hy; dd += hx * hx + hy * hy; });
+  const ar = nr / Math.max(dd, 1e-12), ai = ni / Math.max(dd, 1e-12), br = vm[0] - (ar * hm[0] - ai * hm[1]), bi = vm[1] - (ar * hm[1] + ai * hm[0]);
+  const al = { m: mirror ? [ar, ai, ai, -ar] : [ar, -ai, ai, ar], t: [br, bi] };
+  al.err = Math.sqrt(P.reduce((s, p, i) => { const x = al.m[0] * p[0] + al.m[1] * p[1] + al.t[0] - R[i][0], y = al.m[2] * p[0] + al.m[3] * p[1] + al.t[1] - R[i][1]; return s + x * x + y * y; }, 0) / n);
+  return al;
+}
+function vcInRoom(x, y) {
+  const inside = (poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; };
+  const r = (VC.home.rooms || []).find(r => r.poly && inside(r.poly)); return r ? r.name : "";
+}
+function vcRender() {                    // the whole picture: the plan once, the layers above it
+  const h = VC.home, H = WSW * h.size[1] / h.size[0]; VC.K = WSW / h.size[0];
+  const keep = WS.home; WS.home = h; const plan = wsPlan(H); WS.home = keep;
+  $("#vc-map").innerHTML = `<svg viewBox="-40 -40 ${WSW + 80} ${H + 80}" preserveAspectRatio="xMidYMid meet">${plan}<g id="vc-ov"></g><g id="vc-top"></g></svg>`;
+  $("#vc-map svg").onclick = vcClick; $("#vc-map svg").ondblclick = e => { if ($("#vc-mode").value === "area") { e.preventDefault(); vcAreaDone(); } };
+  vcPaint();
+}
+function vcPaint() {
+  const svg = $("#vc-map svg"); if (!svg) return;
+  const al = vcAlign(), q = vcMat(al), d = VC.map, K = VC.K, mode = $("#vc-mode").value;
+  const runs = (rs, px) => rs.map(([x, y, n]) => `M${x * px} ${y * px}h${n * px}v${px}h${-n * px}z`).join("");
+  let ov = "";
+  if (d && $("#vc-show").checked) ov += `<path d="${runs(d.floor, d.px)}" fill="#4d8fd6" opacity=".13"/><path d="${runs(d.walls, d.px)}" fill="#d0452f" opacity="${al.guess ? .9 : .7}"/>`;
+  if (d && $("#vc-track").checked && d.path.length > 1) ov += `<polyline points="${d.path.map(p => p.join(",")).join(" ")}" fill="none" stroke="#2f6fd0" stroke-width="1.6" opacity=".75" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
+  if (d && d.dock) ov += `<rect x="${d.dock[0] - 17}" y="${d.dock[1] - 10}" width="34" height="20" rx="4" fill="#5f8f63"/>`;
+  if (VC.zone) ov += VC.zone.map(([x1, y1, x2, y2]) => `<rect x="${Math.min(x1, x2)}" y="${Math.min(y1, y2)}" width="${Math.abs(x2 - x1)}" height="${Math.abs(y2 - y1)}" fill="#e08a2b" fill-opacity=".28" stroke="#e08a2b" stroke-width="2" vector-effect="non-scaling-stroke"/>`).join("");
+  VC.pairs.forEach(p => ov += `<circle cx="${p.r[0]}" cy="${p.r[1]}" r="9" fill="none" stroke="#d0452f" stroke-width="2.5" vector-effect="non-scaling-stroke"/>`);
+  if (VC.pend) ov += `<circle cx="${VC.pend[0]}" cy="${VC.pend[1]}" r="9" fill="#d0452f" opacity=".7"/>`;
+  const g = $("#vc-ov"); g.setAttribute("transform", `matrix(${q.n11},${q.n21},${q.n12},${q.n22},${q.e},${q.f})`); g.innerHTML = ov;
+  const pg = VC.page || {}, P = (x, y) => `${(x * K).toFixed(1)},${(y * K).toFixed(1)}`;
+  let top = (pg.areas || []).map(a => `<polygon points="${a.poly.map(p => P(p[0], p[1])).join(" ")}" fill="#9b6bc4" fill-opacity=".12" stroke="#9b6bc4" stroke-width="3" stroke-dasharray="10 6"/>
+    <text x="${a.poly.reduce((s, p) => s + p[0], 0) / a.poly.length * K}" y="${a.poly.reduce((s, p) => s + p[1], 0) / a.poly.length * K + 40}" text-anchor="middle" font-size="18" fill="#7a4aa5" stroke="#fff" stroke-width="4" paint-order="stroke">${esc(a.name)}</text>`).join("");
+  top += (pg.places || []).map(p => `<circle cx="${p.x * K}" cy="${p.y * K}" r="${p.r * K}" fill="#e08a2b" fill-opacity=".14" stroke="#e08a2b" stroke-width="2.5"/>
+    <circle cx="${p.x * K}" cy="${p.y * K}" r="4" fill="#e08a2b"/><text x="${p.x * K}" y="${p.y * K - 9}" text-anchor="middle" font-size="17" font-weight="600" fill="#9a5a12" stroke="#fff" stroke-width="4" paint-order="stroke">${esc(p.name)}</text>`).join("");
+  if (VC.draft.length) top += `<polyline points="${VC.draft.map(p => P(p[0], p[1])).join(" ")}" fill="#9b6bc4" fill-opacity=".1" stroke="#9b6bc4" stroke-width="3"/>` + VC.draft.map(p => `<circle cx="${p[0] * K}" cy="${p[1] * K}" r="5" fill="#9b6bc4"/>`).join("");
+  VC.pairs.forEach((p, i) => { const [sx, sy] = vcR2S(al, p.r[0], p.r[1]);
+    top += `<line x1="${sx}" y1="${sy}" x2="${p.p[0] * K}" y2="${p.p[1] * K}" stroke="#555" stroke-width="1.5" stroke-dasharray="4 4"/><circle cx="${p.p[0] * K}" cy="${p.p[1] * K}" r="8" fill="#2f6fd0"/><text x="${p.p[0] * K + 11}" y="${p.p[1] * K - 8}" font-size="15" fill="#2f6fd0" stroke="#fff" stroke-width="4" paint-order="stroke">${i + 1}</text>`; });
+  if (d && d.robot) { const [sx, sy] = vcR2S(al, d.robot[0], d.robot[1]);
+    top += `<circle cx="${sx}" cy="${sy}" r="${.17 * K}" fill="#fff" stroke="#1d2733" stroke-width="3"/><circle cx="${sx}" cy="${sy}" r="${.06 * K}" fill="#1d2733"/>`; }
+  $("#vc-top").innerHTML = top;
+  svg.style.cursor = mode === "view" ? "default" : "crosshair";
+  vcSide(VC.polling);
+}
+function vcSide(statusOnly) {             // a poll redraws only the status: the lists below keep focus while typing
+  const d = VC.map, st = d && d.state || {}, al = vcAlign(), pg = VC.page || {}, auto = d && d.auto || {}, mode = $("#vc-mode").value;
+  const man = pg.align, using = !d || !d.align ? "нет" : auto.align && JSON.stringify(d.align) === JSON.stringify(auto.align) ? "сам, по стенам" : "вручную, по точкам";
+  const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+  const help = { view: "Синий — его путь, красное — стены, как он их видит. Совмещение он делает сам после каждой уборки, так что базу можно переставлять.",
+    place: "Нажми на план — новое место (стол, диван). «Ева, пропылесось вокруг стола» убирает квадрат вокруг него.",
+    area: "Нажимай углы, двойной щелчок или «Готово» — замкнуть. Своя область важнее комнаты плана с тем же именем (кухня внутри зала).",
+    pair: VC.pend ? "Теперь эту же точку на плане." : "Нажми точку на красной карте (угол стены), потом её же на плане. Двух пар хватит, три лучше." }[mode];
+  const st_html = `
+    <div class="big">${VC.err ? "нет связи" : esc(VCS[st.status] || st.status || "…")}</div>
+    ${VC.err ? `<div class="help">${esc(VC.err)}</div>` : ""}
+    ${st.error ? kv("ошибка", esc(st.error)) : ""}
+    ${st.battery != null ? kv("батарея", st.battery + " %") : ""}
+    ${d && d.default ? `<div class="help" style="margin:6px 0">Карты ещё нет: она появится после первой полной уборки.</div>` : ""}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">${[["start", "Старт"], ["pause", "Пауза"], ["home", "Домой"], ["locate", "Где ты?"]].map(([a, t]) => `<button class="btn" data-act="${a}">${t}</button>`).join("")}</div>
+    <h4 style="margin:12px 0 4px">Совмещение с планом</h4>
+    ${kv("сейчас", VC.preview ? "новое, не сохранено" : al.guess ? "нет (карта посредине)" : using)}
+    ${auto.on_walls != null ? kv("сам нашёл", `${Math.round(auto.on_walls * 100)} % стен совпало${auto.on_walls < (d.good || .55) ? " — мало" : ""}`) : ""}
+    ${man ? kv("вручную", new Date(man.at * 1000).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })) : ""}
+    ${VC.preview ? kv("точек", `${VC.pairs.length}, ошибка ${(VC.preview.err || 0).toFixed(0)} см`) : ""}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">
+      <button class="btn" id="vc-fit" title="Положить его стены на стены плана сейчас (секунд 5–10)">Совместить сам</button>
+      ${VC.pairs.length ? `<button class="btn" id="vc-unpair">Сбросить точки</button>` : ""}
+      ${VC.preview ? `<button class="btn primary" id="vc-apply" title="Запомнить это совмещение (сохранится по «Сохранить»)">Взять</button>` : ""}</div>`;
+  const S = $("#vc-side"), dirty = () => { VC.dirty = true; $("#vc-save").classList.add("primary"); };
+  const on = (id, f) => { const e = S.querySelector(id); if (e) e.onclick = f; };
+  if (!statusOnly || !S.querySelector("#vc-st")) S.innerHTML = `<div id="vc-st"></div><div id="vc-ed"></div>`;
+  S.querySelector("#vc-st").innerHTML = st_html;
+  S.querySelectorAll("[data-act]").forEach(b => b.onclick = () => vcAct(b.dataset.act, ""));
+  on("#vc-fit", async () => { toast("Совмещаю…"); try { const r = await api("/api/vacuum/fit", {}); const f = r.fit;
+    toast(!f ? "Нечего совмещать: карты ещё нет" : f.on_walls >= (VC.map.good || .55) ? `Совместил: ${Math.round(f.on_walls * 100)} % стен совпало` : `Только ${Math.round(f.on_walls * 100)} % стен совпало — не беру, совмести по точкам`);
+    VC.preview = null; await vcPoll(); } catch (e) { toast(e.message); } });
+  on("#vc-unpair", () => { VC.pairs = []; VC.pend = null; VC.preview = null; vcPaint(); });
+  on("#vc-apply", () => { const a = VC.preview; VC.page.align = { m: a.m, t: a.t, at: Date.now() / 1000, pairs: VC.pairs.map(p => ({ plan: p.p, robot: p.r })) };
+    VC.map.align = { m: a.m, t: a.t }; VC.preview = null; VC.pairs = []; dirty(); toast("Совмещение взято — нажми «Сохранить»"); vcPaint(); });
+  if (statusOnly && S.querySelector("#vc-ed").innerHTML) return;
+  S.querySelector("#vc-ed").innerHTML = `
+    <h4 style="margin:12px 0 4px">Проверить фразу</h4>
+    <div style="display:flex;gap:6px"><input id="vc-where" placeholder="вокруг стола в зале" style="flex:1;min-width:0" value="${esc(VC.where || "")}"><button class="btn" id="vc-show-z">Показать</button><button class="btn" id="vc-go" title="Убрать это сейчас">Убрать</button></div>
+    <div class="help" id="vc-zinfo" style="margin-top:4px">${esc(VC.zinfo || "")}</div>
+    <h4 style="margin:12px 0 4px">Места</h4>
+    ${(pg.places || []).map((p, i) => `<div class="kv"><input data-pn="${i}" value="${esc(p.name)}" style="flex:1;min-width:0"><span class="help">${esc(p.room || "")}</span>
+      <input data-pr="${i}" type="number" step="0.1" min="0.2" max="3" value="${p.r}" style="width:52px" title="радиус, м"><a class="del" data-pd="${i}" style="cursor:pointer">×</a></div>`).join("") || `<div class="help">нет — режим «ставить места»</div>`}
+    <h4 style="margin:12px 0 4px">Свои области</h4>
+    ${(pg.areas || []).map((a, i) => `<div class="kv"><input data-an="${i}" value="${esc(a.name)}" style="flex:1;min-width:0"><a class="del" data-ad="${i}" style="cursor:pointer">×</a></div>`).join("") || `<div class="help">нет — комнаты берутся с плана</div>`}
+    ${mode === "area" && VC.draft.length ? `<div style="margin-top:6px"><button class="btn primary" id="vc-adone">Готово (${VC.draft.length} углов)</button> <button class="btn" id="vc-aundo">Убрать угол</button></div>` : ""}
+    <div class="help" style="margin-top:12px">${help}</div>`;
+  S.querySelectorAll("[data-pn]").forEach(e => e.onchange = () => { VC.page.places[+e.dataset.pn].name = e.value.trim(); dirty(); vcPaint(); });
+  S.querySelectorAll("[data-pr]").forEach(e => e.onchange = () => { VC.page.places[+e.dataset.pr].r = Math.max(.2, Math.min(3, +e.value || .5)); dirty(); vcPaint(); });
+  S.querySelectorAll("[data-pd]").forEach(e => e.onclick = () => { VC.page.places.splice(+e.dataset.pd, 1); dirty(); vcPaint(); });
+  S.querySelectorAll("[data-an]").forEach(e => e.onchange = () => { VC.page.areas[+e.dataset.an].name = e.value.trim(); dirty(); vcPaint(); });
+  S.querySelectorAll("[data-ad]").forEach(e => e.onclick = () => { VC.page.areas.splice(+e.dataset.ad, 1); dirty(); vcPaint(); });
+  on("#vc-show-z", vcZone);
+  on("#vc-go", () => { const w = $("#vc-where").value.trim(); if (w && confirm(`Убрать «${w}» сейчас?`)) vcAct("start", w); });
+  on("#vc-adone", vcAreaDone);
+  on("#vc-aundo", () => { VC.draft.pop(); vcPaint(); });
+  const w = S.querySelector("#vc-where"); w.oninput = () => VC.where = w.value; w.onkeydown = e => { if (e.key === "Enter") vcZone(); };
+}
+async function vcZone() {
+  const w = (VC.where || "").trim(); if (!w) return;
+  try { const r = await api("/api/vacuum/zones?where=" + encodeURIComponent(w)); VC.zone = r.rects || [];
+    VC.zinfo = !r.target ? "На плане такого места или комнаты нет — Ева предложит убрать всю квартиру." : r.why || `${r.target.kind === "place" ? "место" : r.target.kind === "area" ? "своя область" : "комната плана"} «${r.target.name}»: ${VC.zone.length} прямоуг.`;
+  } catch (e) { VC.zinfo = e.message; VC.zone = null; }
+  vcPaint();
+}
+async function vcAct(action, where) {
+  try { const r = await api("/api/vacuum/act", { action, where }); toast(r.reply || "ок"); setTimeout(vcPoll, 1500); } catch (e) { toast(e.message); }
+}
+function vcAreaDone() {
+  if (VC.draft.length < 3) return toast("Нужно хотя бы 3 угла");
+  const name = prompt("Как она называется (так её и говорить: «кухня», «прихожая»)?", ""); if (!name || !name.trim()) return;
+  VC.page.areas = VC.page.areas || []; VC.page.areas.push({ name: name.trim(), poly: VC.draft.map(p => [+p[0].toFixed(3), +p[1].toFixed(3)]) });
+  VC.draft = []; VC.dirty = true; $("#vc-save").classList.add("primary"); vcPaint();
+}
+function vcClick(e) {
+  const mode = $("#vc-mode").value; if (mode === "view" || e.detail > 1) return;
+  const svg = $("#vc-map svg"), q = svg.createSVGPoint(); q.x = e.clientX; q.y = e.clientY;
+  const c = q.matrixTransform(svg.getScreenCTM().inverse()), x = c.x / VC.K, y = c.y / VC.K;
+  if (mode === "place") {
+    const room = vcInRoom(x, y), name = prompt(`Новое место${room ? " (" + room + ")" : ""}: как его называть? («стол», «диван»)`, ""); if (!name || !name.trim()) return;
+    VC.page.places = VC.page.places || []; VC.page.places.push({ name: name.trim(), room, x: +x.toFixed(3), y: +y.toFixed(3), r: .6 });
+    VC.dirty = true; $("#vc-save").classList.add("primary");
+  } else if (mode === "area") VC.draft.push([x, y]);
+  else if (mode === "pair") {
+    if (!VC.pend) VC.pend = vcS2R(vcAlign(), c.x, c.y);
+    else { VC.pairs.push({ r: VC.pend, p: [x, y] }); VC.pend = null;
+      if (VC.pairs.length >= 2) { const P = VC.pairs.map(p => p.p), R = VC.pairs.map(p => p.r), a = vcFit(P, R, false), b = vcFit(P, R, true);
+        VC.preview = VC.pairs.length >= 3 && b.err < a.err ? b : a; } }
+  }
+  vcPaint();
+}
+async function vcPoll() {
+  clearTimeout(VC.timer);
+  try { VC.map = await api("/api/vacuum/map"); VC.err = ""; } catch (e) { VC.err = e.message; }
+  if ($("#vc").hidden) return;
+  VC.polling = true; vcPaint(); VC.polling = false;
+  VC.timer = setTimeout(vcPoll, VC.err ? 10000 : VC.map && ["cleaning", "returning", "moving"].includes((VC.map.state || {}).status) ? 2500 : 6000);
+}
+$("#vc-open").onclick = async () => {
+  $("#vc").hidden = false; $("#vc-map").innerHTML = `<div class="help">загружаю план…</div>`;
+  try { VC.home = WS.home || await api("/api/sense/home"); VC.page = await api("/api/vacuum/page"); VC.page.places = VC.page.places || []; VC.page.areas = VC.page.areas || [];
+    VC.pairs = []; VC.pend = null; VC.preview = null; VC.draft = []; VC.zone = null; VC.dirty = false; $("#vc-save").classList.remove("primary");
+    vcRender(); vcPoll(); } catch (e) { toast(e.message); $("#vc-map").innerHTML = `<div class="help">План дома не загрузился: ${esc(e.message)}</div>`; }
+};
+$("#vc-close").onclick = () => { if (VC.dirty && !confirm("Места и совмещение не сохранены. Закрыть?")) return; $("#vc").hidden = true; clearTimeout(VC.timer); };
+$("#vc-mode").onchange = () => { VC.draft = []; VC.pend = null; vcPaint(); };
+$("#vc-show").onchange = $("#vc-track").onchange = () => vcPaint();
+$("#vc-save").onclick = async () => {
+  if (VC.page.places.some(p => !p.name) || VC.page.areas.some(a => !a.name)) return toast("У каждого места и области нужно имя");
+  try { VC.page = await api("/api/vacuum/page", { places: VC.page.places, areas: VC.page.areas, align: VC.page.align, names: VC.page.names, rev: VC.page.rev });
+    VC.page.places = VC.page.places || []; VC.page.areas = VC.page.areas || []; VC.dirty = false; $("#vc-save").classList.remove("primary"); toast("Сохранено"); vcPoll();
+  } catch (e) { toast(e.message); }
+};
+document.addEventListener("keydown", e => { if ($("#vc").hidden || e.target.matches("input, textarea")) return;
+  if (e.key === "Escape") { e.stopPropagation(); VC.draft = []; VC.pend = null; vcPaint(); }
+  else if (["Delete", " ", "ArrowUp", "ArrowDown"].includes(e.key) || /^Key[EK]$/.test(e.code)) e.stopPropagation(); }, true);
 // ---- «Команды» (admin.py /api/commands -> app/core/commands.py) ----
 const CM = { items: [], places: [] };
 const CACT = { say: "сказать вслух", telegram: "в Телеграм", where: "где человек", wake: "включить компьютер",

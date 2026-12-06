@@ -113,7 +113,7 @@ def run(intent, r, person, ask=False):
         inp = {"action": r.get("action") if r.get("action") in vacuum.ACTIONS else "status"}
         if inp["action"] == "start":
             # the router may drop the room («на кухне», 2026-12-06): the phrase itself is checked too
-            where = (r.get("query") or "").strip() or vacuum.room_said(r.get("_text") or "")
+            where = vacuum.where_from(r.get("query"), r.get("_text") or "")
             if where:
                 inp["room"] = where
         if inp["action"] not in ("status", "locate") and not person.may("known"):

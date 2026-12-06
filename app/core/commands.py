@@ -251,9 +251,11 @@ def _simple(c, text, person):
         from core import vacuum
         if arg in vacuum.ACTIONS:
             # a fixed action; with «start» the person's words are the room («@п кухня»)
-            a, where = arg, (vacuum.room_said(said) or said if arg == "start" else "")
+            a, where = arg, (vacuum.where_from(said, said) or said if arg == "start" else "")
         else:
             a, where = vacuum.parse(said)
+            if a == "start":
+                where = vacuum.where_from(where, said)
         r = {"action": a, "query": where}
     elif act == "index":
         r = {"action": arg if arg in ("start", "status", "stop") else

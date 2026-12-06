@@ -1794,6 +1794,79 @@ async def sense_proxy(path: str, request: Request):
         return JSONResponse({"detail": f"датчики не отвечают: {e}"}, status_code=502)
 
 
+# ---- «Пылесос»: the robot's map on the home's plan (app/core/vacuum.py, vacmap.py) ----
+# places / areas / the manual fit live in /brain/vacuum.json (the brain reads it); the map, the fit found by
+# itself, zones and actions come from the brain (it knows the robot's address and does the geometry)
+VAC_PAGE = os.path.join(BRAIN, "vacuum.json")
+BRAIN_URL = os.environ.get("BRAIN_URL", "http://host.docker.internal:8082")   # the brain's /vacuum/* only
+
+
+def _vac_rev():
+    try:
+        return str(int(os.path.getmtime(VAC_PAGE) * 1000))
+    except OSError:
+        return "0"
+
+
+@app.get("/api/vacuum/page")
+def vac_page_get():
+    return dict(_jload(VAC_PAGE, {}), rev=_vac_rev())
+
+
+@app.post("/api/vacuum/page")
+async def vac_page_post(request: Request):
+    b = await request.json()
+    if b.get("rev") != _vac_rev():
+        raise HTTPException(409, "Места пылесоса изменились после открытия страницы — закрой и открой «Пылесос» заново")
+    out = {}
+    places = []
+    for x in b.get("places") or []:
+        name = str(x.get("name") or "").strip()[:40]
+        if not name:
+            raise HTTPException(400, "у места нужно имя")
+        places.append({"name": name, "room": str(x.get("room") or "")[:40], "x": round(float(x["x"]), 3),
+                       "y": round(float(x["y"]), 3), "r": max(0.2, min(3.0, float(x.get("r") or 0.5)))})
+    areas = []
+    for x in b.get("areas") or []:
+        name = str(x.get("name") or "").strip()[:40]
+        poly = [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in x.get("poly") or []]
+        if not name or len(poly) < 3:
+            raise HTTPException(400, f"у комнаты «{name}» нужно имя и хотя бы 3 угла")
+        areas.append({"name": name, "poly": poly})
+    out.update(places=places, areas=areas)
+    if b.get("align") and b["align"].get("m"):
+        a = b["align"]
+        out["align"] = {"m": [float(v) for v in a["m"]][:4], "t": [float(v) for v in a["t"]][:2],
+                        "at": float(a.get("at") or time.time()), "pairs": a.get("pairs") or []}
+    if isinstance(b.get("names"), dict):
+        out["names"] = {str(k)[:40]: str(v)[:40] for k, v in b["names"].items()}
+    _jsave(VAC_PAGE, out)
+    return dict(out, rev=_vac_rev())
+
+
+@app.api_route("/api/vacuum/{path}", methods=["GET", "POST"])
+async def vac_proxy(path: str, request: Request):
+    import urllib.error
+    import urllib.request
+    from fastapi.responses import Response
+    if path not in ("map", "zones", "act", "fit"):
+        raise HTTPException(404, "not found")
+    data = await request.body() if request.method == "POST" else None
+    url = f"{BRAIN_URL}/vacuum/{path}" + (f"?{request.url.query}" if request.url.query else "")
+
+    def call():
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"},
+                                     method=request.method)
+        with urllib.request.urlopen(req, timeout=40) as r:
+            return r.read()
+    try:
+        return Response(await asyncio.to_thread(call), media_type="application/json", headers={"Cache-Control": "no-store"})
+    except urllib.error.HTTPError as e:
+        return Response(e.read(), status_code=e.code, media_type="application/json")
+    except Exception as e:
+        return JSONResponse({"detail": f"мозг не отвечает: {e}"}, status_code=502)
+
+
 # ---- «Команды»: the short commands of Telegram (app/core/commands.py reads /brain/commands.json) ----
 CMDS = os.path.join(BRAIN, "commands.json")
 

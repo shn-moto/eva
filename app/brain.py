@@ -62,6 +62,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              "since": round(time.time() - dialog.VOICE.synth_at, 1), "gen": dialog.VOICE.gen,
                              "speaking": dialog.VOICE.speaking(), "pending": len(dialog.VOICE.pending)}
             return self._json(200, out)
+        if self.path.startswith("/vacuum/"):
+            # the admin page «Пылесос» (services/admin): the map, the fit, a zone shown before it is cleaned
+            import urllib.parse
+            from core import vacmap, vacuum
+            u = urllib.parse.urlparse(self.path)
+            q = dict(urllib.parse.parse_qsl(u.query))
+            try:
+                if u.path == "/vacuum/map":
+                    d = vacmap.decode(vacuum._call("/state/map", timeout=8))
+                    st = vacuum.state()
+                    return self._json(200, dict(d, state=st, align=vacuum.align(),
+                                                auto=vacuum._jread(vacuum.AUTO, {}), good=vacuum.GOOD))
+                if u.path == "/vacuum/zones":
+                    t, z, why = vacuum.plan_zones(q.get("where", ""))
+                    return self._json(200, {"target": t, "rects": z, "why": why})
+            except Exception as e:
+                return self._json(502, {"detail": f"пылесос: {e}"})
         if self.path == "/health":
             # busy: answering, a tool (a picture) running, or speaking - deploy/linux.sh waits for it
             busy = llm.ACTIVE[0] > 0 or dialog.VOICE.busy_until > time.time()
@@ -106,6 +123,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except anthropic.APIError as e:
                 log("chat error:", e)
                 return self._json(200, {"reply": "Ой, я сейчас не могу ответить, попробуй чуть позже.", "show": []})
+        if self.path in ("/vacuum/act", "/vacuum/fit"):
+            from core import vacuum
+            try:
+                req = json.loads(body or b"{}")
+                if self.path == "/vacuum/fit":
+                    return self._json(200, {"fit": vacuum.fit_now(force=True)})
+                return self._json(200, {"reply": vacuum.act(req.get("action") or "status", req.get("where") or "")})
+            except Exception as e:
+                return self._json(502, {"detail": f"пылесос: {e}"})
         if self.path == "/remote":
             # the film's remote in Telegram (telegram.py): family only, no Claude, no dialog
             try:
@@ -123,6 +149,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 dialog.on_phrase(json.loads(body))
             except ValueError:
                 pass
+
+
+class VacuumHandler(Handler):
+    """Only /vacuum/* - for the admin page in its container. Served on the docker bridge (not the LAN), and
+    never /chat: that one trusts the sender's Telegram id and stays on 127.0.0.1."""
+    def do_GET(self):
+        if not self.path.startswith("/vacuum/"):
+            return self._json(404, {"error": "not found"})
+        super().do_GET()
+
+    def do_POST(self):
+        if not self.path.startswith("/vacuum/"):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            return self._json(404, {"error": "not found"})
+        super().do_POST()
+
+
+def start_vacuum_api():
+    bind = os.environ.get("EVA_VACUUM_API", "172.17.0.1:8082")
+    host, port = bind.rsplit(":", 1)
+    try:
+        srv = http.server.ThreadingHTTPServer((host, int(port)), VacuumHandler)
+    except OSError as e:
+        log(f"vacuum api: not on {bind}: {e}")
+        return
+    threading.Thread(target=srv.serve_forever, daemon=True, name="vacuum-api").start()
 
 
 def start_slideshow():
@@ -160,6 +212,9 @@ if __name__ == "__main__":
     commands.ensure()
     from core import watchers          # camera scenarios over the eyes' events (the admin page «Глаза»)
     watchers.start()
+    from core import vacuum
+    vacuum.watch()                       # the robot's map laid on the plan after each run
+    start_vacuum_api()
     # the body on the Station (app/body.py): its events in. A restart of the brain
     # ends the music - its queue lived here - so the body's mpg123 stops too and
     # the TV does not keep showing the player
