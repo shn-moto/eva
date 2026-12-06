@@ -19,6 +19,7 @@ import numpy as np
 
 CELL = 0.05                    # m, the plan's raster for matching
 NEAR = 0.12                    # m, a wall pixel this close to a plan wall counts as on it
+SCALE_MARGIN = 0.01    # how much better (fit) another scale must be than the plan's own
 
 
 # ---- Valetudo's map ----
@@ -215,6 +216,11 @@ def register(home, d, scales=(0.94, 1.08)):
         r = at(sc)
         if r and r["fit"] > best["fit"]:
             best = r
+    # the plan's own scale unless another is clearly better: a flat top (1.00-1.03 all alike on a half-map)
+    # made the scale jump, and a wall drawn 25 cm off had passed for 3.5 % (the balcony door, 2026-12-06)
+    one = tried.get(1.0)
+    if one and best["fit"] - one["fit"] < SCALE_MARGIN:
+        best = one
     return best
 
 
