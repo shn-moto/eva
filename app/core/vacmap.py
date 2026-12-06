@@ -118,7 +118,8 @@ def plan_walls(home, pad=1.0, builtins=False):
     w, h = home["size"]
     x0, y0 = -pad, -pad
     mask = np.zeros((int((h + 2 * pad) / CELL), int((w + 2 * pad) / CELL)), bool)
-    for q in home.get("walls") or []:
+    # a window is wall below its sill to the robot (the living room's curve is all windows, 2026-12-06)
+    for q in (home.get("walls") or []) + (home.get("windows") or []):
         m = _fill(mask, q["o"], x0, y0)
         for hole in q.get("h") or []:
             m &= ~_fill(mask, hole, x0, y0)
@@ -205,7 +206,19 @@ def register(home, d, scales=(0.94, 1.08), fixed=None):
         if r:
             r["align"] = {"m": [v * sc for v in r["align"]["m"]], "t": [v * sc for v in r["align"]["t"]]}
             r["scale"] = round(float(sc), 4)
+            # then shifted so the anchors sit on the plan's corners: the walls overall are pulled by furniture,
+            # the corners are exact (2026-12-06: the corridor 15 cm off, «сдвигать вверх, смотри по коридору»)
+            try:
+                anc = anchors(home, d, r["align"], plan_c=pc)
+                if len(anc) >= 2:
+                    t0 = r["align"]["t"]
+                    r["align"], _ = local(r["align"], anc, [[-99, -99], [99, 99]], near=0)
+                    r["anchors"] = len(anc)
+                    r["shift_cm"] = [round(float(v), 1) for v in np.subtract(r["align"]["t"], t0)]
+            except Exception:
+                pass
         return r
+    pc = corners_plan(home)
     if fixed:
         # the scale set once for this home (profile tuning vacuum.scale): a fit on part of a map must not
         # re-guess it - an edit of the plan made it jump 1.04 -> 1.00 and the whole map shrank (2026-12-06)
