@@ -112,8 +112,8 @@ def _fill(mask, poly, x0, y0):
 
 
 def plan_walls(home, pad=1.0, builtins=False):
-    """-> (wall mask, x0, y0): the plan's walls rasterised at CELL, with a margin round the home; with the
-    built-in furniture too if asked (the robot sees a wardrobe's front as a wall, 2026-12-06)."""
+    """-> (wall mask, x0, y0): the plan's walls rasterised at CELL, with a margin round the home; with what the
+    robot sees as walls too if asked: built-in furniture (a wardrobe's front) and doors kept shut (2026-12-06)."""
     w, h = home["size"]
     x0, y0 = -pad, -pad
     mask = np.zeros((int((h + 2 * pad) / CELL), int((w + 2 * pad) / CELL)), bool)
@@ -125,6 +125,12 @@ def plan_walls(home, pad=1.0, builtins=False):
     if builtins:
         for b in home.get("builtins") or []:
             mask |= _fill(mask, b["poly"], x0, y0)
+        for dr in home.get("doors") or []:
+            # a door kept shut (the entrance) is a wall to the robot: the plan's corners there are its anchors
+            if dr.get("closed"):
+                a, b = np.array(dr["a"], float), np.array(dr["b"], float)
+                n = np.array([a[1] - b[1], b[0] - a[0]]) / max(np.hypot(*(b - a)), 1e-9) * 0.09    # half an outer wall (18 cm)
+                mask |= _fill(mask, [a + n, b + n, b - n, a - n], x0, y0)
     return mask, x0, y0
 
 
@@ -392,7 +398,7 @@ def corners_robot(d):
     return out
 
 
-def anchors(home, d, align, reach=0.6, plan_c=None):
+def anchors(home, d, align, reach=0.4, plan_c=None):
     """The robot's corners matched to the plan's under a fit: same kind of corner, the nearest within `reach`
     m, one to one -> [{"plan": [x, y] m, "seen": [x, y] m (where it really is, on the plan), "robot": [x, y] cm}]."""
     pc = plan_c if plan_c is not None else corners_plan(home)
