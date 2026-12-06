@@ -2499,6 +2499,11 @@ function vcPaint() {
   svg.style.cursor = mode === "view" ? "default" : "crosshair";
   vcSide(VC.polling);
 }
+function vcFitLine(k, r) {               // vacmap.register: on_walls, floor_bad, margin; trusted by vacuum.trusted()
+  if (!r || r.on_walls == null) return "";
+  const t = r.fit == null ? `${Math.round(r.on_walls * 100)} % стен` : `стены ${Math.round(r.on_walls * 100)} %, пол на стенах ${Math.round(r.floor_bad * 100)} %, однозначность ${r.margin}`;
+  return `<div class="kv" title="стены: сколько его стен легло на стены плана (мебель снижает); пол на стенах: сколько проеханного пола попало на стены или за квартиру (неверная поза повышает); однозначность: во сколько раз эта поза лучше любой другой"><span>${k}</span><b>${r.trusted === false ? "не уверен: " : ""}${t}</b></div>`;
+}
 function vcSide(statusOnly) {             // a poll redraws only the status: the lists below keep focus while typing
   const d = VC.map, st = d && d.state || {}, al = vcAlign(), pg = VC.page || {}, auto = d && d.auto || {}, mode = $("#vc-mode").value;
   const man = pg.align, using = !d || !d.align ? "нет" : auto.align && JSON.stringify(d.align) === JSON.stringify(auto.align) ? "сам, по стенам" : "вручную, по точкам";
@@ -2516,7 +2521,7 @@ function vcSide(statusOnly) {             // a poll redraws only the status: the
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">${[["start", "Старт"], ["pause", "Пауза"], ["home", "Домой"], ["locate", "Где ты?"]].map(([a, t]) => `<button class="btn" data-act="${a}">${t}</button>`).join("")}</div>
     <h4 style="margin:12px 0 4px">Совмещение с планом</h4>
     ${kv("сейчас", VC.preview ? "новое, не сохранено" : al.guess ? "нет (карта посредине)" : using)}
-    ${auto.on_walls != null ? kv("сам нашёл", `${Math.round(auto.on_walls * 100)} % стен совпало${auto.on_walls < (d.good || .55) ? " — мало" : ""}`) : ""}
+    ${vcFitLine("взято", auto)}${d && d.last && d.last.at !== auto.at ? vcFitLine("последняя попытка", d.last) : ""}
     ${man ? kv("вручную", new Date(man.at * 1000).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })) : ""}
     ${VC.preview ? kv("точек", `${VC.pairs.length}, ошибка ${(VC.preview.err || 0).toFixed(0)} см`) : ""}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">
@@ -2529,7 +2534,7 @@ function vcSide(statusOnly) {             // a poll redraws only the status: the
   S.querySelector("#vc-st").innerHTML = st_html;
   S.querySelectorAll("[data-act]").forEach(b => b.onclick = () => vcAct(b.dataset.act, ""));
   on("#vc-fit", async () => { toast("Совмещаю…"); try { const r = await api("/api/vacuum/fit", {}); const f = r.fit;
-    toast(!f ? "Нечего совмещать: карты ещё нет" : f.on_walls >= (VC.map.good || .55) ? `Совместил: ${Math.round(f.on_walls * 100)} % стен совпало` : `Только ${Math.round(f.on_walls * 100)} % стен совпало — не беру, совмести по точкам`);
+    toast(!f ? "Нечего совмещать: карты ещё нет" : f.trusted ? `Совместил: ${Math.round(f.on_walls * 100)} % стен совпало` : "Не уверен в совмещении — подожду, пока карта подрастёт, или совмести по точкам");
     VC.preview = null; await vcPoll(); } catch (e) { toast(e.message); } });
   on("#vc-unpair", () => { VC.pairs = []; VC.pend = null; VC.preview = null; vcPaint(); });
   on("#vc-apply", () => { const a = VC.preview; VC.page.align = { m: a.m, t: a.t, at: Date.now() / 1000, pairs: VC.pairs.map(p => ({ plan: p.p, robot: p.r })) };

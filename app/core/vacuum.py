@@ -118,7 +118,17 @@ def _zone_body(rects):
 
 PAGE = "/var/lib/eva/vacuum.json"          # the admin page's places, areas, manual fit
 AUTO = "/var/lib/eva/vacuum-align.json"    # the fit found by watch()
-GOOD = profile.tune("vacuum.good_fit", 0.55)   # share of the robot's walls on the plan's walls to trust a fit
+GOOD = profile.tune("vacuum.good_fit", 0.55)   # (old fits) share of the robot's walls on the plan's walls
+
+
+def trusted(r):
+    """A fit found by itself to be used: walls on walls, hardly any floor on walls, and no other pose near as
+    good (vacmap.register). Furniture keeps on_walls low (44 % on the first run, 2026-12-06) - not the test."""
+    if "fit" not in r:
+        return r.get("on_walls", 0) >= GOOD
+    return (r["fit"] >= profile.tune("vacuum.fit_min", 0.3)
+            and r.get("floor_bad", 1) <= profile.tune("vacuum.floor_bad_max", 0.04)
+            and r.get("margin", 0) >= profile.tune("vacuum.fit_margin", 1.15))
 _cache = {}
 
 
@@ -161,7 +171,7 @@ def home():
 def align():
     """The fit robot <- plan in use: the newer of the manual one (page) and the found one (watch)."""
     man, auto = page().get("align"), _jread(AUTO, {})
-    if auto.get("align") and auto.get("on_walls", 0) >= GOOD and (not man or auto.get("at", 0) > man.get("at", 0)):
+    if auto.get("align") and trusted(auto) and (not man or auto.get("at", 0) > man.get("at", 0)):
         return auto["align"]
     return man if man and man.get("m") else None
 
@@ -240,11 +250,13 @@ def _said(t):
 
 
 # ---- the fit found by itself: every new map of the robot laid on the plan ----
-_watch = {"started": False, "nonce": None, "walls": 0}
+_watch = {"started": False, "nonce": None, "walls": 0, "last": None}
 
 
-def fit_now(force=False):
-    """Lay the robot's current map on the plan; saved when it holds. -> the result or None."""
+def fit_now(force=False, grow=50):
+    """Lay the robot's current map on the plan; saved when it holds (an untrusted one leaves the last good fit
+    in use: the dock most likely stayed). `grow`: wall pixels the same map must gain to be fitted again.
+    -> the result or None."""
     from core import vacmap
     h = home()
     if not h or not url():
@@ -253,7 +265,7 @@ def fit_now(force=False):
     n = sum(r[2] for r in d["walls"])
     if d["default"] or n < 150:
         return None
-    if not force and d["nonce"] == _watch["nonce"] and abs(n - _watch["walls"]) < 50:
+    if not force and d["nonce"] == _watch["nonce"] and n - _watch["walls"] < grow:
         return None
     t0 = time.time()
     res = vacmap.register(h, d)
@@ -261,9 +273,12 @@ def fit_now(force=False):
     if not res:
         return None
     res.update(at=time.time(), nonce=d["nonce"], walls=n, secs=round(time.time() - t0, 1))
-    log(f"vacuum: map fit on the plan: {res['on_walls']:.0%} of {n} wall pixels on walls, turn {res['deg']}°"
-        f"{' mirrored' if res['mirror'] else ''}, {res['secs']} s" + ("" if res["on_walls"] >= GOOD else " - not trusted"))
-    if res["on_walls"] >= GOOD:
+    res["trusted"] = trusted(res)
+    _watch["last"] = res
+    log(f"vacuum: map fit on the plan: {res['on_walls']:.0%} of {n} wall pixels on walls, floor on walls "
+        f"{res['floor_bad']:.0%}, margin {res['margin']}, turn {res['deg']}°{' mirrored' if res['mirror'] else ''}, "
+        f"{res['secs']} s" + ("" if res["trusted"] else " - not trusted"))
+    if res["trusted"]:
         try:
             with open(AUTO + ".tmp", "w", encoding="utf-8") as f:
                 json.dump(res, f)
@@ -274,8 +289,8 @@ def fit_now(force=False):
 
 
 def watch():
-    """Background: after a run (back on the dock with a new map) the map is fitted again - the dock may
-    have been moved, and the robot's frame with it."""
+    """Background: the map is fitted again as it grows during a run (by a quarter) and after it (back on the
+    dock) - the dock may have been moved, and the robot's frame with it."""
     if _watch["started"] or not url():
         return
     _watch["started"] = True
@@ -289,6 +304,8 @@ def watch():
                     fit_now()
                 elif last is None:
                     fit_now()
+                elif st == "cleaning":
+                    fit_now(grow=max(150, _watch["walls"] // 4))
                 last = st
             except Exception as e:
                 last = None if last is None else last

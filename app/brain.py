@@ -73,7 +73,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     d = vacmap.decode(vacuum._call("/state/map", timeout=8))
                     st = vacuum.state()
                     return self._json(200, dict(d, state=st, align=vacuum.align(),
-                                                auto=vacuum._jread(vacuum.AUTO, {}), good=vacuum.GOOD))
+                                                auto=vacuum._jread(vacuum.AUTO, {}), last=vacuum._watch["last"]))
                 if u.path == "/vacuum/zones":
                     t, z, why = vacuum.plan_zones(q.get("where", ""))
                     return self._json(200, {"target": t, "rects": z, "why": why})

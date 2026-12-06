@@ -145,25 +145,73 @@ def _score(field, x0, y0, pts):
     return float(s.mean())
 
 
+def floor_points(d, most=3000):
+    """The floor the robot has seen (driven or scanned), pixel centres in cm, at most `most`."""
+    px = d["px"]
+    a = np.array([((x + k) * px + px / 2, y * px + px / 2) for x, y, n in d["floor"] for k in range(n)], float).reshape(-1, 2)
+    if len(a) > most:
+        a = a[np.linspace(0, len(a) - 1, most).astype(int)]
+    return a
+
+
+def _rot(deg):
+    r = math.radians(deg)
+    return np.array([[math.cos(r), -math.sin(r)], [math.sin(r), math.cos(r)]])
+
+
+def _share(grid, x0, y0, q, outside):
+    """The share of points on true cells of a boolean grid; points off the grid count as `outside`."""
+    ix = ((q[:, 0] - x0) / CELL).astype(int)
+    iy = ((q[:, 1] - y0) / CELL).astype(int)
+    ok = (ix >= 0) & (iy >= 0) & (ix < grid.shape[1]) & (iy < grid.shape[0])
+    b = np.full(len(q), outside, bool)
+    b[ok] = grid[iy[ok], ix[ok]]
+    return float(b.mean()) if len(q) else 0.0
+
+
 def register(home, d, step_deg=2.0):
-    """The robot's map onto the plan -> {"align", "score", "on_walls"} or None (too few walls).
-    score: mean closeness of the robot's wall pixels to the plan's walls; on_walls: the share within NEAR."""
+    """The robot's map onto the plan -> {"align", "fit", "on_walls", "floor_bad", "margin", ...} or None.
+
+    on_walls: the share of the robot's wall pixels within NEAR of a plan wall - furniture lowers it;
+    floor_bad: the share of the floor it saw that lands on a plan wall or outside the home - a wrong pose
+    raises it; fit = on_walls - 3 * floor_bad; margin: fit over the best other pose's (one putting the walls
+    0.6 m away on average; 1 = two poses as good). 2026-12-06, the first half-run: the right pose 44 % on walls, a pose
+    turned 100° 43 % - but 1 % against 14 % of the floor on walls, so the floor decides."""
     v = wall_points(d) / 100.0                       # robot metres
     if len(v) < 150:
         return None
+    mean = v.mean(0)
+    vc = v - mean
+    fc = floor_points(d) / 100.0 - mean
     mask, x0, y0 = plan_walls(home)
+    inside = np.zeros(mask.shape, bool)
+    for q in home.get("outline") or []:
+        inside |= _fill(mask, q["o"], x0, y0)
+    if not inside.any():
+        inside[:] = True
+    solid = mask.copy()                              # the walls less a cell: floor right at a wall is fine
+    solid[1:] &= mask[:-1]; solid[:-1] &= mask[1:]; solid[:, 1:] &= mask[:, :-1]; solid[:, :-1] &= mask[:, 1:]
+    bad = solid | ~inside
+    near = near_field(mask, int(NEAR / CELL)) > 0
     field = near_field(mask, int(0.25 / CELL))
     H, W = mask.shape
     F = np.fft.rfft2(field, s=(2 * H, 2 * W))
-    best = (-1, None)
-    vc = v - v.mean(0)
+    k = int(0.6 / CELL)
+
+    def place(mirror, deg, shift, pts):
+        return (pts * ([1, -1] if mirror else [1, 1])) @ _rot(deg).T + shift
+
+    def judge(mirror, deg, shift):
+        on = _share(near, x0, y0, place(mirror, deg, shift, vc), False)
+        fb = _share(bad, x0, y0, place(mirror, deg, shift, fc), True) if len(fc) else 0.0
+        return on - 3 * fb, on, fb
+
+    # coarse: every turn (and mirrored), the shift from a cross-correlation, three peaks per turn
+    cands = []
     for mirror in (False, True):
         q0 = vc * ([1, -1] if mirror else [1, 1])
         for deg in np.arange(0, 360, step_deg):
-            r = math.radians(deg)
-            rot = np.array([[math.cos(r), -math.sin(r)], [math.sin(r), math.cos(r)]])
-            q = q0 @ rot.T
-            # the points as a raster of their own, correlated with the plan's field: the best shift
+            q = q0 @ _rot(deg).T
             lo = q.min(0)
             ij = ((q - lo) / CELL).astype(int)
             hh, ww = ij[:, 1].max() + 1, ij[:, 0].max() + 1
@@ -172,36 +220,50 @@ def register(home, d, step_deg=2.0):
             P = np.zeros((hh, ww), np.float32)
             np.add.at(P, (ij[:, 1], ij[:, 0]), 1)
             c = np.fft.irfft2(F * np.conj(np.fft.rfft2(P, s=(2 * H, 2 * W))), s=(2 * H, 2 * W))[:H, :W]
-            k = int(np.argmax(c))
-            sy, sx = divmod(k, W)
-            val = c[sy, sx] / len(q)
-            if val > best[0]:
-                shift = np.array([x0 + sx * CELL, y0 + sy * CELL]) - lo
-                best = (val, (mirror, deg, shift))
-    mirror, deg, shift = best[1]
+            for _ in range(3):
+                sy, sx = divmod(int(np.argmax(c)), W)
+                cands.append((c[sy, sx] / len(q), mirror, float(deg), np.array([x0 + sx * CELL, y0 + sy * CELL]) - lo))
+                c[max(0, sy - k):sy + k + 1, max(0, sx - k):sx + k + 1] = -1
+    if not cands:
+        return None
+    cands.sort(key=lambda c: -c[0])
+    # each of the best few nudged a little, then judged by walls and floor
+    judged = []
+    for _, mirror, deg, shift in cands[:30]:
+        top = (-9, None)
+        for dd in (-2, -1, 0, 1, 2):
+            q = place(mirror, deg + dd, shift, vc)
+            for dx in np.arange(-.1, .101, .05):
+                for dy in np.arange(-.1, .101, .05):
+                    s = _score(field, x0, y0, q + (dx, dy))
+                    if s > top[0]:
+                        top = (s, (deg + dd, shift + (dx, dy)))
+        dg, sh = top[1]
+        judged.append((judge(mirror, dg, sh), mirror, dg, sh))
+    judged.sort(key=lambda j: -j[0][0])
+    (_, _, _), mirror, deg, shift = judged[0]
     # fine: turn ±2.5° by 0.25°, shift ±15 cm by 2.5 cm, on the smooth field
-    q0 = vc * ([1, -1] if mirror else [1, 1])
     top = (-1, None)
     for dd in np.arange(-2.5, 2.51, .25):
-        r = math.radians(deg + dd)
-        rot = np.array([[math.cos(r), -math.sin(r)], [math.sin(r), math.cos(r)]])
-        q = q0 @ rot.T + shift
+        q = place(mirror, deg + dd, shift, vc)
         for dx in np.arange(-.15, .151, .025):
             for dy in np.arange(-.15, .151, .025):
                 s = _score(field, x0, y0, q + (dx, dy))
                 if s > top[0]:
                     top = (s, (deg + dd, shift + (dx, dy)))
     deg, shift = top[1]
-    r = math.radians(deg)
-    rot = np.array([[math.cos(r), -math.sin(r)], [math.sin(r), math.cos(r)]])
+    fit, on, fb = judge(mirror, deg, shift)
+    # another pose = the robot's walls put elsewhere (0.6 m apart on average), not the same one turned a little
+    here = place(mirror, deg, shift, vc)
+    other = max([j[0][0] for j in judged[1:]
+                 if np.sqrt(((place(j[1], j[2], j[3], vc) - here) ** 2).sum(1).mean()) > 0.6] + [0.0])
     # plan = rot @ (S @ (robot_m - mean)) + shift  ->  robot_cm = 100 * (S @ rot.T @ (plan - shift)) + 100 * mean
     S = np.diag([1, -1]) if mirror else np.eye(2)
-    m = 100 * S @ rot.T
-    t = 100 * v.mean(0) - m @ shift
-    q = vc * ([1, -1] if mirror else [1, 1]) @ rot.T + shift
-    on = float((_dist_ok(mask, x0, y0, q)).mean())
+    m = 100 * S @ _rot(deg).T
+    t = 100 * mean - m @ shift
     return {"align": {"m": [float(x) for x in m.ravel()], "t": [float(x) for x in t]},
-            "score": round(top[0], 3), "on_walls": round(on, 3), "mirror": bool(mirror), "deg": round(float(deg), 2)}
+            "score": round(top[0], 3), "fit": round(fit, 3), "on_walls": round(on, 3), "floor_bad": round(fb, 3),
+            "margin": round(fit / other, 2) if other > 0.01 else 9.0, "mirror": bool(mirror), "deg": round(float(deg), 2)}
 
 
 def _dist_ok(mask, x0, y0, q):
