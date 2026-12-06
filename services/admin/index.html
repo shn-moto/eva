@@ -2405,11 +2405,13 @@ $("#ws-rec").onclick = async () => {
 // ---- «Команды» (admin.py /api/commands -> app/core/commands.py) ----
 const CM = { items: [], places: [] };
 const CACT = { say: "сказать вслух", telegram: "в Телеграм", where: "где человек", wake: "включить компьютер",
-  weather: "погода", alarm: "будильник", remind: "напомнить", index: "индексация фото", calendar: "календарь", power: "электричество" };
+  weather: "погода", alarm: "будильник", remind: "напомнить", index: "индексация фото", calendar: "календарь", power: "электричество", vacuum: "пылесос" };
 // the standard commands (app/core/simple.py): what "Где / кому" means for them
 const CTGT = { weather: [["", "по словам («завтра»)"], ["today", "сегодня"], ["tomorrow", "завтра"], ["week", "неделя"]],
   index: [["start", "запустить"], ["status", "как идёт"], ["stop", "остановить"]],
-  calendar: [["", "по словам (пусто — завтра)"], ["today", "сегодня"], ["tomorrow", "завтра"], ["week", "неделя"]] };
+  calendar: [["", "по словам (пусто — завтра)"], ["today", "сегодня"], ["tomorrow", "завтра"], ["week", "неделя"]],
+  vacuum: [["", "по словам («убери зал», «на базу»)"], ["start", "убрать (слова — комната)"], ["home", "на базу"],
+    ["pause", "пауза"], ["stop", "стоп"], ["status", "что делает"], ["locate", "подать голос"]] };
 function cmRender() {
   const opt = (pairs, cur) => (cur && !pairs.some(([v]) => v === cur) ? [...pairs, [cur, cur + " (нет такого)"]] : pairs)
     .map(([v, t]) => `<option value="${esc(v)}"${v === (cur || "") ? " selected" : ""}>${esc(t)}</option>`).join("");
