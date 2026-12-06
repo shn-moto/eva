@@ -278,7 +278,7 @@ def fit_now(force=False, grow=50):
     if not force and d["nonce"] == _watch["nonce"] and n - _watch["walls"] < grow:
         return None
     t0 = time.time()
-    res = vacmap.register(h, d)
+    res = vacmap.register(h, d, fixed=profile.tune("vacuum.scale", 0.0) or None)
     _watch.update(nonce=d["nonce"], walls=n)
     if not res:
         return None

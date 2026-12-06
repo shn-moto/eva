@@ -196,7 +196,7 @@ def _share(grid, x0, y0, q, outside):
     return float(b.mean()) if len(q) else 0.0
 
 
-def register(home, d, scales=(0.94, 1.08)):
+def register(home, d, scales=(0.94, 1.08), fixed=None):
     """The robot's map onto the plan at the scale that fits best: a plan from a phone's scan came out 3.5 %
     smaller than the robot's lidar sees it - 30-40 cm across the living room (2026-12-06). -> as _register,
     plus "scale" (the robot's metres per plan metre); the align carries it."""
@@ -206,6 +206,10 @@ def register(home, d, scales=(0.94, 1.08)):
             r["align"] = {"m": [v * sc for v in r["align"]["m"]], "t": [v * sc for v in r["align"]["t"]]}
             r["scale"] = round(float(sc), 4)
         return r
+    if fixed:
+        # the scale set once for this home (profile tuning vacuum.scale): a fit on part of a map must not
+        # re-guess it - an edit of the plan made it jump 1.04 -> 1.00 and the whole map shrank (2026-12-06)
+        return at(fixed)
     tried = {}
     for sc in np.arange(scales[0], scales[1] + 1e-9, .02):
         tried[round(float(sc), 4)] = at(sc)
