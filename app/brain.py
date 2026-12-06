@@ -72,7 +72,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if u.path == "/vacuum/map":
                     d = vacmap.decode(vacuum._call("/state/map", timeout=8))
                     st = vacuum.state()
-                    return self._json(200, dict(d, state=st, align=vacuum.align(),
+                    al, anc = vacuum.align(), []
+                    if al and not d["default"] and vacuum.home():
+                        try:
+                            anc = vacmap.anchors(vacuum.home(), d, al)
+                        except Exception as e:
+                            log(f"vacuum: anchors: {e}")
+                    return self._json(200, dict(d, state=st, align=al, anchors=anc,
                                                 auto=vacuum._jread(vacuum.AUTO, {}), last=vacuum._watch["last"]))
                 if u.path == "/vacuum/zones":
                     t, z, why = vacuum.plan_zones(q.get("where", ""))

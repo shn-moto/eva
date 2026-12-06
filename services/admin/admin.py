@@ -1837,7 +1837,8 @@ async def vac_page_post(request: Request):
     if b.get("align") and b["align"].get("m"):
         a = b["align"]
         out["align"] = {"m": [float(v) for v in a["m"]][:4], "t": [float(v) for v in a["t"]][:2],
-                        "at": float(a.get("at") or time.time()), "pairs": a.get("pairs") or []}
+                        "at": float(a.get("at") or time.time()), "pairs": a.get("pairs") or [],
+                        "map": a.get("map")}      # the robot's map it was made on (vacmap.decode nonce)
     if isinstance(b.get("names"), dict):
         out["names"] = {str(k)[:40]: str(v)[:40] for k, v in b["names"].items()}
     _jsave(VAC_PAGE, out)

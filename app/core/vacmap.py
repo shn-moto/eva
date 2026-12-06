@@ -7,7 +7,7 @@ Two frames:
 
     align = {"m": [a, b, c, d], "t": [tx, ty]}      robot = M @ plan + t   (cm from m: |M| ~ 100)
 
-register() finds the align itself: the robot's wall pixels laid on the plan's walls, every turn of 2° (and
+register() finds the align itself: the robot's wall pixels laid on the plan's walls, turned so its straight walls run along the plan's (one of four ways, and
 mirrored) with the shift from a cross-correlation, then refined on a fine grid. So the dock may be moved:
 after the next run the new map lands on the plan again (user, 2026-12-06: «крутнулся и понял, где он»).
 
@@ -37,7 +37,9 @@ def decode(m):
     "robot": [x, y, angle] or None, "dock": [x, y] or None, "default": the placeholder map, "nonce"}."""
     px = m.get("pixelSize", 5)
     out = {"px": px, "walls": [], "floor": [], "path": [], "robot": None, "dock": None,
-           "default": bool((m.get("metaData") or {}).get("defaultMap")), "nonce": (m.get("metaData") or {}).get("nonce")}
+           "default": bool((m.get("metaData") or {}).get("defaultMap")),
+           # the map's id: Valetudo's nonce is new on every request, vendorMapId stays for a run (2026-12-06)
+           "nonce": (m.get("metaData") or {}).get("vendorMapId") or (m.get("metaData") or {}).get("nonce")}
     for layer in m.get("layers") or []:
         if layer.get("type") == "wall":
             out["walls"] += runs(layer)
@@ -109,8 +111,9 @@ def _fill(mask, poly, x0, y0):
     return c
 
 
-def plan_walls(home, pad=1.0):
-    """-> (wall mask, x0, y0): the plan's walls rasterised at CELL, with a margin round the home."""
+def plan_walls(home, pad=1.0, builtins=False):
+    """-> (wall mask, x0, y0): the plan's walls rasterised at CELL, with a margin round the home; with the
+    built-in furniture too if asked (the robot sees a wardrobe's front as a wall, 2026-12-06)."""
     w, h = home["size"]
     x0, y0 = -pad, -pad
     mask = np.zeros((int((h + 2 * pad) / CELL), int((w + 2 * pad) / CELL)), bool)
@@ -119,6 +122,9 @@ def plan_walls(home, pad=1.0):
         for hole in q.get("h") or []:
             m &= ~_fill(mask, hole, x0, y0)
         mask |= m
+    if builtins:
+        for b in home.get("builtins") or []:
+            mask |= _fill(mask, b["poly"], x0, y0)
     return mask, x0, y0
 
 
@@ -154,6 +160,20 @@ def floor_points(d, most=3000):
     return a
 
 
+def dominant(pts_cm):
+    """The direction of the straight walls among points (cm), mod 90°: the turn whose lines and their
+    perpendiculars pile up sharpest. Furniture and round walls barely count - a long wall piles high."""
+    ths = np.arange(0, 180, .25)
+    best = []
+    for t in np.radians(ths):
+        p = pts_cm @ np.array([math.cos(t), math.sin(t)])
+        c = np.bincount(((p - p.min()) / 5).astype(int)).astype(float)
+        best.append((c * c).sum())
+    best = np.array(best)
+    both = best[:360] + best[360:]
+    return float(ths[int(np.argmax(both))])
+
+
 def _rot(deg):
     r = math.radians(deg)
     return np.array([[math.cos(r), -math.sin(r)], [math.sin(r), math.cos(r)]])
@@ -169,8 +189,31 @@ def _share(grid, x0, y0, q, outside):
     return float(b.mean()) if len(q) else 0.0
 
 
-def register(home, d, step_deg=2.0):
-    """The robot's map onto the plan -> {"align", "fit", "on_walls", "floor_bad", "margin", ...} or None.
+def register(home, d, scales=(0.94, 1.08)):
+    """The robot's map onto the plan at the scale that fits best: a plan from a phone's scan came out 3.5 %
+    smaller than the robot's lidar sees it - 30-40 cm across the living room (2026-12-06). -> as _register,
+    plus "scale" (the robot's metres per plan metre); the align carries it."""
+    def at(sc):
+        r = _register(home, dict(d, px=d["px"] / sc))        # the robot's map shrunk by sc, laid as it is
+        if r:
+            r["align"] = {"m": [v * sc for v in r["align"]["m"]], "t": [v * sc for v in r["align"]["t"]]}
+            r["scale"] = round(float(sc), 4)
+        return r
+    tried = {}
+    for sc in np.arange(scales[0], scales[1] + 1e-9, .02):
+        tried[round(float(sc), 4)] = at(sc)
+    best = max((r for r in tried.values() if r), key=lambda r: r["fit"], default=None)
+    if not best:
+        return None
+    for sc in (best["scale"] - .01, best["scale"] - .005, best["scale"] + .005, best["scale"] + .01):
+        r = at(sc)
+        if r and r["fit"] > best["fit"]:
+            best = r
+    return best
+
+
+def _register(home, d):
+    """The robot's map onto the plan at the plan's scale -> {"align", "fit", "on_walls", "floor_bad", "margin", ...} or None.
 
     on_walls: the share of the robot's wall pixels within NEAR of a plan wall - furniture lowers it;
     floor_bad: the share of the floor it saw that lands on a plan wall or outside the home - a wrong pose
@@ -183,14 +226,15 @@ def register(home, d, step_deg=2.0):
     mean = v.mean(0)
     vc = v - mean
     fc = floor_points(d) / 100.0 - mean
-    mask, x0, y0 = plan_walls(home)
+    walls, x0, y0 = plan_walls(home)
+    mask = plan_walls(home, builtins=True)[0]        # what the robot sees as a wall: walls and the built-ins
     inside = np.zeros(mask.shape, bool)
     for q in home.get("outline") or []:
         inside |= _fill(mask, q["o"], x0, y0)
     if not inside.any():
         inside[:] = True
-    solid = mask.copy()                              # the walls less a cell: floor right at a wall is fine
-    solid[1:] &= mask[:-1]; solid[:-1] &= mask[1:]; solid[:, 1:] &= mask[:, :-1]; solid[:, :-1] &= mask[:, 1:]
+    solid = walls.copy()                             # floor is judged by the walls only: under a bed is floor                              # the walls less a cell: floor right at a wall is fine
+    solid[1:] &= walls[:-1]; solid[:-1] &= walls[1:]; solid[:, 1:] &= walls[:, :-1]; solid[:, :-1] &= walls[:, 1:]
     bad = solid | ~inside
     near = near_field(mask, int(NEAR / CELL)) > 0
     field = near_field(mask, int(0.25 / CELL))
@@ -206,11 +250,15 @@ def register(home, d, step_deg=2.0):
         fb = _share(bad, x0, y0, place(mirror, deg, shift, fc), True) if len(fc) else 0.0
         return on - 3 * fb, on, fb
 
-    # coarse: every turn (and mirrored), the shift from a cross-correlation, three peaks per turn
+    # the turn is set by the straight walls: the robot's put along the plan's, one of four ways (and mirrored),
+    # ±0.25° at most - the free search took 4° on the first run, a mean of the walls (0.75°) and a sofa at 7°,
+    # and any freedom to turn lets the furniture pull it again (2026-12-06)
+    wd, pd = dominant(wall_points(d, most=6000)), dominant(np.argwhere(mask)[:, ::-1] * CELL * 100.0)
     cands = []
     for mirror in (False, True):
         q0 = vc * ([1, -1] if mirror else [1, 1])
-        for deg in np.arange(0, 360, step_deg):
+        base = pd + wd if mirror else pd - wd
+        for deg in [base + k * 90 for k in range(4)]:
             q = q0 @ _rot(deg).T
             lo = q.min(0)
             ij = ((q - lo) / CELL).astype(int)
@@ -231,7 +279,7 @@ def register(home, d, step_deg=2.0):
     judged = []
     for _, mirror, deg, shift in cands[:30]:
         top = (-9, None)
-        for dd in (-2, -1, 0, 1, 2):
+        for dd in (0,):
             q = place(mirror, deg + dd, shift, vc)
             for dx in np.arange(-.1, .101, .05):
                 for dy in np.arange(-.1, .101, .05):
@@ -242,9 +290,9 @@ def register(home, d, step_deg=2.0):
         judged.append((judge(mirror, dg, sh), mirror, dg, sh))
     judged.sort(key=lambda j: -j[0][0])
     (_, _, _), mirror, deg, shift = judged[0]
-    # fine: turn ±2.5° by 0.25°, shift ±15 cm by 2.5 cm, on the smooth field
+    # fine: turn ±0.25°, shift ±15 cm by 2.5 cm, on the smooth field
     top = (-1, None)
-    for dd in np.arange(-2.5, 2.51, .25):
+    for dd in (-.25, 0, .25):
         q = place(mirror, deg + dd, shift, vc)
         for dx in np.arange(-.15, .151, .025):
             for dy in np.arange(-.15, .151, .025):
@@ -264,6 +312,131 @@ def register(home, d, step_deg=2.0):
     return {"align": {"m": [float(x) for x in m.ravel()], "t": [float(x) for x in t]},
             "score": round(top[0], 3), "fit": round(fit, 3), "on_walls": round(on, 3), "floor_bad": round(fb, 3),
             "margin": round(fit / other, 2) if other > 0.01 else 9.0, "mirror": bool(mirror), "deg": round(float(deg), 2)}
+
+
+# ---- anchors: corners where two straight walls meet, matched between the robot's map and the plan ----
+# The plan is drawn by hand and the robot sees furniture: one rigid fit is off by 20-40 cm here and there
+# (2026-12-06). Corners seen on this very map and found on the plan pull a zone to where it really is
+# (local()) and show on the admin page where the plan is off (user: «узнавать зацепки в каждом месте и сводить
+# координаты к единой по этим точкам»).
+
+def _segments(grid, min_len, gap=2):
+    """Axis-aligned straight runs of a boolean raster -> [(axis, pos, a, b)] in cells; axis "h" runs along x."""
+    out = []
+    for axis, g in (("h", grid), ("v", grid.T)):
+        raw = []
+        for i, row in enumerate(g):
+            idx = np.flatnonzero(row)
+            if not len(idx):
+                continue
+            cut = np.flatnonzero(np.diff(idx) > gap + 1)
+            for s_, e_ in zip(np.r_[0, cut + 1], np.r_[cut, len(idx) - 1]):
+                if idx[e_] - idx[s_] + 1 >= min_len:
+                    raw.append((i, idx[s_], idx[e_]))
+        groups = []                                  # a wall 2-3 cells thick: runs on next rows that overlap
+        for i, a, b in raw:
+            for gr in groups:
+                if i - gr[1] <= 1 and min(b, gr[3]) > max(a, gr[2]):
+                    gr[0].append(i); gr[1] = i; gr[2] = min(a, gr[2]); gr[3] = max(b, gr[3])
+                    break
+            else:
+                groups.append([[i], i, a, b])
+        out += [(axis, float(np.mean(rows)), a, b + 1) for rows, _, a, b in groups]
+    return out
+
+
+def _corners(segs, reach=3):
+    """Where an "h" and a "v" segment end at each other -> [(x, y, sx, sy)] in cells; sx, sy: where the arms go."""
+    out = []
+    H = [q for q in segs if q[0] == "h"]
+    V = [q for q in segs if q[0] == "v"]
+    for _, y, a, b in H:
+        for _, x, c, d in V:
+            if not (a - reach <= x <= b + reach and c - reach <= y <= d + reach):
+                continue
+            ex = min(abs(x - a), abs(x - b)) <= reach
+            ey = min(abs(y - c), abs(y - d)) <= reach
+            if ex and ey:
+                out.append((x, y, 1 if abs(x - a) <= reach else -1, 1 if abs(y - c) <= reach else -1))
+    return out
+
+
+def corners_plan(home):
+    """-> [(x, y, sx, sy)] in plan metres: the corners of the wall faces (walls and built-ins) inside the home."""
+    mask, x0, y0 = plan_walls(home, builtins=True)
+    inside = np.zeros(mask.shape, bool)
+    for q in home.get("outline") or []:
+        inside |= _fill(mask, q["o"], x0, y0)
+    free = inside & ~mask
+    face = mask & (np.roll(free, 1, 0) | np.roll(free, -1, 0) | np.roll(free, 1, 1) | np.roll(free, -1, 1))
+    return [(x0 + (x + .5) * CELL, y0 + (y + .5) * CELL, sx, sy) for x, y, sx, sy in _corners(_segments(face, 8))]
+
+
+def corners_robot(d):
+    """-> [(x, y, (ax, ay), (bx, by))] in robot cm: corners of its straight walls and their arms' directions.
+    Arms of at least 60 cm: a round wall drawn in pixels makes steps, not corners."""
+    v = wall_points(d, most=100000)
+    if len(v) < 50:
+        return []
+    wd = dominant(v[np.linspace(0, len(v) - 1, min(len(v), 6000)).astype(int)])
+    r = _rot(wd)
+    q = v @ r                                        # turned so its walls run along the axes (r.T applied)
+    lo = q.min(0)
+    ij = ((q - lo) / 5).astype(int)
+    g = np.zeros(ij.max(0)[::-1] + 1, bool)
+    g[ij[:, 1], ij[:, 0]] = True
+    out = []
+    for x, y, sx, sy in _corners(_segments(g, 12)):
+        p = r @ (lo + (np.array([x, y]) + .5) * 5)
+        out.append((float(p[0]), float(p[1]), tuple((r @ [sx, 0]).round(3)), tuple((r @ [0, sy]).round(3))))
+    return out
+
+
+def anchors(home, d, align, reach=0.6, plan_c=None):
+    """The robot's corners matched to the plan's under a fit: same kind of corner, the nearest within `reach`
+    m, one to one -> [{"plan": [x, y] m, "seen": [x, y] m (where it really is, on the plan), "robot": [x, y] cm}]."""
+    pc = plan_c if plan_c is not None else corners_plan(home)
+    if not pc:
+        return []
+    m = np.array(align["m"], float).reshape(2, 2)
+    mi = np.linalg.inv(m)
+    P = np.array([[x, y] for x, y, _, _ in pc])
+    kinds = [(sx, sy) for _, _, sx, sy in pc]
+    pairs = []
+    for x, y, a, b in corners_robot(d):
+        seen = inverse(align, [[x, y]])[0]
+        da, db = mi @ a, mi @ b                      # the arms on the plan
+        k = (int(np.sign(round(da[0] + db[0], 3))), int(np.sign(round(da[1] + db[1], 3))))
+        dist = np.hypot(*(P - seen).T)
+        for j in np.argsort(dist):
+            if dist[j] > reach:
+                break
+            if kinds[j] == k:
+                pairs.append((dist[j], j, seen, [x, y]))
+                break
+    pairs.sort(key=lambda p: p[0])
+    used, out = set(), []
+    for dd, j, seen, rb in pairs:
+        if j not in used:
+            used.add(j)
+            out.append({"plan": [round(float(P[j][0]), 3), round(float(P[j][1]), 3)],
+                        "seen": [round(float(seen[0]), 3), round(float(seen[1]), 3)],
+                        "robot": [round(rb[0]), round(rb[1])], "d": round(float(dd), 3)})
+    return out
+
+
+def local(align, anc, poly, near=1.0):
+    """The fit pulled by the anchors round an outline (within `near` m of its box): the plan's corners there
+    moved to where the robot sees them. -> (align, how many anchors pulled it)."""
+    p = np.asarray(poly, float)
+    lo, hi = p.min(0) - near, p.max(0) + near
+    sel = [a for a in anc if lo[0] <= a["plan"][0] <= hi[0] and lo[1] <= a["plan"][1] <= hi[1]]
+    if not sel:
+        return align, 0
+    delta = np.median(np.array([np.subtract(a["seen"], a["plan"]) for a in sel]), axis=0)
+    m = np.array(align["m"], float).reshape(2, 2)
+    # robot = M (plan + delta) + t: the room's outline put where its corners are really seen
+    return {"m": align["m"], "t": [float(v) for v in np.array(align["t"], float) + m @ delta]}, len(sel)
 
 
 def _dist_ok(mask, x0, y0, q):

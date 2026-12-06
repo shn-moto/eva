@@ -169,9 +169,11 @@ def home():
 
 
 def align():
-    """The fit robot <- plan in use: the newer of the manual one (page) and the found one (watch)."""
+    """The fit robot <- plan in use: the newer of the manual one (page) and the found one (watch); a manual one
+    made on this very map stays until the robot draws a new one (a new run: the dock may have moved)."""
     man, auto = page().get("align"), _jread(AUTO, {})
-    if auto.get("align") and trusted(auto) and (not man or auto.get("at", 0) > man.get("at", 0)):
+    fresh = not man or (auto.get("at", 0) > man.get("at", 0) and (not man.get("map") or auto.get("nonce") != man["map"]))
+    if auto.get("align") and trusted(auto) and fresh:
         return auto["align"]
     return man if man and man.get("m") else None
 
@@ -215,9 +217,11 @@ def target(where):
     return None
 
 
-def zones_for(t, al):
-    """A target -> rectangles in the robot's cm."""
+def zones_for(t, al, anc=()):
+    """A target -> rectangles in the robot's cm; the fit pulled locally by the anchors near it (vacmap.local)."""
     from core import vacmap
+    box = [[t["x"] - t["r"], t["y"] - t["r"]], [t["x"] + t["r"], t["y"] + t["r"]]] if t["kind"] == "place" else t["poly"]
+    al, t["anchors"] = vacmap.local(al, list(anc), box)
     if t["kind"] == "place":
         # a square round the place, as wide as the place itself plus the robot's reach round it
         cx, cy = vacmap.apply(al, [[t["x"], t["y"]]])[0]
@@ -234,7 +238,13 @@ def plan_zones(where):
     al = align()
     if not al:
         return t, [], "Карта пылесоса ещё не совмещена с планом: пусть он сначала раз уберёт всю квартиру."
-    z = zones_for(t, al)
+    try:
+        from core import vacmap
+        anc = vacmap.anchors(home(), vacmap.decode(_call("/state/map", timeout=8)), al)
+    except Exception as e:
+        log(f"vacuum: anchors: {e}")
+        anc = []
+    z = zones_for(t, al, anc)
     return t, z, "" if z else f"Не получилось построить зону для «{t['name']}»."
 
 
@@ -276,7 +286,7 @@ def fit_now(force=False, grow=50):
     res["trusted"] = trusted(res)
     _watch["last"] = res
     log(f"vacuum: map fit on the plan: {res['on_walls']:.0%} of {n} wall pixels on walls, floor on walls "
-        f"{res['floor_bad']:.0%}, margin {res['margin']}, turn {res['deg']}°{' mirrored' if res['mirror'] else ''}, "
+        f"{res['floor_bad']:.0%}, margin {res['margin']}, scale {res.get('scale', 1)}, turn {res['deg']}°{' mirrored' if res['mirror'] else ''}, "
         f"{res['secs']} s" + ("" if res["trusted"] else " - not trusted"))
     if res["trusted"]:
         try:
