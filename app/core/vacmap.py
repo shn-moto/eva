@@ -266,7 +266,13 @@ def _register(home, d):
     solid[1:] &= walls[:-1]; solid[:-1] &= walls[1:]; solid[:, 1:] &= walls[:, :-1]; solid[:, :-1] &= walls[:, 1:]
     bad = solid | ~inside
     near = near_field(mask, int(NEAR / CELL)) > 0
-    field = near_field(mask, int(0.25 / CELL))
+    # the search runs on the walls' faces to the rooms, all the robot can see: on whole walls a thick outer wall
+    # outweighed the rooms and a pose turned 90° won (2026-12-07, outer walls drawn 30 cm)
+    room = inside & ~mask
+    face = np.zeros_like(mask)
+    face[1:] |= room[:-1]; face[:-1] |= room[1:]; face[:, 1:] |= room[:, :-1]; face[:, :-1] |= room[:, 1:]
+    face &= mask
+    field = near_field(face, int(0.25 / CELL))
     H, W = mask.shape
     F = np.fft.rfft2(field, s=(2 * H, 2 * W))
     k = int(0.6 / CELL)
