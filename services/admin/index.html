@@ -2474,7 +2474,8 @@ function vcRender() {                    // the whole picture: the plan once, th
 }
 function vcPaint() {
   const svg = $("#vc-map svg"); if (!svg) return;
-  const al = vcAlign(), q = vcMat(al), d = VC.map, K = VC.K, mode = $("#vc-mode").value;
+  const al = vcAlign(), q = vcMat(al), K = VC.K, mode = $("#vc-mode").value;
+  const d = VC.map && !VC.map.default ? VC.map : null;   // the placeholder before the first run is Valetudo's «NO MAP DATA» in pixels
   const runs = (rs, px) => rs.map(([x, y, n]) => `M${x * px} ${y * px}h${n * px}v${px}h${-n * px}z`).join("");
   let ov = "";
   if (d && $("#vc-show").checked) ov += `<path d="${runs(d.floor, d.px)}" fill="#4d8fd6" opacity=".13"/><path d="${runs(d.walls, d.px)}" fill="#d0452f" opacity="${al.guess ? .9 : .7}"/>`;
