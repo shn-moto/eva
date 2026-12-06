@@ -126,6 +126,7 @@ INTENTS = {
     "panel": "показать/скрыть панель на экране: args.panel - chat (окно чата) или stats (панель статуса: её собственные траты на API, токены), args.show true/false. Семейные расходы, деньги, траты по месяцам - это claude",
     "time": "который час / какое сегодня число / день недели",
     "device_wake": "включить (разбудить) компьютер: args.query - какой, как сказано (комп, компьютер, пк, ноутбук)",
+    "vacuum": "робот-пылесос: args.action - start (убери, пропылесось, запусти пылесос, продолжи уборку), pause (пауза), stop (останови), home (на базу, домой, на зарядку), status (что делает, сколько заряда, закончил ли), locate (найди пылесос, где пылесос - он подаст голос); args.query - комната, только если сказана («пропылесось в зале» - зал)",
     "weather": "погода дома: args.day - today (сейчас, сегодня, без уточнения), tomorrow, week (на неделю, на выходные, на несколько дней). Погода в другом городе или совет (брать ли зонт в поездку) - claude",
     "alarm_set": "будильник ОДИН раз (поставь будильник, разбуди меня): args.time - ЧЧ:ММ в 24 часа («в семь вечера» 19:00, «в три» 03:00), args.day - tomorrow, если сказано «завтра». Каждый день, по будням, с музыкой - claude",
     "remind": "напомнить ОДИН раз тому, кто просит: args.query - о чём (без слова напомни и без времени), args.minutes - через сколько минут (через час 60, через полчаса 30) ИЛИ args.time - ЧЧ:ММ, args.day - tomorrow, если завтра. Напомнить другому человеку или повторять - claude",
@@ -161,7 +162,7 @@ SCHEMA = {
         "n": {"type": "integer"},
         "mode": {"type": "string", "enum": ["ascii", "image", "eq", "live2d"]},
         "panel": {"type": "string", "enum": ["chat", "stats"]},
-        "action": {"type": "string", "enum": ["pause", "resume", "stop", "next", "previous", "start", "status"]},
+        "action": {"type": "string", "enum": ["pause", "resume", "stop", "next", "previous", "start", "status", "home", "locate"]},
         "show": {"type": "boolean"},
         # said to the end? false: the person goes on («Ева, напиши моей маме» ...
         # pause ... «что я её жду») - the dialog waits for the rest
@@ -255,6 +256,12 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "распечатай отчёт по электричеству" -> {"to_eva":true,"intent":"claude"}
 "ева включи комп" -> {"to_eva":true,"intent":"device_wake","query":"комп"}
 "включи компьютер пожалуйста" -> {"to_eva":true,"intent":"device_wake","query":"компьютер"}
+"ева запусти пылесос" -> {"to_eva":true,"intent":"vacuum","action":"start"}
+"ева пропылесось в зале" -> {"to_eva":true,"intent":"vacuum","query":"зал","action":"start"}
+"ева отправь пылесос на базу" -> {"to_eva":true,"intent":"vacuum","action":"home"}
+"поставь пылесос на паузу" -> {"to_eva":true,"intent":"vacuum","action":"pause"}
+"ева где пылесос" -> {"to_eva":true,"intent":"vacuum","action":"locate"}
+"ева сколько заряда у пылесоса" -> {"to_eva":true,"intent":"vacuum","action":"status"}
 "ева включи на ютубе как собрать кубик рубика" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"как собрать кубик рубика"}
 "включи на ютюбе квин" -> {"to_eva":true,"intent":"youtube_play","feed":"search","query":"Queen"}
 "ева включи новое из моих подписок на ютубе" -> {"to_eva":true,"intent":"youtube_play","feed":"subscriptions"}

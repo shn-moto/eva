@@ -167,7 +167,9 @@ service log or `eva_log`. Say plainly what could not be checked live (e.g. no sp
   listener, relay) writes a real tool_use + tool_result into `dialog.history`, else she redoes
   it (double print, 2026-11-26). Side-effect tools get an idempotency guard.
 - **Tools are generic, not scripted**: give read access (SQL read-only role, the whole API)
-  and let the model reason; writes to the smart home are forbidden.
+  and let the model reason; writes to the smart home are forbidden. **One exception** (user, 2026-12-06):
+  the robot vacuum (`core/vacuum.py`, Valetudo) - start / pause / stop / home / locate on a direct command
+  (voice, Telegram, Claude's tool) or a scenario. Nothing else in the house is driven.
 - **Admin corrections are enrollment**: a speaker fixed on the admin page trains the voice
   base automatically; never ask a child to enroll by voice.
 - Before writing audio/ML code ourselves, look for a ready-made part first.

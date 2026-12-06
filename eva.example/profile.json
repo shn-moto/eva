@@ -98,7 +98,8 @@
   "services": {
     "hub": "192.168.0.10",
     "_comment": "Every service defaults to http://{hub}:<port>. Override one: \"stt\": \"http://other-host:8901/stt\". Env EVA_<NAME>_URL wins over both.",
-    "stt": "http://{hub}:8901/stt"
+    "stt": "http://{hub}:8901/stt",
+    "vacuum": "http://192.168.0.40"
   },
   "tuning": {
     "_comment": "Any value from the code, by module.name (see the profile.tune(...) calls). Only what differs from the defaults. Env EVA_<MODULE>_<NAME> wins.",
@@ -140,6 +141,13 @@
     },
     "album": "Картинки от Евы",
     "folder": "_EVA"
+  },
+  "vacuum": {
+    "_comment": "The robot vacuum through Valetudo (app/core/vacuum.py; its address: services.vacuum): «Ева, пропылесось в зале», Telegram command action vacuum, tool vacuum. zones: a room as rectangles [x1, y1, x2, y2] in Valetudo's map coordinates (cm, its zone editor shows them), up to 5; names: what else a room is called.",
+    "zones": {
+      "зал": [[2500, 2400, 2950, 2800]]
+    },
+    "names": {"гостиная": "зал"}
   },
   "devices": {
     "_comment": "Computers she switches on over the network (app/core/devices.py): «Ева, включи комп», Telegram command action wake, tool wake_device. mac of the wired card; ip to see it woke (ports answering, default 445, 3389, 22); names - what else it is called.",

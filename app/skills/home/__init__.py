@@ -211,6 +211,12 @@ def wake_pc(args, person):
     return devices.wake(args.get("name") or "", tell)[1]
 
 
+def vacuum_tool(args, person):
+    """The robot vacuum (core/vacuum.py): the one device of the house she may drive."""
+    from core import vacuum
+    return vacuum.act(args.get("action") or "status", args.get("room") or "")
+
+
 PROMPT = """## Home and family
 
 who_heard hears only near the Station and only recognised voices (a short word may
@@ -221,7 +227,7 @@ hear."""
 
 SKILL = Skill(
     name="home",
-    summary="дом: кого и когда слышала, сказать вслух дома, написать в Телеграм, включить компьютер",
+    summary="дом: кого и когда слышала, сказать вслух дома, написать в Телеграм, включить компьютер, робот-пылесос",
     prompt=PROMPT,
     tools=[Tool(
         name="who_heard",
@@ -261,5 +267,16 @@ SKILL = Skill(
         handler=wake_pc,
         # not "control": that is voice-only, and «включи комп» from Telegram on the way home is the point
         needs="adult",
+    ), Tool(
+        name="vacuum",
+        description=("The robot vacuum: start (room: clean only that room), pause, stop, home (to the dock), "
+                     "status, locate (it calls out)."),
+        schema={"type": "object", "additionalProperties": False, "required": ["action"],
+                "properties": {"action": {"type": "string",
+                                          "enum": ["start", "pause", "stop", "home", "status", "locate"]},
+                               "room": {"type": "string"}}},
+        handler=vacuum_tool,
+        # family: the one write to the house allowed (user, 2026-12-06); Telegram on the way home too
+        needs="known",
     )],
 )

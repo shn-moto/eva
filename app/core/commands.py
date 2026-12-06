@@ -65,7 +65,7 @@ _pending = _pending_load()
 _ask = {"say": "Что сказать?", "telegram": "Что написать?", "where": "Кого найти?", "smart": "Что сделать?",
         "alarm": "На какое время?", "remind": "О чём и когда напомнить?"}
 SIMPLE = {"wake": "device_wake", "weather": "weather", "alarm": "alarm_set", "remind": "remind", "index": "photo_indexing",
-          "calendar": "calendar_day", "power": "power"}
+          "calendar": "calendar_day", "power": "power", "vacuum": "vacuum"}
 SMART = {"id": "smart", "key": "#", "title": "Умница (платный API)", "action": "smart"}      # ours, not in the file
 
 
@@ -247,6 +247,10 @@ def _simple(c, text, person):
              "today" if act == "weather" or "сегодн" in low else "tomorrow"}
     elif act == "power":
         r = {}
+    elif act == "vacuum":
+        from core import vacuum
+        a, where = vacuum.parse(arg or said)
+        r = {"action": a, "query": where}
     elif act == "index":
         r = {"action": arg if arg in ("start", "status", "stop") else
              "start" if re.search(r"старт|запус|нач", low) else "stop" if re.search(r"стоп|останов", low) else "status"}

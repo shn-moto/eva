@@ -13,6 +13,7 @@ fills the arguments; this module checks them and acts with the same tools Claude
     youtube_play     «включи на ютубе ...», «новое из моих подписок»  -> core/youtube.py, the TV's YouTube app
     youtube_stop     «выключи ютуб»
     youtube_link     «привяжи мой ютуб» (a sure voice or Telegram) / «отвяжи»
+    vacuum           «запусти пылесос», «убери зал», «пылесос на базу», «где пылесос»  -> core/vacuum.py (tool vacuum)
 
 A repeat («каждый день», «по будням»), a reminder for someone else, another city's weather: the router
 gives them to Claude. The voice (dialog.local), Telegram's free text (route_text) and Telegram's short
@@ -25,7 +26,7 @@ from core import router
 from core.util import log
 
 INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing", "calendar_day", "power",
-           "youtube_play", "youtube_stop", "youtube_link")
+           "youtube_play", "youtube_stop", "youtube_link", "vacuum")
 TEXT_MAX = 200               # longer Telegram text is a conversation, never a standard command
 
 
@@ -107,6 +108,16 @@ def run(intent, r, person, ask=False):
             tell = lambda text: send({"name": person.name, "text": text}, Person("Ева"))
         ok, out = devices.wake(inp["name"], tell)
         return out, ("wake_device", inp, out)
+    if intent == "vacuum":
+        from core import vacuum
+        inp = {"action": r.get("action") if r.get("action") in vacuum.ACTIONS else "status"}
+        if (r.get("query") or "").strip() and inp["action"] == "start":
+            inp["room"] = r["query"].strip()
+        if inp["action"] not in ("status", "locate") and not person.may("known"):
+            out = "Пылесосом командую только для семьи."
+            return out, ("vacuum", inp, out)
+        out = vacuum.act(inp["action"], inp.get("room", ""))
+        return out, ("vacuum", inp, out)
     if intent == "weather":
         from skills import weather
         day = r.get("day") if r.get("day") in ("today", "tomorrow", "week") else "today"
