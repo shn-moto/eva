@@ -167,6 +167,21 @@ def parse(text):
               "pause" if "пауз" in low else
               "stop" if re.search(r"стоп|останов|хватит", low) else
               "locate" if re.search(r"найд|где|голос", low) else
-              "start" if re.search(r"убер|убир|пропылес|старт|запус|начн|продолж", low) else "status")
-    rest = re.sub(r"\b(пылесос\w*|убер\w*|убир\w*|пропылес\w*|запус\w*|старт|в|во|на|пожалуйста)\b", " ", low)
-    return action, (rest.strip() if action == "start" else "")
+              "start" if re.search(r"убер|убир|пропылес|старт|запус|включ|начн|продолж", low) else "status")
+    return action, (room_said(low) if action == "start" else "")
+
+
+NOT_ROOM = {"пылесос", "пылесосом", "базу", "зарядку", "паузу", "пожалуйста", "всё", "все", "всю", "квартиру",
+            "квартире", "доме", "дом", "везде", "сейчас", "уборку", "ева"}
+
+
+def room_said(text):
+    """The room in a phrase, if one is named: «пропылесось на кухне» -> «кухне», «убери зал» -> «зал»;
+    «запусти пылесос», «убери всю квартиру» -> "". The router dropped «на кухне» (2026-12-06), and a lost
+    room means the whole flat gets cleaned - so the voice checks the phrase too."""
+    low = (text or "").lower()
+    for pat in (r"\b(?:в|во|на)\s+(\w+)", r"\b(?:убери|убрать|уберись|пропылесос\w*)\s+(\w+)"):
+        for w in re.findall(pat, low):
+            if w not in NOT_ROOM and not w.startswith(("пылес", "баз", "заряд")):
+                return w
+    return ""

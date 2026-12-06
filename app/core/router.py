@@ -258,6 +258,7 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "включи компьютер пожалуйста" -> {"to_eva":true,"intent":"device_wake","query":"компьютер"}
 "ева запусти пылесос" -> {"to_eva":true,"intent":"vacuum","action":"start"}
 "ева пропылесось в зале" -> {"to_eva":true,"intent":"vacuum","query":"зал","action":"start"}
+"ева убери на кухне пылесосом" -> {"to_eva":true,"intent":"vacuum","query":"кухня","action":"start"}
 "ева отправь пылесос на базу" -> {"to_eva":true,"intent":"vacuum","action":"home"}
 "поставь пылесос на паузу" -> {"to_eva":true,"intent":"vacuum","action":"pause"}
 "ева где пылесос" -> {"to_eva":true,"intent":"vacuum","action":"locate"}

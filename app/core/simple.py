@@ -111,8 +111,11 @@ def run(intent, r, person, ask=False):
     if intent == "vacuum":
         from core import vacuum
         inp = {"action": r.get("action") if r.get("action") in vacuum.ACTIONS else "status"}
-        if (r.get("query") or "").strip() and inp["action"] == "start":
-            inp["room"] = r["query"].strip()
+        if inp["action"] == "start":
+            # the router may drop the room («на кухне», 2026-12-06): the phrase itself is checked too
+            where = (r.get("query") or "").strip() or vacuum.room_said(r.get("_text") or "")
+            if where:
+                inp["room"] = where
         if inp["action"] not in ("status", "locate") and not person.may("known"):
             out = "Пылесосом командую только для семьи."
             return out, ("vacuum", inp, out)
