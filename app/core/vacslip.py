@@ -132,23 +132,66 @@ def _watch():
 # ---- driving it by hand (Valetudo's manual control), checked by the lidar ----
 
 def _put(body):
-    req = urllib.request.Request(_vac().url() + "/api/v2/robot/capabilities/HighResolutionManualControlCapability",
-                                 data=json.dumps(body).encode(), method="PUT", headers={"Content-Type": "application/json"})
-    urllib.request.urlopen(req, timeout=3).read()
+    """One manual-control call; a failed one is not the end of a way out (Valetudo answered 500 once mid-run,
+    2026-12-07): logged, and control taken again."""
+    def call(b):
+        req = urllib.request.Request(_vac().url() + "/api/v2/robot/capabilities/HighResolutionManualControlCapability",
+                                     data=json.dumps(b).encode(), method="PUT", headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=3).read()
+    try:
+        call(body)
+    except Exception as e:
+        log(f"vacuum slip: manual control {body.get('action')}: {e}")
+        if body.get("action") == "move":
+            try:
+                call({"action": "enable"})
+            except Exception:
+                pass
 
 
-def _pose(wait=3.0):
-    """The lidar pose now; in manual control its SLAM stops while nothing moves - a zero move wakes it."""
+_live = {"p": None, "at": 0.0, "proc": None}
+
+
+def _stream_start():
+    """The lidar pose as the robot writes it (a line every 0.2 s while it moves): polling it between driving
+    commands made the drive jerk - the wake-up zero moves stopped it each time (2026-12-07)."""
+    import subprocess
+    cmd = vacvoice.ssh_cmd("tail -n 1 -f /run/shm/SLAM_fprintf.log | grep --line-buffered estimate")
+    if not cmd:
+        return
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
+    _live.update(p=None, at=0.0, proc=proc)
+
+    def read():
+        for ln in proc.stdout:
+            f = ln.split()
+            try:
+                _live["p"], _live["at"] = (float(f[2]), float(f[3]), float(f[4])), time.time()
+            except (ValueError, IndexError):
+                pass
+    threading.Thread(target=read, daemon=True).start()
+
+
+def _stream_stop():
+    if _live["proc"]:
+        _live["proc"].kill()
+        _live["proc"] = None
+
+
+def _pose(wait=3.0, wake=True):
+    """The lidar pose, at most 1.5 s old. In manual control its SLAM stops while nothing moves: with `wake` a zero
+    move starts it (never while driving - it would stop the drive)."""
     t0 = time.time()
-    last = None
     while time.time() - t0 < wait:
-        p = poses()
-        if p and p[0] != last and last is not None:
-            return p[0]
-        last = p[0] if p else last
-        _put({"action": "move", "vector": {"velocity": 0, "angle": 0}})
+        if _live["p"] and time.time() - _live["at"] < 1.5:
+            return _live["p"]
+        if wake:
+            _put({"action": "move", "vector": {"velocity": 0, "angle": 0}})
         time.sleep(0.3)
-    return last
+    if not _live["proc"]:                         # no stream (a test, no ssh): the logs' last line
+        p = poses()
+        return p[0] if p else None
+    return _live["p"]
 
 
 def _cancelled(t0):
@@ -164,7 +207,7 @@ def _drive(t0, heading=None, dist=0.0, back=False, limit=12.0):
     start, tend = p0, time.time() + limit
     if heading is not None:
         while time.time() < tend and not _cancelled(t0):
-            p = _pose(1.0) or p0
+            p = _pose(1.0, wake=False) or p0
             err = _ang(heading - p[2])
             if abs(err) < 0.2:
                 break
@@ -174,7 +217,7 @@ def _drive(t0, heading=None, dist=0.0, back=False, limit=12.0):
     while dist and time.time() < tend and not _cancelled(t0):
         _put({"action": "move", "vector": {"velocity": -0.5 if back else 0.5, "angle": 0}})
         time.sleep(0.2)
-        p = _pose(1.0) or p
+        p = _pose(1.0, wake=False) or p
         moved = math.hypot(p[0] - start[0], p[1] - start[1])
         if moved >= dist:
             break
@@ -278,6 +321,7 @@ def escape(was):
         time.sleep(1)
         _put({"action": "enable"})
         time.sleep(1)
+        _stream_start()
         here = _pose()
         if not here or robot_cm is None:
             log("vacuum slip: no pose / no map - left paused")
@@ -334,6 +378,7 @@ def escape(was):
         except Exception:
             pass
     finally:
+        _stream_stop()
         _st["busy"] = False
 
 

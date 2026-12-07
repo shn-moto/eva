@@ -39,17 +39,25 @@ def _vac():
     return vacuum
 
 
-def ssh(cmd, data=None, timeout=15):
-    """-> the command's output on the robot, or None. Host keys are new after each of its boots: none pinned."""
+def ssh_cmd(cmd):
+    """The ssh command line for `cmd` on the robot, or None. Host keys are new after each of its boots: none pinned."""
     host = _vac().conf().get("ssh")
     if not host or not os.path.exists(KEY):
         return None
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+            "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa", "-o", "HostKeyAlgorithms=+ssh-rsa",
+            "-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/eva-vac-%C", "-o", "ControlPersist=600",
+            "-i", KEY, host, cmd]
+
+
+def ssh(cmd, data=None, timeout=15):
+    """-> the command's output on the robot, or None."""
+    c = ssh_cmd(cmd)
+    if not c:
+        return None
     try:
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=no",
-                            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-                            "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa", "-o", "HostKeyAlgorithms=+ssh-rsa",
-                            "-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/eva-vac-%C", "-o", "ControlPersist=600",
-                            "-i", KEY, host, cmd], input=data, capture_output=True, timeout=timeout)
+        r = subprocess.run(c, input=data, capture_output=True, timeout=timeout)
         return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired) as e:
         log(f"vacuum voice: ssh: {e}")
