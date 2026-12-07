@@ -252,6 +252,29 @@ def plan_zones(where):
     return t, z, "" if z else f"Не получилось построить зону для «{t['name']}»."
 
 
+def all_zones():
+    """-> ([{"name", "kind": area | room, "rects"}], a line why not): every zone a room's name would give, for the
+    admin page to draw them all (user, 2026-12-07: «зоны где-то в json, на странице их не видно»). An own area
+    hides the plan's room of the same name, as in target()."""
+    al = align()
+    if not al:
+        return [], "Карта пылесоса ещё не совмещена с планом."
+    from core import vacmap
+    try:
+        anc = vacmap.anchors(home(), vacmap.decode(_call("/state/map", timeout=8)), al)
+    except Exception as e:
+        log(f"vacuum: anchors: {e}")
+        anc = []
+    areas = [dict(a, kind="area") for a in page().get("areas") or [] if a.get("poly")]
+    taken = {a["name"].lower() for a in areas}
+    rooms = [dict(r, kind="room") for r in (home() or {}).get("rooms") or [] if r.get("poly") and r["name"].lower() not in taken]
+    out = []
+    for t in areas + rooms:
+        t = {"kind": t["kind"], "name": t["name"], "poly": t["poly"]}
+        out.append({"name": t["name"], "kind": t["kind"], "rects": zones_for(t, al, anc)})
+    return out, ""
+
+
 def _zone_rects(rects):
     return {"action": "clean", "iterations": 1, "zones": [
         {"points": {"pA": {"x": x1, "y": y1}, "pB": {"x": x2, "y": y1}, "pC": {"x": x2, "y": y2}, "pD": {"x": x1, "y": y2}}}

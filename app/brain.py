@@ -92,6 +92,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self._json(200, dict(d, state=st, align=al, anchors=anc, copy=copy or None, zone=zone,
                                                 copy_fit=bool(cal) if copy else None,
                                                 auto=vacuum._jread(vacuum.AUTO, {}), last=vacuum._watch["last"]))
+                if u.path == "/vacuum/zones" and q.get("all"):
+                    zs, why = vacuum.all_zones()
+                    return self._json(200, {"zones": zs, "why": why})
                 if u.path == "/vacuum/zones":
                     t, z, why = vacuum.plan_zones(q.get("where", ""))
                     return self._json(200, {"target": t, "rects": z, "why": why})
