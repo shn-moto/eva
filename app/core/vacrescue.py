@@ -208,6 +208,16 @@ def cancel():
     _job["cmd_at"] = time.time()
 
 
+def _hands(code):
+    """An error only hands can clear: the line to vacuum.notify, with the room it stands in."""
+    v = _vac()
+    _, _, room = _where()
+    what = v.error_words(code)
+    log(f"vacuum rescue: needs hands: {what}" + (f" in {room}" if room else ""))
+    _note(f"встал с ошибкой: {what}{f' ({room})' if room else ''}; сам не выедет, написала об этом")
+    _tell(f"{v.conf().get('name') or 'Пылесос'} встал{f' ({room})' if room else ''}: {what}. Сам не выедет, нужна помощь руками.")
+
+
 def _run(why):
     v = _vac()
     t0 = time.time()
@@ -362,6 +372,13 @@ def check(prev, status):
         code = _attrs().get("code")
         if code in RETRY_ERRORS and prev not in ("error", None):
             why = f"ошибка {code}"
+        elif code and prev not in ("error", None):
+            # hands needed (tilted on a rug, wound brush, lifted...): a new try cannot help - the family hears at
+            # once (2026-12-07: wound into a shaggy kitchen rug, error 16, and the rescue said nothing)
+            _job["armed"] = False           # not again until it has been docked or cleaning
+            _job["thread"] = threading.Thread(target=_hands, args=(code,), daemon=True, name="vacuum-hands")
+            _job["thread"].start()
+            return True
     if not why:
         return False
     _job["thread"] = threading.Thread(target=_run, args=(why,), daemon=True, name="vacuum-rescue")

@@ -35,6 +35,21 @@ ACTIONS = ("start", "pause", "stop", "home", "status", "locate")
 STATUS = {"idle": "стоит без дела", "docked": "на базе", "cleaning": "убирает", "returning": "едет на базу",
           "paused": "на паузе", "error": "в ошибке", "manual_control": "на ручном управлении", "moving": "едет в точку"}
 BATTERY = {"charging": "заряжается", "charged": "заряжен", "discharging": ""}
+# Roborock's error codes in words: Valetudo gives this robot (gen1) no description, only the vendor code
+# (2026-12-07: «cleaning -> error» in the journal and nobody knew it was 16, tilted on a thick rug)
+ERRORS = {"1": "лидар не крутится", "2": "бампер зажат", "3": "колесо в воздухе: его подняли или оно висит",
+          "4": "датчики обрыва: под ним тёмное или край", "5": "основная щётка: намоталось или застряла",
+          "6": "боковая щётка: намоталось", "7": "колесо заклинило", "8": "застрял среди препятствий",
+          "9": "нет контейнера", "10": "фильтр", "11": "магнитная лента", "12": "мало заряда",
+          "13": "не заряжается", "14": "батарея", "15": "датчик стены грязный",
+          "16": "стоит наклонно: наехал на что-то и перекосился", "17": "боковая щётка", "18": "вентилятор",
+          "19": "база без питания", "21": "лидар зажат или закрыт", "22": "контакты базы грязные",
+          "23": "не находит базу", "24": "запретная зона"}
+
+
+def error_words(code):
+    code = str(code or "")
+    return f"{ERRORS[code]} (ошибка {code})" if code in ERRORS else f"ошибка {code}" if code else ""
 
 
 def conf():
@@ -70,6 +85,10 @@ def state():
             md = a.get("metaData") or {}
             err = md.get("error") or {}
             out["error"] = md.get("error_description") or (err.get("message") if isinstance(err, dict) else err) or ""
+            code = (a.get("error") or {}).get("vendorErrorCode") if isinstance(a.get("error"), dict) else None
+            if out["status"] == "error" and code is not None:
+                out["code"] = str(code)
+                out["error"] = out["error"] or error_words(code)
         elif c == "BatteryStateAttribute":
             out["battery"], out["battery_flag"] = a.get("level"), a.get("flag")
     return out
@@ -461,6 +480,18 @@ def act(action, where=""):
                 return _from_dock(st, name, go)
             if st == "cleaning":
                 return "Пылесос уже убирает."
+            z = vacslip._st.get("zone")
+            if st in ("error", "idle") and z and time.time() - (vacslip._st.get("zone_at") or 0) < 3 * 3600:
+                # stopped in a zone (an error cleared by hand: 2026-12-07, wound into a kitchen rug): the robot keeps
+                # no resumable job after an error and a plain start is a whole-home run from here - the same zone
+                # again instead, from where it stands
+                zname = vacslip._st.get("zone_name") or "зону"
+                body = _zone_rects(z)
+                _call("/capabilities/ZoneCleaningCapability", body)
+                vacslip.zone(z, zname)
+                log(f"vacuum: the zone {zname} again after {st}: {z}")
+                vacrescue.verify_start(zname)
+                return f"Пылесос снова убирает {zname} оттуда, где стоит."
             def go():
                 _call("/capabilities/BasicControlCapability", {"action": "start"})
                 if st != "paused":

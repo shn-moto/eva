@@ -59,7 +59,7 @@ def _disk(**kw):
     return d
 
 
-_st["zone"], _st["zone_name"] = _disk().get("zone"), _disk().get("zone_name") or ""
+_st["zone"], _st["zone_name"], _st["zone_at"] = _disk().get("zone"), _disk().get("zone_name") or "", _disk().get("zone_at") or 0
 
 
 def recover(status):
@@ -98,8 +98,9 @@ def zone(rects, name=""):
     without the spot. The name goes with them to the admin page, which draws the zone being cleaned."""
     _st["zone"] = [list(map(float, r)) for r in rects] if rects else None
     _st["zone_name"] = name if rects else ""
+    _st["zone_at"] = time.time()
     _st["traps"], _st["fails"] = [], 0
-    _disk(zone=_st["zone"], zone_name=_st["zone_name"])
+    _disk(zone=_st["zone"], zone_name=_st["zone_name"], zone_at=_st["zone_at"])
 
 
 def _ang(a):
