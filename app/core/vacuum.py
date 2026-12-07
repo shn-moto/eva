@@ -309,7 +309,11 @@ def watch():
         last = None
         while True:
             try:
-                st = state().get("status")
+                s = state()
+                st = s.get("status")
+                if st != last and last is not None:      # the page's journal (admin «Пылесос»: eva_log)
+                    log(f"vacuum: status {last} -> {st}" + (f" ({s['flag']})" if s.get("flag") not in (None, "none") else "")
+                        + f", battery {s.get('battery')}%" + (f", error: {s['error']}" if s.get("error") else ""))
                 if st in ("docked", "idle") and last not in (None, "docked", "idle"):
                     fit_now()
                 elif last is None:

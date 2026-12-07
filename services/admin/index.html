@@ -322,6 +322,18 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 #vc-side .kv b { font-variant-numeric: tabular-nums; font-weight: 600; }
 #vc-side input { padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
 #vc-side .del { color: var(--faint); font-size: 16px; padding: 0 4px; }
+#vc-log { border-top: 1px solid var(--line); height: 170px; overflow: auto; font-size: 12.5px; flex-shrink: 0; }
+#vc-log .hd { position: sticky; top: 0; background: var(--panel); padding: 5px 14px; color: var(--mute); display: flex; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); }
+#vc-log .r { display: grid; grid-template-columns: 78px 108px 1fr; gap: 8px; padding: 2px 14px; border-bottom: 1px solid var(--line); align-items: baseline; }
+#vc-log .r .t { color: var(--mute); font-variant-numeric: tabular-nums; }
+#vc-log .r .w { font-weight: 600; white-space: nowrap; }
+#vc-log .r .w::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: currentColor; }
+#vc-log .r .m { overflow-wrap: anywhere; }
+#vc-log .red .w { color: #d0452f; } #vc-log .red { background: rgba(208,69,47,.07); }
+#vc-log .yellow .w { color: #c58a00; } #vc-log .green .w { color: #2f9e44; }
+#vc-log .blue .w { color: #2f6fd0; } #vc-log .grey .w { color: var(--faint); } #vc-log .grey .m { color: var(--mute); }
+#vc-log .new { animation: vcnew 2.5s ease-out; }
+@keyframes vcnew { from { background: rgba(47,111,208,.22); } }
 @media (max-width: 800px) { #vc-body { grid-template-columns: 1fr; } #vc-side { border-left: 0; border-top: 1px solid var(--line); } }
 /* commands */
 #cm-list { overflow: auto; padding: 10px 14px; }
@@ -526,6 +538,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <button class="btn" id="vc-save">Сохранить</button>
       <button class="btn" id="vc-close">Закрыть</button></div>
     <div id="vc-body"><div id="vc-map"></div><div id="vc-side"></div></div>
+    <div id="vc-log"></div>
   </div>
 </div>
 <div id="wn" class="modal" hidden style="z-index:30">
@@ -2619,18 +2632,36 @@ function vcClick(e) {
   }
   vcPaint();
 }
+async function vcLog(force) {               // the journal under the map: eva_log lines of the vacuum, newest on top (user, 2026-12-07)
+  const box = $("#vc-log"); if (!box || $("#vc").hidden || (!force && Date.now() - (VC.logAt || 0) < 9000)) return;
+  VC.logAt = Date.now();
+  let rows; try { rows = await api(`/api/vacuum/log?hours=${VC.logH || 24}`); } catch (e) { box.innerHTML = `<div class="hd">Журнал: ${esc(e.message)}</div>`; return; }
+  const top = rows[0] && rows[0].id;
+  if (!force && top === VC.logTop && box.innerHTML) return;
+  const seen = VC.logTop, bad = !!(VC.logBad);
+  VC.logTop = top;
+  const shown = bad ? rows.filter(r => r.level !== "grey") : rows;
+  box.innerHTML = `<div class="hd"><b>Журнал</b><span>${shown.length} за ${VC.logH || 24} ч</span><span style="flex:1"></span>
+    <label class="tog"><input type="checkbox" id="vc-log-bad"${bad ? " checked" : ""}> без мелочей</label>
+    <select id="vc-log-h"><option value="6">6 ч</option><option value="24">сутки</option><option value="72">3 дня</option><option value="168">неделя</option></select></div>`
+    + (shown.length ? shown.map(r => `<div class="r ${r.level}${seen && r.id > seen ? " new" : ""}" title="${esc(r.msg)}"><span class="t">${esc(r.t)}</span><span class="w">${esc(r.what || "—")}</span><span class="m">${esc(r.msg)}</span></div>`).join("")
+      : `<div class="help" style="padding:8px 14px">Записей нет</div>`);
+  box.querySelector("#vc-log-h").value = String(VC.logH || 24);
+  box.querySelector("#vc-log-h").onchange = e => { VC.logH = +e.target.value; vcLog(true); };
+  box.querySelector("#vc-log-bad").onchange = e => { VC.logBad = e.target.checked; vcLog(true); };
+}
 async function vcPoll() {
   clearTimeout(VC.timer);
   try { VC.map = await api("/api/vacuum/map"); VC.err = ""; } catch (e) { VC.err = e.message; }
   if ($("#vc").hidden) return;
-  VC.polling = true; vcPaint(); VC.polling = false;
+  VC.polling = true; vcPaint(); VC.polling = false; vcLog();
   VC.timer = setTimeout(vcPoll, VC.err ? 10000 : VC.map && ["cleaning", "returning", "moving"].includes((VC.map.state || {}).status) ? 2500 : 6000);
 }
 $("#vc-open").onclick = async () => {
   $("#vc").hidden = false; $("#vc-map").innerHTML = `<div class="help">загружаю план…</div>`;
   try { VC.home = WS.home || await api("/api/sense/home"); VC.page = await api("/api/vacuum/page"); VC.page.places = VC.page.places || []; VC.page.areas = VC.page.areas || [];
     VC.pairs = []; VC.pend = null; VC.preview = null; VC.draft = []; VC.zone = null; VC.dirty = false; $("#vc-save").classList.remove("primary");
-    vcRender(); vcPoll(); } catch (e) { toast(e.message); $("#vc-map").innerHTML = `<div class="help">План дома не загрузился: ${esc(e.message)}</div>`; }
+    VC.logTop = null; vcRender(); vcPoll(); vcLog(true); } catch (e) { toast(e.message); $("#vc-map").innerHTML = `<div class="help">План дома не загрузился: ${esc(e.message)}</div>`; }
 };
 $("#vc-close").onclick = () => { if (VC.dirty && !confirm("Места и совмещение не сохранены. Закрыть?")) return; $("#vc").hidden = true; clearTimeout(VC.timer); };
 $("#vc-mode").onchange = () => { VC.draft = []; VC.pend = null; vcPaint(); };

@@ -1825,6 +1825,52 @@ def _vac_rev():
         return "0"
 
 
+# the journal on the vacuum's page: the brain's lines about it, newest first, each with a colour and a word.
+# Declared before /api/vacuum/{path}, which sends everything else to the brain (the first route wins, 2026-11-28)
+VAC_LOG = [   # (regex on the line, level, the word shown) - the first match
+    (r"slip: gave up|gave up|не выехал", "red", "сдался"),
+    (r"error: |status \S+ -> error|traceback|HTTP Error 5|did not take|relocate", "red", "ошибка"),
+    (r"slip: wheels turning", "yellow", "буксует"),
+    (r"slip: ways out", "yellow", "ищет выход"),
+    (r"slip: tried", "yellow", "пробует"),
+    (r"slip: no way out", "yellow", "не нашёл выход"),
+    (r"slip: out by", "green", "выехал"),
+    (r"slip: a person", "grey", "человек"),
+    (r"slip: manual control", "yellow", "ручное"),
+    (r"rescue", "yellow", "спасение"),
+    (r"status \S+ -> docked", "green", "на базе"),
+    (r"status \S+ -> cleaning", "green", "убирает"),
+    (r"status \S+ -> returning", "blue", "домой"),
+    (r"status \S+ -> paused", "yellow", "пауза"),
+    (r"status \S+ -> idle", "yellow", "стоит"),
+    (r"status ", "grey", "статус"),
+    (r"zones? for|vacuum: zone", "blue", "зона"),
+    (r"vacuum: (start|home)", "blue", "команда"),
+    (r"map fit.*not trusted", "grey", "карта ✗"),
+    (r"map fit", "grey", "карта"),
+    (r"voice|speaker vacuum", "grey", "голос"),
+    (r"watch: .*(timed out|urlopen)", "grey", "нет связи"),
+]
+
+
+@app.get("/api/vacuum/log")
+def vac_log(hours: int = 24, limit: int = 200):
+    with db() as c:
+        rows = c.execute("SELECT id, ts, msg FROM eva_log WHERE unit = 'eva-brain' AND ts > now() - %s * interval '1 hour'"
+                         " AND (msg ILIKE 'vacuum%%' OR msg ILIKE 'speaker vacuum%%') ORDER BY id DESC LIMIT %s",
+                         (min(max(hours, 1), 24 * 14), min(max(limit, 1), 1000))).fetchall()
+    out = []
+    for i, ts, m in rows:
+        lvl, word = "grey", ""
+        for rx, l, w in VAC_LOG:
+            if re.search(rx, m, re.I):
+                lvl, word = l, w
+                break
+        lt = ts.astimezone()
+        out.append({"id": i, "t": lt.strftime("%H:%M:%S" if lt.date() == datetime.date.today() else "%d.%m %H:%M"), "level": lvl, "what": word, "msg": re.sub(r"^vacuum( \w+)?: ", "", m)})
+    return out
+
+
 @app.get("/api/vacuum/page")
 def vac_page_get():
     return dict(_jload(VAC_PAGE, {}), rev=_vac_rev())
