@@ -78,6 +78,10 @@ Reasons and measurements: `docs/EAR-AUDIT-2026-11-26.md` (the end). In short:
   **sound null** (`ear_null.py`, per-place checkbox + master switch, off by default) - useful only
   for a direct sound in the room (the TV) under simultaneous speech; rooms behind doors are not
   directional and it colours the voice.
+- **The mic board's capture can start one TDM slot off** (Station boot 2026-12-02 21:24, also 11-26):
+  mics permuted, two "mics" = silent taps, reference silent - directions flip 180°, one reader's phrases
+  cut by "direction", five days blamed on the GPU STT. `ear_stream.SlotGuard` re-frames it by itself
+  (`slots:` in the stt log); places marked and the null made in such a period are wrong - re-mark them.
 - Voice prints: re-make the correction prints after any change of the chain
   (`tools/reprint_voices.py`); enroll / auto / cluster prints have no clip link.
 
