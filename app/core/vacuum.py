@@ -351,6 +351,7 @@ def act(action, where=""):
                         return "Пылесос уже убирает. Сначала останови его."
                     _call("/capabilities/ZoneCleaningCapability", _zone_rects(z))
                     log(f"vacuum: zones for {t['kind']} {t['name']}: {z}")
+                    vacrescue.verify_start(_said(t))
                     return f"Пылесос поехал убирать: {_said(t)}."
                 name, rects = room(where)
                 if not rects:
@@ -361,11 +362,13 @@ def act(action, where=""):
                     return "Пылесос уже убирает. Сначала останови его."
                 _call("/capabilities/ZoneCleaningCapability", _zone_body(rects))
                 log(f"vacuum: zone {name}")
+                vacrescue.verify_start(name)
                 return f"Пылесос поехал убирать: {name}."
             if st == "cleaning":
                 return "Пылесос уже убирает."
             _call("/capabilities/BasicControlCapability", {"action": "start"})
             log("vacuum: start" + (" (resumed)" if st == "paused" else ""))
+            vacrescue.verify_start("квартиру")
             return "Пылесос продолжил уборку." if st == "paused" else "Пылесос начал уборку."
         if action == "home":
             if st == "docked":

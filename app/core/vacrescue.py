@@ -285,6 +285,44 @@ def _run(why):
     _tell(line)
 
 
+# what the robot's own sound at a failed start means, for the family's line
+WHY_NOT = {"relocate_failed": "не понял, где он: его карта сбилась, поможет полная уборка от базы",
+           "restart_clean": "не понял, где он, и начал заново", "no_power": "мало заряда",
+           "error4": "датчики обрыва (ошибка 4)", "error8": "застрял (ошибка 8)", "error2": "бампер зажат (ошибка 2)",
+           "error3": "колёса в воздухе (ошибка 3)", "error9": "нет контейнера (ошибка 9)", "error5": "щётка (ошибка 5)"}
+
+
+def verify_start(what, after=30):
+    """Eva said «поехал» right away; half a minute later she looks whether it did (2026-12-07: a zone from the dock,
+    the robot lost in a map from an earlier boot said relocate_failed and was charging again in 10 s - and she had
+    said it went). A failed start goes to vacuum.notify in Telegram, with the robot's own reason."""
+    def run():
+        time.sleep(after)
+        try:
+            st = _attrs()
+        except Exception:
+            return
+        if st.get("status") in ("cleaning", "moving", "returning", "paused"):
+            return
+        out = _ssh("cut -d' ' -f1 /proc/uptime; grep -a 'DoSpeaker' /run/shm/EVENTTASK_normal.log | tail -4") or ""
+        lines = out.split("\n")
+        reason = ""
+        try:
+            up = float(lines[0]) * 1000
+            for ln in lines[1:]:
+                f = ln.split()
+                if f and f[0].isdigit() and up - int(f[0]) < (after + 15) * 1000:
+                    snd = ln.rsplit("/", 1)[-1].split(".wav")[0]
+                    reason = WHY_NOT.get(snd, reason)
+        except ValueError:
+            pass
+        line = f"{_vac().conf().get('name') or 'Пылесос'} не поехал убирать {what}: {reason or 'сразу вернулся'}."
+        log(f"vacuum: start failed: {line}")
+        _note(f"не поехал убирать {what}: {reason or 'сразу вернулся'}")
+        _tell(line)
+    threading.Thread(target=run, daemon=True, name="vacuum-verify").start()
+
+
 def check(prev, status):
     """From vacuum.watch() on every poll: start the job when the robot got stuck. -> True if it started."""
     if status in ("docked", "cleaning"):
