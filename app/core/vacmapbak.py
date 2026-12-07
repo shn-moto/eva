@@ -9,8 +9,11 @@ empty map over the good one - the plan fit and every zone are gone.
 the next one zone_failed. The morning's copy put back by hand + a reboot on the dock: relocate_result 1, fit 59%.)
 
 So:
-- after a run that ended on the dock with its map on the plan (vacuum.trusted), the three files are copied to
-  /mnt/data/eva-backup/<YYYYmmdd-HHMMSS>/ with `ok` (the fit) and `md5`; the newest vacuum.map_keep are kept;
+- after a whole-home run that ended on the dock with its map on the plan (vacuum.trusted), the three files are
+  copied to /mnt/data/eva-backup/<YYYYmmdd-HHMMSS>/ with `ok` (the fit and the coverage: floor m2, the plan's rooms
+  seen) and `md5` - only when it sees more than the newest good copy, the reference: more rooms, or as many and no
+  less floor (user, 2026-12-07: «перезаписывать наш эталон только если он лучше: больше данных, больше комнат»);
+  the newest vacuum.map_keep are kept;
 - on relocate_failed at the dock (core/vacrescue.py verify_start) the newest good copy goes back (the lost files
   to <stamp>-lost), the robot reboots on its dock and the same start is sent again, once.
 """
@@ -37,10 +40,56 @@ def _ssh(cmd, timeout=30):
     return vacvoice.ssh(cmd, timeout=timeout)
 
 
-def save(fit):
-    """Copy the robot's saved map when it differs from the newest good copy. `fit`: vacuum.fit_now()'s result.
-    -> the copy's folder, "same", or None."""
-    note = json.dumps({k: fit.get(k) for k in ("on_walls", "deg", "scale", "nonce", "walls", "at")}).replace("'", "")
+def coverage(d, align, home, share=0.3):
+    """The robot's map d (vacmap.decode) on the plan: {"floor_m2", "rooms": the plan's rooms whose area it saw as
+    floor for at least `share`}."""
+    import numpy as np
+    from core import vacmap
+    px = d["px"]
+    pts = np.array([((x + k) * px + px / 2, y * px + px / 2) for x, y, n in d["floor"] for k in range(n)], float).reshape(-1, 2)
+    cell = (px / 100) ** 2
+    out = {"floor_m2": round(len(pts) * cell, 1), "rooms": []}
+    if not len(pts):
+        return out
+    plan = vacmap.inverse(align, pts)
+    for r in (home or {}).get("rooms") or []:
+        poly = np.array([p[:2] for p in r.get("poly") or []], float)
+        if len(poly) < 3:
+            continue
+        area = 0.5 * abs(np.dot(poly[:, 0], np.roll(poly[:, 1], 1)) - np.dot(poly[:, 1], np.roll(poly[:, 0], 1)))
+        x, y = plan[:, 0], plan[:, 1]
+        inside = np.zeros(len(plan), bool)
+        for (x1, y1), (x2, y2) in zip(poly, np.roll(poly, -1, 0)):     # even-odd ray casting
+            c = (y1 > y) != (y2 > y)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                inside ^= c & (x < (x2 - x1) * (y - y1) / (y2 - y1) + x1)
+        if area > 0 and inside.sum() * cell / area >= share:
+            out["rooms"].append(r.get("name"))
+    return out
+
+
+def better(new, ref):
+    """Does coverage `new` see more than the reference `ref` (its `ok`)? A reference without coverage gives way."""
+    if not ref or "rooms" not in ref:
+        return True
+    a, b = len(new.get("rooms") or []), len(ref.get("rooms") or [])
+    return a > b or (a == b and new.get("floor_m2", 0) >= ref.get("floor_m2", 0))
+
+
+def reference():
+    """The newest good copy's `ok` (dict) or {}."""
+    out = _ssh(f"G=$(ls -1d {B}/*/ok 2>/dev/null | sort | tail -1); [ -n \"$G\" ] && cat $G")
+    try:
+        return json.loads(out) if out else {}
+    except ValueError:
+        return {}
+
+
+def save(fit, cov=None):
+    """Copy the robot's saved map when it differs from the newest good copy. `fit`: vacuum.fit_now()'s result,
+    `cov`: coverage(). -> the copy's folder, "same", or None."""
+    note = json.dumps(dict({k: fit.get(k) for k in ("on_walls", "deg", "scale", "nonce", "walls", "at")}, **(cov or {})),
+                      ensure_ascii=False).replace("'", "")
     out = _ssh(f"""set -e; [ -s {R}/last_map ] || exit 3
 new=$(md5sum < {R}/last_map | cut -c1-32)
 last=$(ls -1d {B}/*/ok 2>/dev/null | sort | tail -1 || true)
@@ -69,10 +118,17 @@ def after_run(full=True):
         try:
             v = _vac()
             res = v.fit_now(force=True)
-            if res and res.get("trusted") and full:
-                save(res)
-            elif not full:
+            if not full:
                 log("vacuum map: a zone run - no copy kept")
+            elif res and res.get("trusted"):
+                from core import vacmap
+                cov = coverage(vacmap.decode(v._call("/state/map", timeout=10)), res["align"], v.home())
+                ref = reference()
+                if better(cov, ref):
+                    save(res, cov)
+                else:
+                    log(f"vacuum map: no copy kept: it sees less than the reference ({len(cov['rooms'])} rooms, "
+                        f"{cov['floor_m2']} m2 against {len(ref.get('rooms') or [])}, {ref.get('floor_m2')} m2)")
         except Exception as e:
             log(f"vacuum map: {e}")
     threading.Thread(target=run, daemon=True, name="vacuum-mapbak").start()
