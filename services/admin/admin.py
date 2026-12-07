@@ -1830,6 +1830,10 @@ def _vac_rev():
 VAC_LOG = [   # (regex on the line, level, the word shown) - the first match
     (r"slip: gave up|gave up|не выехал", "red", "сдался"),
     (r"start failed", "red", "не поехал"),
+    (r"left standing", "red", "брошен"),
+    (r"restarted in the middle", "yellow", "мозг перезапущен"),
+    (r"status at the brain's start: (paused|idle|error|manual)", "red", "стоит"),
+    (r"status at the brain's start", "grey", "старт Евы"),
     (r"error: |status \S+ -> error|traceback|HTTP Error 5|did not take|relocate", "red", "ошибка"),
     (r"slip: wheels turning", "yellow", "буксует"),
     (r"slip: ways out", "yellow", "ищет выход"),

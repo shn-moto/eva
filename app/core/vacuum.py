@@ -306,11 +306,24 @@ def watch():
     _watch["started"] = True
 
     def run():
-        last = None
+        last, stood = None, None
         while True:
             try:
                 s = state()
                 st = s.get("status")
+                if last is None:
+                    log(f"vacuum: status at the brain's start: {st}" + (f" ({s['flag']})" if s.get("flag") not in (None, "none") else "")
+                        + f", battery {s.get('battery')}%")
+                    vacslip.recover(st)
+                # paused / idle off its dock with nobody's command: a red line on the page (2026-12-07: a brain
+                # deploy left it paused mid-carpet and the journal said nothing)
+                if st in ("paused", "idle"):
+                    stood = stood or time.time()
+                    if stood > 0 and time.time() - stood > 180 and vacrescue._job["cmd_at"] < stood:
+                        log(f"vacuum: left standing off the dock ({st}) for {int((time.time() - stood) / 60)} min, nobody stopped it")
+                        stood = -1
+                else:
+                    stood = None
                 if st != last and last is not None:      # the page's journal (admin «Пылесос»: eva_log)
                     log(f"vacuum: status {last} -> {st}" + (f" ({s['flag']})" if s.get("flag") not in (None, "none") else "")
                         + f", battery {s.get('battery')}%" + (f", error: {s['error']}" if s.get("error") else ""))

@@ -21,6 +21,7 @@ Nothing worked `vacuum.slip_max` times in a run: it says it gives up and the fam
 A command from anybody ends a way out at once.
 """
 import math
+import os
 import random
 import threading
 import time
@@ -36,6 +37,50 @@ STILL_M = 0.06
 ACTIVE = ("cleaning", "returning", "moving")
 TURNS = (60, -60, 100, -100, 140, -140, 180)        # degrees from its heading
 _st = {"thread": None, "traps": [], "fails": 0, "zone": None, "busy": False, "run": None}
+# the zone and an escape in progress survive a restart of the brain (2026-12-07: a deploy killed an escape right
+# after its pause - the robot stood paused mid-carpet until somebody noticed)
+DISK = "/var/lib/eva/vacslip.json"
+
+
+def _disk(**kw):
+    try:
+        with open(DISK, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    if kw:
+        d.update(kw)
+        try:
+            with open(DISK + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(d, f)
+            os.replace(DISK + ".tmp", DISK)
+        except OSError as e:
+            log(f"vacuum slip: {e}")
+    return d
+
+
+_st["zone"] = _disk().get("zone")
+
+
+def recover(status):
+    """From vacuum.watch()'s first poll: the brain died during an escape (a deploy, a crash) - the robot is handed
+    back as the escape would have done it. -> what was done, or None."""
+    esc = _disk().get("escape")
+    if not esc:
+        return None
+    _disk(escape=None)
+    age = time.time() - esc.get("at", 0)
+    if age > 900 or status not in ("paused", "manual_control", "idle"):
+        return None
+    try:
+        if status == "manual_control":
+            _put({"action": "disable"})
+            time.sleep(2)
+        how = _resume(esc.get("was"))
+    except Exception as e:
+        how = f"failed: {e}"
+    log(f"vacuum slip: the brain restarted in the middle of an escape {int(age)} s ago, robot {status} - {how}")
+    return how
 
 
 def _vac():
@@ -53,6 +98,7 @@ def zone(rects):
     without the spot."""
     _st["zone"] = [list(map(float, r)) for r in rects] if rects else None
     _st["traps"], _st["fails"] = [], 0
+    _disk(zone=_st["zone"])
 
 
 def _ang(a):
@@ -324,6 +370,7 @@ def escape(was):
     if _st["busy"]:
         return
     _st["busy"], t0 = True, time.time()
+    _disk(escape={"at": t0, "was": was})
     vac = _vac()
     try:
         vac._call("/capabilities/BasicControlCapability", {"action": "pause"})
@@ -397,6 +444,7 @@ def escape(was):
     finally:
         _stream_stop()
         _st["busy"] = False
+        _disk(escape=None)
 
 
 def _gave_up():

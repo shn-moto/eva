@@ -161,8 +161,11 @@ if [ "$svc" = music ] && [ -z "${FORCE:-}" ]; then
     case "$st" in *idle*|"") ;; *) echo "a film is on the TV ($st) - not deploying music; FORCE=1 to override" >&2; exit 1 ;; esac
 fi
 git archive "$sha" "$src" | "${SSH[@]}" "rm -rf ~/eva-src/$svc && mkdir -p ~/eva-src/$svc && tar -x -C ~/eva-src/$svc --strip-components=$(echo "$src" | tr -cd / | wc -c | awk '{print $1+1}')"
+# the brain waits again right before the swap: the build takes ~half a minute, and a vacuum escape that began in it
+# was cut right after its pause (2026-12-07)
+wait=""; [ "$svc" = brain ] && wait='for i in $(seq 90); do curl -sf localhost:8081/health | grep -q "\"busy\": true" || break; sleep 2; done; '
 "${SSH[@]}" "cd ~/eva-src/$svc && echo $sha > DEPLOYED && docker build -q -f ${dockerfile:-Dockerfile} -t $image:$short -t $image:latest . >/dev/null \
-&& docker rm -f $name >/dev/null 2>&1; docker run -d --name $name --restart unless-stopped $run $image:$short $cmd >/dev/null \
+&& { $wait true; } && docker rm -f $name >/dev/null 2>&1; docker run -d --name $name --restart unless-stopped $run $image:$short $cmd >/dev/null \
 && for i in \$(seq 60); do curl -sf localhost:$port$health >/dev/null && echo $name up at $short && exit 0; sleep 2; done; echo $name NOT up; docker logs --tail 20 $name; exit 1"
 
 # the old images of this service go, the 3 newest kept for a rollback: one per deploy,
