@@ -530,8 +530,10 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 </div>
 <div id="vc" class="modal" hidden>
   <div class="rs-box" style="width:min(1250px,100%)">
-    <div class="bar"><span class="title">Пылесос</span><span class="sub">его карта на плане дома</span>
+    <div class="bar"><span class="title">Пылесос</span><span class="sub" id="vc-sub">его карта на плане дома</span>
       <span style="flex:1"></span>
+      <select id="vc-hist" title="Карты из истории уборок: эталон (с ним робот уезжает с базы), заезды, вытесненные. Выбери, чтобы посмотреть на плане"><option value="">живая карта</option></select>
+      <button class="btn" id="vc-approve" hidden title="Эта карта станет эталоном: с ней робот будет уезжать с базы. Прежний эталон останется в истории">Сделать эталоном</button>
       <select id="vc-mode" title="Что делает щелчок по плану"><option value="view">смотреть</option><option value="place">ставить места</option><option value="area">рисовать область</option><option value="move">двигать карту</option><option value="pair">совместить по точкам</option></select>
       <label class="tog" title="Стены и пол, как их видит пылесос"><input type="checkbox" id="vc-show" checked> его карта</label>
       <label class="tog" title="Где он проехал за эту уборку"><input type="checkbox" id="vc-track" checked> путь</label>
@@ -2650,20 +2652,51 @@ async function vcLog(force) {               // the journal under the map: eva_lo
   box.querySelector("#vc-log-h").onchange = e => { VC.logH = +e.target.value; vcLog(true); };
   box.querySelector("#vc-log-bad").onchange = e => { VC.logBad = e.target.checked; vcLog(true); };
 }
+const VC_KIND = { reference: "★ эталон", approved: "был эталоном", run: "заезд", lost: "вытеснена", zone: "зона", other: "копия" };
+function vcCopyLabel(c) {                  // 20261207-105100-run -> «заезд 07.12 10:51 · 3 комн. · 37.6 м²»
+  const n = c.name, t = `${n.slice(6, 8)}.${n.slice(4, 6)} ${n.slice(9, 11)}:${n.slice(11, 13)}`;
+  return `${VC_KIND[c.kind] || c.kind} ${t}` + (c.rooms ? ` · ${c.rooms.length} комн.` : "") + (c.floor_m2 ? ` · ${c.floor_m2} м²` : "")
+    + (c.map ? "" : " (без картинки)");
+}
+async function vcHist() {                  // the robot's map copies (app/core/vacmapbak.py), user 2026-12-07
+  let r; try { r = await api("/api/vacuum/maps"); } catch (e) { return; }
+  VC.copies = r.copies || [];
+  const sel = $("#vc-hist"), cur = VC.copy || "";
+  sel.innerHTML = `<option value="">живая карта</option>` + VC.copies.map(c =>
+    `<option value="${esc(c.name)}"${c.map ? "" : " disabled"}>${esc(vcCopyLabel(c))}</option>`).join("");
+  sel.value = VC.copies.some(c => c.name === cur) ? cur : "";
+  vcCopyUi();
+}
+function vcCopyUi() {
+  const c = (VC.copies || []).find(x => x.name === VC.copy);
+  $("#vc-approve").hidden = !c || c.kind === "reference";
+  $("#vc-mode").disabled = !!c; if (c) $("#vc-mode").value = "view";
+  $("#vc-sub").textContent = c ? `копия из истории: ${vcCopyLabel(c)}` + (VC.map && VC.map.copy === c.name && VC.map.copy_fit === false ? " — совмещение текущего эталона" : "")
+    : "его карта на плане дома";
+}
 async function vcPoll() {
   clearTimeout(VC.timer);
-  try { VC.map = await api("/api/vacuum/map"); VC.err = ""; } catch (e) { VC.err = e.message; }
-  if ($("#vc").hidden) return;
-  VC.polling = true; vcPaint(); VC.polling = false; vcLog();
+  const copy = VC.copy;
+  try { VC.map = await api(copy ? `/api/vacuum/map?copy=${encodeURIComponent(copy)}` : "/api/vacuum/map"); VC.err = ""; } catch (e) { VC.err = e.message; }
+  if ($("#vc").hidden || copy !== VC.copy) return;
+  VC.polling = true; vcPaint(); VC.polling = false; vcLog(); vcCopyUi();
+  if (copy) return;                        // a copy does not change: no polling until the live map is chosen again
   VC.timer = setTimeout(vcPoll, VC.err ? 10000 : VC.map && ["cleaning", "returning", "moving"].includes((VC.map.state || {}).status) ? 2500 : 6000);
 }
 $("#vc-open").onclick = async () => {
   $("#vc").hidden = false; $("#vc-map").innerHTML = `<div class="help">загружаю план…</div>`;
   try { VC.home = WS.home || await api("/api/sense/home"); VC.page = await api("/api/vacuum/page"); VC.page.places = VC.page.places || []; VC.page.areas = VC.page.areas || [];
     VC.pairs = []; VC.pend = null; VC.preview = null; VC.draft = []; VC.zone = null; VC.dirty = false; $("#vc-save").classList.remove("primary");
-    VC.logTop = null; vcRender(); vcPoll(); vcLog(true); } catch (e) { toast(e.message); $("#vc-map").innerHTML = `<div class="help">План дома не загрузился: ${esc(e.message)}</div>`; }
+    VC.logTop = null; VC.copy = null; vcRender(); vcPoll(); vcLog(true); vcHist(); } catch (e) { toast(e.message); $("#vc-map").innerHTML = `<div class="help">План дома не загрузился: ${esc(e.message)}</div>`; }
 };
 $("#vc-close").onclick = () => { if (VC.dirty && !confirm("Места и совмещение не сохранены. Закрыть?")) return; $("#vc").hidden = true; clearTimeout(VC.timer); };
+$("#vc-hist").onchange = e => { VC.copy = e.target.value || null; VC.preview = null; VC.pairs = []; vcCopyUi(); vcPoll(); };
+$("#vc-approve").onclick = async () => {
+  const c = (VC.copies || []).find(x => x.name === VC.copy); if (!c) return;
+  if (!confirm(`Сделать эталоном «${vcCopyLabel(c)}»?\n\nС этой картой робот будет уезжать с базы. Прежний эталон останется в истории. Если робот на базе, он сразу перезагрузится с новой картой (минуты две).`)) return;
+  try { const r = await api("/api/vacuum/maps", { approve: c.name }); toast(r.reply || "готово"); VC.copy = null; await vcHist(); vcPoll(); }
+  catch (e) { toast(e.message); }
+};
 $("#vc-mode").onchange = () => { VC.draft = []; VC.pend = null; vcPaint(); };
 $("#vc-show").onchange = $("#vc-track").onchange = () => vcPaint();
 $("#vc-save").onclick = async () => {

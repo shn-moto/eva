@@ -9,7 +9,8 @@ docked 14 cm off and saved the dock and the map there - the page's dock moved ri
 doors.
 
 So the household keeps one reference: /mnt/data/eva-backup/<stamp>/ with `approved` - the files below, `md5` (of
-last_map), `align.json` (its fit on the plan, the one the plan was checked against) and `ok` (a note). It is changed
+last_map), `align.json` (its fit on the plan, the one the plan was checked against), `ok` (a note) and
+`valetudo_map.json` (Valetudo's map then: the admin page draws a copy from it, «Карты»). It is changed
 only by hand (user: «перетирать бэкап только вручную»): approve() makes a run's copy the new reference, the old one
 stays. Eva never deletes or edits an approved copy.
 - after every run that ends on the dock: the run's files go to <stamp>-run (the newest 3 kept, for approve()), the
@@ -19,6 +20,7 @@ stays. Eva never deletes or edits an approved copy.
 - relocate_failed at the dock: the same, and the start is sent again once (core/vacrescue.py verify_start).
 """
 import json
+import re
 import time
 
 from core.util import log
@@ -27,6 +29,7 @@ R = "/mnt/data/rockrobo"
 B = "/mnt/data/eva-backup"
 FILES = "last_map ChargerPos.data StartPos.data slam_info.cfg appproxy.map"
 REF = f'G=$(ls -1d {B}/*/approved 2>/dev/null | sort | tail -1); G=${{G%/approved}}'   # shell: the reference's dir
+NAME = re.compile(r"^\d{8}-\d{4,6}(-(run|lost|zone))?$")
 RESTORING = [False]           # brain /health "busy": a deploy must not cut a reboot of the robot halfway
 
 
@@ -35,9 +38,9 @@ def _vac():
     return vacuum
 
 
-def _ssh(cmd, timeout=30):
+def _ssh(cmd, timeout=30, data=None):
     from core import vacvoice
-    return vacvoice.ssh(cmd, timeout=timeout)
+    return vacvoice.ssh(cmd, data=data, timeout=timeout)
 
 
 def coverage(d, align, home, share=0.3):
@@ -79,6 +82,15 @@ grep -aqE ' (resume|relocate|reset)' /run/shm/SLAM_fprintf.log && {{ echo no; ex
     return True if out == "yes" else False if out in ("no", "noref") else None
 
 
+def _valetudo():
+    """Valetudo's map now, as bytes for a copy, or None."""
+    try:
+        return json.dumps(_vac()._call("/state/map", timeout=10)).encode()
+    except Exception as e:
+        log(f"vacuum map: Valetudo's map: {e}")
+        return None
+
+
 def _stash(fit=None, cov=None):
     """The run's files as <stamp>-run with its fit and coverage (approve() can make it the reference)."""
     note = json.dumps(dict({k: (fit or {}).get(k) for k in ("on_walls", "deg", "score", "anchors", "shift_cm")}, **(cov or {})),
@@ -88,6 +100,10 @@ def _stash(fit=None, cov=None):
 for f in {FILES}; do [ -f {R}/$f ] && cp -p {R}/$f $D/; done
 md5sum < $D/last_map | cut -c1-32 > $D/md5; echo '{note}' > $D/ok; echo '{al}' > $D/align.json; sync
 ls -1d {B}/*-run | sort | head -n -3 | xargs -r rm -rf; echo $D""") or "").strip()
+    if out:
+        vm = _valetudo()
+        if vm:
+            _ssh(f"cat > {out}/valetudo_map.json", data=vm)
     return out.rsplit("/", 1)[-1] if out else None
 
 
@@ -143,12 +159,14 @@ def restore():
 
 
 def _restore():
+    vm = _valetudo()                    # the map being replaced, kept with it for the page's history
     out = (_ssh(f"""set -e; {REF}; [ -n "$G" ] || exit 4
 L={B}/$(date +%Y%m%d-%H%M%S)-lost; mkdir -p $L
+cat > $L/valetudo_map.json; [ -s $L/valetudo_map.json ] || rm $L/valetudo_map.json
 for f in {FILES}; do [ -f {R}/$f ] && cp -p {R}/$f $L/; done
 for f in {FILES}; do [ -f $G/$f ] && cp -p $G/$f {R}/; done; sync
 ls -1d {B}/*-lost | sort | head -n -3 | xargs -r rm -rf
-[ "$(md5sum < {R}/last_map | cut -c1-32)" = "$(cat $G/md5)" ] && echo $G && cat $G/align.json""") or "").strip().split("\n")
+[ "$(md5sum < {R}/last_map | cut -c1-32)" = "$(cat $G/md5)" ] && echo $G && cat $G/align.json""", data=vm or b"") or "").strip().split("\n")
     if not out[0]:
         log("vacuum map: restore failed: no reference on the robot, or ssh")
         return None
@@ -175,12 +193,60 @@ ls -1d {B}/*-lost | sort | head -n -3 | xargs -r rm -rf
 
 
 def approve(src=None):
-    """By hand only: a run's copy (`src`, default the newest <stamp>-run) becomes the new reference; the old one
-    stays. In the brain: docker exec eva-brain python3 -c "from core import vacmapbak as m; print(m.approve())"
-    -> the new reference's name, or None."""
+    """By hand only (the admin page «Карты», or the shell): a copy (`src`: its name, default the newest <stamp>-run)
+    becomes the new reference - copied under a new name, the old reference stays.
+        docker exec eva-brain python3 -c "from core import vacmapbak as m; print(m.approve())"
+    -> (the new reference's name, None) or (None, why)."""
+    if src and not NAME.match(src):
+        return None, "нет такой копии"
     sel = f"S={B}/{src}" if src else f"S=$(ls -1d {B}/*-run 2>/dev/null | sort | tail -1)"
-    out = (_ssh(f"""set -e; {sel}; [ -d "$S" ] || exit 4; D={B}/$(date +%Y%m%d-%H%M%S); cp -rp $S $D
-echo "approved by hand from ${{S##*/}} (core/vacmapbak.approve)" > $D/approved; sync; echo $D""") or "").strip()
-    if out:
-        log(f"vacuum map: {out.rsplit('/', 1)[-1]} approved by hand as the reference")
-    return out.rsplit("/", 1)[-1] if out else None
+    out = (_ssh(f"""{sel}; [ -s "$S/last_map" ] || {{ echo nomap; exit 0; }}
+[ -s "$S/align.json" ] && grep -q '"m"' $S/align.json || {{ echo nofit; exit 0; }}
+D={B}/$(date +%Y%m%d-%H%M%S); cp -rp $S $D && md5sum < $D/last_map | cut -c1-32 > $D/md5 && rm -f $D/approved
+echo "approved by hand from ${{S##*/}} (core/vacmapbak.approve)" > $D/approved && sync && echo $D""") or "").strip()
+    if out == "nomap":
+        return None, "в копии нет карты"
+    if out == "nofit":
+        return None, "у копии нет совмещения с планом"
+    if not out:
+        return None, "робот не ответил"
+    name = out.rsplit("/", 1)[-1]
+    log(f"vacuum map: {name} approved by hand as the reference (from {src or 'the newest run'})")
+    return name, None
+
+
+def copies():
+    """The copies on the robot for the page, newest first: [{name, kind: reference / approved / run / lost / zone,
+    map: a picture kept, fit: a fit kept, rooms, floor_m2}]."""
+    out = _ssh(f"""{REF}; for d in $(ls -1d {B}/*/ | sort -r); do d=${{d%/}}; n=${{d##*/}}
+k=other; [ -f $d/approved ] && k=approved; [ "$d" = "$G" ] && k=reference
+case $n in *-run) k=run;; *-lost) k=lost;; *-zone) k=zone;; esac
+m=0; [ -s $d/valetudo_map.json ] && m=1; f=0; [ -s $d/align.json ] && grep -q '"m"' $d/align.json && f=1
+echo "$n|$k|$m|$f|$(head -c 600 $d/ok 2>/dev/null | tr -d '\n|')"; done""") or ""
+    res = []
+    for ln in out.splitlines():
+        p = ln.split("|", 4)
+        if len(p) < 5 or not NAME.match(p[0]):
+            continue
+        try:
+            note = json.loads(p[4]) if p[4].startswith("{") else {}
+        except ValueError:
+            note = {}
+        res.append({"name": p[0], "kind": p[1], "map": p[2] == "1", "fit": p[3] == "1",
+                    "rooms": note.get("rooms"), "floor_m2": note.get("floor_m2")})
+    return res
+
+
+def copy_map(name):
+    """A copy's Valetudo map and fit -> (map dict, align or None)."""
+    if not NAME.match(name or ""):
+        raise ValueError("нет такой копии")
+    out = _ssh(f"cat {B}/{name}/valetudo_map.json && echo && echo ===FIT=== && cat {B}/{name}/align.json 2>/dev/null")
+    if not out or "===FIT===" not in out:
+        raise ValueError("у этой копии нет картинки карты")
+    m, al = out.split("===FIT===", 1)
+    try:
+        al = json.loads(al.strip() or "{}")
+    except ValueError:
+        al = {}
+    return json.loads(m), (al if al.get("m") else None)

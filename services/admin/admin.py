@@ -1923,7 +1923,7 @@ async def vac_proxy(path: str, request: Request):
     import urllib.error
     import urllib.request
     from fastapi.responses import Response
-    if path not in ("map", "zones", "act", "fit"):
+    if path not in ("map", "zones", "act", "fit", "maps"):
         raise HTTPException(404, "not found")
     data = await request.body() if request.method == "POST" else None
     url = f"{BRAIN_URL}/vacuum/{path}" + (f"?{request.url.query}" if request.url.query else "")

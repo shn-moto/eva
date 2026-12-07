@@ -69,16 +69,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             u = urllib.parse.urlparse(self.path)
             q = dict(urllib.parse.parse_qsl(u.query))
             try:
+                if u.path == "/vacuum/maps":
+                    from core import vacmapbak
+                    return self._json(200, {"copies": vacmapbak.copies(), "restoring": vacmapbak.RESTORING[0]})
                 if u.path == "/vacuum/map":
-                    d = vacmap.decode(vacuum._call("/state/map", timeout=8))
+                    copy = q.get("copy")
+                    if copy:                    # a copy from the robot's history (vacmapbak), drawn with its own fit
+                        from core import vacmapbak
+                        raw, cal = vacmapbak.copy_map(copy)
+                        d = vacmap.decode(raw)
+                    else:
+                        d = vacmap.decode(vacuum._call("/state/map", timeout=8))
                     st = vacuum.state()
-                    al, anc = vacuum.align(), []
+                    al, anc = (cal or vacuum.align()) if copy else vacuum.align(), []
                     if al and not d["default"] and vacuum.home():
                         try:
                             anc = vacmap.anchors(vacuum.home(), d, al)
                         except Exception as e:
                             log(f"vacuum: anchors: {e}")
-                    return self._json(200, dict(d, state=st, align=al, anchors=anc,
+                    return self._json(200, dict(d, state=st, align=al, anchors=anc, copy=copy or None,
+                                                copy_fit=bool(cal) if copy else None,
                                                 auto=vacuum._jread(vacuum.AUTO, {}), last=vacuum._watch["last"]))
                 if u.path == "/vacuum/zones":
                     t, z, why = vacuum.plan_zones(q.get("where", ""))
@@ -130,6 +140,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except anthropic.APIError as e:
                 log("chat error:", e)
                 return self._json(200, {"reply": "Ой, я сейчас не могу ответить, попробуй чуть позже.", "show": []})
+        if self.path == "/vacuum/maps":
+            # «Сделать эталоном» on the admin page: by hand only (core/vacmapbak.py); docked - into its head at once
+            from core import vacmapbak, vacuum
+            try:
+                name, why = vacmapbak.approve((json.loads(body or b"{}").get("approve") or "").strip())
+                if not name:
+                    return self._json(400, {"detail": why})
+                now = vacuum.state().get("status") == "docked" and not vacmapbak.RESTORING[0]
+                if now:
+                    threading.Thread(target=vacmapbak.restore, daemon=True, name="vacuum-ref").start()
+                return self._json(200, {"name": name, "reply": f"Эталон теперь {name}. " + (
+                    "Кладу его роботу в голову: он перезагрузится на базе, минуты две." if now else
+                    "Роботу в голову он попадёт, когда тот вернётся на базу.")})
+            except Exception as e:
+                return self._json(502, {"detail": f"пылесос: {e}"})
         if self.path in ("/vacuum/act", "/vacuum/fit"):
             from core import vacuum
             try:
