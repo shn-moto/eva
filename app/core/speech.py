@@ -149,7 +149,8 @@ class Voice:
                 log(f"speech: dropped (reply {gen}, now {self.gen}): {s!r}")
                 continue
             try:
-                wav = say.tts(s)
+                # a room in a voice of its own only (the vacuum): her own sentence would be a TTS call for nothing
+                wav = say.tts(s) if main or not all(speakers.own_voice(r) for r in rooms) else None
             except Exception as e:  # network, TTS service
                 log("tts error:", e)
                 continue
@@ -161,7 +162,7 @@ class Voice:
                 if main and rooms:
                     at = speakers.plan(wav, rooms)
                 if rooms:
-                    speakers.speech(gen, sid, wav, rooms, at)
+                    speakers.speech(gen, sid, wav, rooms, at, s)
             except Exception as e:              # the extra rooms never cost the Station its sentence
                 log("speakers:", e)
             if not main:

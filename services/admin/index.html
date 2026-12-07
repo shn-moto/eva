@@ -2718,7 +2718,8 @@ function spRender() {
       <span class="full help">Главная колонка: здесь Ева слушает и отвечает. Громкость — кольцом на ней.</span></div></div>`
     + SP.items.map((s, i) => `<div class="sp-c" data-i="${i}"><div class="form">
       <span>Название</span><input type="text" data-k="name" value="${esc(s.name)}" placeholder="Кухня">
-      <span>Адрес</span><input type="text" data-k="url" value="${esc(s.url)}" placeholder="IP распберри">
+      <span>Тип</span><select data-k="kind"><option value="speaker"${s.kind !== "vacuum" ? " selected" : ""}>колонка (распберри)</option><option value="vacuum"${s.kind === "vacuum" ? " selected" : ""}>пылесос (говорит своим голосом)</option></select>
+      <span>Адрес</span><input type="text" data-k="url" value="${esc(s.url)}" placeholder="${s.kind === "vacuum" ? "IP пылесоса (Valetudo)" : "IP распберри"}">
       <span>Громкость</span><span style="display:flex;gap:8px;align-items:center"><input type="range" data-k="volume" min="0" max="100" value="${s.volume}" style="flex:1"><b class="v">${s.volume}</b>%</span>
       <span>«Тук-тук», мс</span><input type="number" data-k="lead_ms" min="0" max="3000" step="100" value="${s.lead_ms ?? 700}">
       <span class="full help">Стук перед фразой: колонка просыпается на нём, а не на первом слоге. 0 — без сигнала.</span>
@@ -2731,13 +2732,14 @@ function spRender() {
   document.querySelectorAll("#sp-list .sp-c[data-i]").forEach(el => {
     const s = SP.items[+el.dataset.i];
     el.querySelectorAll("[data-k]").forEach(e => e.oninput = () => {
-      s[e.dataset.k] = e.type === "checkbox" ? e.checked : e.type === "text" ? e.value : +e.value;
+      s[e.dataset.k] = e.type === "checkbox" ? e.checked : e.type === "text" || e.tagName === "SELECT" ? e.value : +e.value;
       if (e.type === "range") el.querySelector(".v").textContent = e.value;
+      if (e.dataset.k === "kind") spRender();
     });
     el.querySelector('[data-a="del"]').onclick = () => {
       if (confirm(`Убрать «${s.name || s.id}»? (сохранится по «Сохранить»)`)) { SP.items.splice(SP.items.indexOf(s), 1); spRender(); } };
     el.querySelector('[data-a="test"]').onclick = async () => {
-      try { await api("/api/outputs/test", { id: s.id, volume: s.volume, lead_ms: s.lead_ms }); toast("Два гудка отправлены"); } catch (e) { toast(e.message); } };
+      try { await api("/api/outputs/test", { id: s.id, volume: s.volume, lead_ms: s.lead_ms }); toast(s.kind === "vacuum" ? "Пылесос скажет свою фразу «найди меня»" : "Два гудка отправлены"); } catch (e) { toast(e.message); } };
   });
   spPaint();
 }
@@ -2757,7 +2759,7 @@ $("#sp-open").onclick = async () => { $("#sp").hidden = false; await spLoad(); s
 $("#sp-close").onclick = () => { $("#sp").hidden = true; clearTimeout(SP.timer); };
 $("#sp-add").onclick = () => {
   let n = SP.items.length + 1; while (SP.items.some(s => s.id === "sp" + n)) n++;
-  SP.items.push({ id: "sp" + n, name: "", url: "", on: true, volume: 80, lead_ms: 700, delay_ms: 0 }); spRender();
+  SP.items.push({ id: "sp" + n, name: "", url: "", kind: "speaker", on: true, volume: 80, lead_ms: 700, delay_ms: 0 }); spRender();
 };
 $("#sp-save").onclick = async () => {
   try {

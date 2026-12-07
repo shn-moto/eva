@@ -1684,10 +1684,11 @@ async def speakers_post(request: Request):
     for x in b.get("speakers", []):
         sid, name = str(x.get("id", "")).strip().lower(), str(x.get("name", "")).strip()[:40]
         url = str(x.get("url", "")).strip().rstrip("/")
+        kind = "vacuum" if x.get("kind") == "vacuum" else "speaker"   # the robot vacuum: its Valetudo (app/core/vacvoice.py)
         if url and "://" not in url:
             url = "http://" + url
         if re.fullmatch(r"http://[\w.-]+", url):
-            url += ":8086"
+            url += ":80" if kind == "vacuum" else ":8086"
         if not CAM_ID.match(sid) or sid in seen:
             raise HTTPException(400, f"id динамика: латиница/цифры/-_, без повторов: «{sid}»")
         if not name or name.lower() in said:
@@ -1696,7 +1697,7 @@ async def speakers_post(request: Request):
             raise HTTPException(400, f"«{name}»: адрес — IP или http://адрес:порт")
         seen.add(sid)
         said.add(name.lower())
-        out.append({"id": sid, "name": name, "url": url, "on": bool(x.get("on", True)),
+        out.append({"id": sid, "name": name, "url": url, "kind": kind, "on": bool(x.get("on", True)),
                     "volume": min(100, max(0, int(float(x.get("volume", 80))))),
                     "lead_ms": min(3000, max(0, int(float(700 if x.get("lead_ms") is None else x["lead_ms"])))),
                     "delay_ms": min(1000, max(-500, int(float(x.get("delay_ms") or 0))))})
@@ -1712,6 +1713,13 @@ def speakers_live():
     def one(s):
         if not s.get("on", True):
             return s["id"], {"level": "off", "why": "выключен"}
+        if s.get("kind") == "vacuum":
+            try:
+                st = next((a.get("value") for a in _spk_call(s["url"] + "/api/v2/robot/state/attributes")
+                           if a.get("__class") == "StatusStateAttribute"), "?")
+            except Exception as e:
+                return s["id"], {"level": "red", "why": f"Valetudo не отвечает: {e}"}
+            return s["id"], {"level": "green", "why": f"пылесос: {st}"}
         try:
             h = _spk_call(s["url"] + "/health")
         except Exception as e:
@@ -1735,6 +1743,15 @@ async def speakers_test(request: Request):
     s = next((s for s in speakers_get()["speakers"] if s["id"] == b.get("id")), None)
     if not s:
         raise HTTPException(404, "сначала сохрани динамик")
+    if s.get("kind") == "vacuum":                  # its «find me»: the sound it has for it now
+        import urllib.request
+        req = urllib.request.Request(s["url"] + "/api/v2/robot/capabilities/LocateCapability", method="PUT",
+                                     data=b'{"action": "locate"}', headers={"Content-Type": "application/json"})
+        try:
+            await asyncio.to_thread(lambda: urllib.request.urlopen(req, timeout=5).read())
+            return {"ok": True}
+        except Exception as e:
+            raise HTTPException(502, f"пылесос не отвечает: {e}")
     try:
         return await asyncio.to_thread(_spk_call, s["url"] + "/test",
                                        {"gain": min(100, max(0, float(b.get("volume", s["volume"])))) / 100,

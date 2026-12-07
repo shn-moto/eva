@@ -21,18 +21,15 @@ points findme.wav at one; Valetudo's Locate then plays it (the robot's player pl
 Without ssh it neither speaks nor reads its log: only the error cases get the tries then."""
 import heapq
 import math
-import os
 import random
-import subprocess
 import threading
 import time
 
 import numpy as np
 
-from core import profile, vacmap
+from core import profile, vacmap, vacvoice
 from core.util import log
 
-KEY = "/var/lib/eva/vacuum_key"
 EVERY = profile.tune("vacuum.retry_every", 180)        # s between tries
 TRIES = profile.tune("vacuum.retry_max", 5)
 # Roborock codes a new try can help with: bumper stuck, wheel blocked, stuck among obstacles; a lifted robot,
@@ -52,20 +49,8 @@ def _vac():
 
 
 def _ssh(cmd, timeout=12):
-    """-> the command's output on the robot, or None. Its host keys are new after every boot (2026-12-07):
-    nothing to pin on this LAN robot, so no known_hosts at all."""
-    host = _vac().conf().get("ssh")
-    if not host or not os.path.exists(KEY):
-        return None
-    try:
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=no",
-                            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-                            "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa", "-o", "HostKeyAlgorithms=+ssh-rsa",
-                            "-i", KEY, host, cmd], capture_output=True, text=True, timeout=timeout)
-        return r.stdout if r.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired) as e:
-        log(f"vacuum rescue: ssh: {e}")
-        return None
+    """-> the command's output on the robot, or None (core/vacvoice.py: one kept connection for both)."""
+    return vacvoice.ssh(cmd, timeout=timeout)
 
 
 def _said_gave_up(within=300):
@@ -93,11 +78,13 @@ def _phrases():
 
 
 def _speak(name):
-    if name and _ssh(f"/mnt/data/voice/say.sh {name}") is not None:
-        try:
-            _vac()._call("/capabilities/LocateCapability", {"action": "locate"})
-        except Exception as e:
-            log(f"vacuum rescue: locate: {e}")
+    with vacvoice.LOCK:                     # not over a sentence of Eva's it plays as a speaker
+        if name and _ssh(f"/mnt/data/voice/say.sh {name}") is not None:
+            try:
+                _vac()._call("/capabilities/LocateCapability", {"action": "locate"})
+                time.sleep(5)               # the phrases are 3-5 s; its player has no queue
+            except Exception as e:
+                log(f"vacuum rescue: locate: {e}")
 
 
 def _attrs():

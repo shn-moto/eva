@@ -10,7 +10,9 @@ delay_ms: how much later this speaker sounds than the Station (its own latency) 
 
 Together: every device gets the same start moment in its own clock; the offsets are measured here over
 HTTP (the shortest of a few round trips). Speech only: music on several speakers drifts over minutes and
-needs a player that corrects it (Snapcast), it is not done here."""
+needs a player that corrects it (Snapcast), it is not done here.
+
+kind "vacuum": the robot vacuum, its url its Valetudo, speaking in its own voice (core/vacvoice.py, 2026-12-07)."""
 import base64
 import json
 import os
@@ -19,7 +21,7 @@ import time
 import urllib.request
 import wave
 
-from core import body
+from core import body, vacvoice
 from core.util import log
 
 FILE = os.environ.get("EVA_SPEAKERS", "/var/lib/eva/speakers.json")
@@ -69,6 +71,8 @@ def resolve(where):
 
 
 def lead_ms(s):
+    if is_vacuum(s):
+        return 0.0                  # no knock-knock: its own player, awake
     v = s.get("lead_ms")
     return float(700 if v is None else v)
 
@@ -80,7 +84,18 @@ def _call(url, obj=None, timeout=4):
         return json.loads(r.read() or b"{}")
 
 
+def is_vacuum(s):
+    return s.get("kind") == "vacuum"
+
+
+def own_voice(s):
+    """Says the words in a voice of its own: Eva's sentence is not needed for it."""
+    return is_vacuum(s) and bool(vacvoice.voice())
+
+
 def online(s):
+    if is_vacuum(s):
+        return bool(vacvoice.health().get("ok"))
     try:
         return bool(_call(s["url"] + "/health", timeout=3).get("ok"))
     except (OSError, ValueError):
@@ -113,7 +128,8 @@ def plan(wav, targets):
     with wave.open(wav) as w:
         dur = w.getnframes() / float(w.getframerate())
     urls = [body.URL] + [s["url"] for s in targets]
-    off = {u: _offset(u) for u in urls}
+    ours = {s["url"] for s in targets if is_vacuum(s)}          # the brain itself starts its sound: our clock
+    off = {u: 0.0 if u in ours else _offset(u) for u in urls}
     with _lock:
         at = max(time.time() + LEAD + max(lead_ms(s) for s in targets) / 1000, _next_at[0])
         _next_at[0] = at + dur + 0.15
@@ -121,8 +137,14 @@ def plan(wav, targets):
     return {u: at + o - lag.get(u, 0.0) for u, o in off.items() if o is not None}
 
 
-def speech(gen, sid, wav, targets, at=None):
-    """To the extra speakers, a thread each: a room that is away never holds the others."""
+def speech(gen, sid, wav, targets, at=None, text=""):
+    """To the extra speakers, a thread each: a room that is away never holds the others.
+    `wav` may be None when every target speaks in its own voice (made from `text`)."""
+    for s in [s for s in targets if is_vacuum(s)]:
+        vacvoice.put(gen, text, wav, min(1.0, max(0.0, float(s.get("volume", 90)) / 100)), (at or {}).get(s["url"]))
+    targets = [s for s in targets if not is_vacuum(s)]
+    if not targets:
+        return
     with open(wav, "rb") as f:
         data = base64.b64encode(f.read()).decode()
 
@@ -144,6 +166,7 @@ def speech(gen, sid, wav, targets, at=None):
 
 def stop(gen):
     _next_at[0] = 0.0
+    vacvoice.stop(gen)
 
     def cut(u):
         try:
