@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.request
 
-from core import profile, vacrescue
+from core import profile, vacrescue, vacslip
 from core.util import log
 
 ACTIONS = ("start", "pause", "stop", "home", "status", "locate")
@@ -317,6 +317,7 @@ def watch():
                 elif st == "cleaning":
                     fit_now(grow=max(150, _watch["walls"] // 4))
                 vacrescue.check(last, st)       # stuck off its dock: Eva takes it over (core/vacrescue.py)
+                vacslip.ensure(st)              # wheels spinning in one place: Eva drives it out (core/vacslip.py)
                 last = st
             except Exception as e:
                 last = None if last is None else last
@@ -350,6 +351,7 @@ def act(action, where=""):
                     if st == "cleaning":
                         return "Пылесос уже убирает. Сначала останови его."
                     _call("/capabilities/ZoneCleaningCapability", _zone_rects(z))
+                    vacslip.zone(z)
                     log(f"vacuum: zones for {t['kind']} {t['name']}: {z}")
                     vacrescue.verify_start(_said(t))
                     return f"Пылесос поехал убирать: {_said(t)}."
@@ -361,12 +363,15 @@ def act(action, where=""):
                 if st == "cleaning":
                     return "Пылесос уже убирает. Сначала останови его."
                 _call("/capabilities/ZoneCleaningCapability", _zone_body(rects))
+                vacslip.zone(rects)
                 log(f"vacuum: zone {name}")
                 vacrescue.verify_start(name)
                 return f"Пылесос поехал убирать: {name}."
             if st == "cleaning":
                 return "Пылесос уже убирает."
             _call("/capabilities/BasicControlCapability", {"action": "start"})
+            if st != "paused":
+                vacslip.zone(None)
             log("vacuum: start" + (" (resumed)" if st == "paused" else ""))
             vacrescue.verify_start("квартиру")
             return "Пылесос продолжил уборку." if st == "paused" else "Пылесос начал уборку."
