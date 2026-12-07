@@ -3,8 +3,9 @@
 # driven over the LAN (core/body.py). Built by deploy/linux.sh brain from app/.
 FROM python:3.13-slim
 
-# mpg123: the TTS's mp3 -> wav (say.tts); the sound is played by the body
-RUN apt-get update && apt-get install -y --no-install-recommends mpg123 curl && rm -rf /var/lib/apt/lists/*
+# mpg123: the TTS's mp3 -> wav (say.tts); the sound is played by the body.
+# openssh-client: the rooted vacuum's phrases and event log (core/vacrescue.py, 2026-12-07)
+RUN apt-get update && apt-get install -y --no-install-recommends mpg123 curl openssh-client && rm -rf /var/lib/apt/lists/*
 # versions as in the Station's venv when the brain moved (2026-11-25)
 RUN pip install --no-cache-dir anthropic==2.10.0 numpy==2.2.4 "psycopg[binary]==3.3.9"
 # pillow: the artist skill sizes its pictures (a small copy for her eyes, PNG for a redraw)

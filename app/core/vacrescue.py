@@ -1,0 +1,306 @@
+"""The robot vacuum stuck away from its dock: Eva takes it over (user, 2026-12-07).
+
+Stuck = it was going home and stopped off the dock saying it could not get there (its own sounds return_no /
+return_yes / back_dock_nearby, read from its live event log), or it stopped with an error a new try may get it out
+of (bumper, wheel blocked, stuck). Then every `vacuum.retry_every` s it says a new phrase and Eva sends it home again,
+from the second try through a detour she picks on the home's plan: a waypoint on a route to the dock that keeps
+away from where it got stuck before. After `vacuum.retry_max` tries it says it gives up and Eva writes to the
+profile's vacuum.notify in Telegram. Any command to the robot, or the robot docked or cleaning, ends it.
+
+(2026-12-07: its first trip to the carpet - the carpet's dark border read as a cliff, it said "couldn't return"
+and stood there until somebody came; a blocked door or a chair would end the same way.)
+
+The private profile:
+
+    "vacuum": {"name": "Пылесос",               what the family calls it (the Telegram line)
+               "notify": "Иван",                who gets the Telegram line when it gives up
+               "ssh": "root@192.168.0.40"}      the rooted robot, key /var/lib/eva/vacuum_key (0600)
+
+Its phrases live on the robot: /mnt/data/voice/say/retry_N.wav, giveup_N.wav and /mnt/data/voice/say.sh, which
+points findme.wav at one; Valetudo's Locate then plays it (the robot's player plays nothing from a shell).
+Without ssh it neither speaks nor reads its log: only the error cases get the tries then."""
+import heapq
+import math
+import os
+import random
+import subprocess
+import threading
+import time
+
+import numpy as np
+
+from core import profile, vacmap
+from core.util import log
+
+KEY = "/var/lib/eva/vacuum_key"
+EVERY = profile.tune("vacuum.retry_every", 180)        # s between tries
+TRIES = profile.tune("vacuum.retry_max", 5)
+# Roborock codes a new try can help with: bumper stuck, wheel blocked, stuck among obstacles; a lifted robot,
+# a full bin or a wound brush need hands (error3, 9, 5...)
+RETRY_ERRORS = {"2", "7", "8"}
+GAVE_UP_SOUNDS = ("return_no.wav", "return_yes.wav", "back_dock_nearby.wav")
+_job = {"thread": None, "cmd_at": 0.0, "armed": True}
+
+
+def _tries(n):
+    return f"{n} " + ("попытка" if n % 10 == 1 and n % 100 != 11 else "попытки" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "попыток")
+
+
+def _vac():
+    from core import vacuum
+    return vacuum
+
+
+def _ssh(cmd, timeout=12):
+    """-> the command's output on the robot, or None. Its host keys are new after every boot (2026-12-07):
+    nothing to pin on this LAN robot, so no known_hosts at all."""
+    host = _vac().conf().get("ssh")
+    if not host or not os.path.exists(KEY):
+        return None
+    try:
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=no",
+                            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+                            "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa", "-o", "HostKeyAlgorithms=+ssh-rsa",
+                            "-i", KEY, host, cmd], capture_output=True, text=True, timeout=timeout)
+        return r.stdout if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"vacuum rescue: ssh: {e}")
+        return None
+
+
+def _said_gave_up(within=300):
+    """Did the robot itself give up on its dock in the last `within` s? Its event log's last speaker lines
+    against its uptime (the log's first column is ms since boot)."""
+    out = _ssh("cut -d' ' -f1 /proc/uptime; grep -a 'DoSpeaker' /run/shm/EVENTTASK_normal.log | tail -3")
+    if not out:
+        return False
+    lines = out.split("\n")
+    try:
+        up = float(lines[0]) * 1000
+    except ValueError:
+        return False
+    for ln in lines[1:]:
+        f = ln.split()
+        if f and f[0].isdigit() and up - int(f[0]) < within * 1000 and any(s in ln for s in GAVE_UP_SOUNDS):
+            return True
+    return False
+
+
+def _phrases():
+    out = _ssh("ls /mnt/data/voice/say") or ""
+    names = [n[:-4] for n in out.split() if n.endswith(".wav")]
+    return [n for n in names if n.startswith("retry_")], [n for n in names if n.startswith("giveup_")]
+
+
+def _speak(name):
+    if name and _ssh(f"/mnt/data/voice/say.sh {name}") is not None:
+        try:
+            _vac()._call("/capabilities/LocateCapability", {"action": "locate"})
+        except Exception as e:
+            log(f"vacuum rescue: locate: {e}")
+
+
+def _attrs():
+    out = {}
+    for a in _vac()._call("/state/attributes"):
+        if a.get("__class") == "StatusStateAttribute":
+            out["status"] = a.get("value")
+            out["code"] = str((a.get("error") or {}).get("vendorErrorCode") or "")
+    return out
+
+
+# ---- a detour on the plan ----
+
+def _grow(mask, n):
+    g = mask.copy()
+    for _ in range(n):
+        h = g.copy()
+        h[1:] |= g[:-1]; h[:-1] |= g[1:]; h[:, 1:] |= g[:, :-1]; h[:, :-1] |= g[:, 1:]
+        g = h
+    return g
+
+
+def detour(home, al, robot_cm, dock_cm, avoid_cm, far=1.5):
+    """A waypoint (robot cm) `far` m along the cheapest route from the robot to its dock on the plan, the route kept
+    off the places in avoid_cm (where it stuck or turned back: 0.6 m round each costs as much as 6 m of floor).
+    None when the plan has no route (the robot outside it, a bad fit)."""
+    walls, x0, y0 = vacmap.plan_walls(home, builtins=True)
+    inside = np.zeros_like(walls)
+    for q in home.get("outline") or []:
+        inside |= vacmap._fill(walls, q["o"], x0, y0)
+    blocked = _grow(walls, int(0.18 / vacmap.CELL)) | ~inside          # the robot's half width off every wall
+    h, w = walls.shape
+    cell = lambda p: (int((p[1] - y0) / vacmap.CELL), int((p[0] - x0) / vacmap.CELL))
+    s, g = (cell(vacmap.inverse(al, [c])[0]) for c in (robot_cm, dock_cm))
+    cost = np.ones(walls.shape)
+    yy, xx = np.mgrid[0:h, 0:w]
+    for a in avoid_cm:
+        ay, ax = cell(vacmap.inverse(al, [a])[0])
+        cost[(yy - ay) ** 2 + (xx - ax) ** 2 <= (0.6 / vacmap.CELL) ** 2] += 10
+    for y, x in (s, g):                         # start and goal may sit in the wall margin (the dock against it)
+        if 0 <= y < h and 0 <= x < w:
+            blocked[max(0, y - 4):y + 5, max(0, x - 4):x + 5] = False
+    if not all(0 <= y < h and 0 <= x < w for y, x in (s, g)):
+        return None
+    dist = {s: 0.0}
+    prev = {}
+    q = [(0.0, 0.0, s)]                         # (estimate, distance so far, cell): A*
+    steps = [(dy, dx, math.hypot(dy, dx)) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx]
+    while q:
+        _, d, c = heapq.heappop(q)
+        if c == g:
+            break
+        if d > dist.get(c, 1e18):
+            continue
+        for dy, dx, l in steps:
+            n = (c[0] + dy, c[1] + dx)
+            if 0 <= n[0] < h and 0 <= n[1] < w and not blocked[n]:
+                nd = d + l * cost[n]
+                if nd < dist.get(n, 1e18):
+                    dist[n], prev[n] = nd, c
+                    heapq.heappush(q, (nd + math.hypot(g[0] - n[0], g[1] - n[1]), nd, n))
+    if g not in prev:
+        return None
+    path = [g]
+    while path[-1] != s:
+        path.append(prev[path[-1]])
+    path.reverse()
+    walked, pick = 0.0, path[-1]
+    for a, b in zip(path, path[1:]):
+        walked += math.hypot(b[0] - a[0], b[1] - a[1]) * vacmap.CELL
+        if walked >= far:
+            pick = b
+            break
+    pm = [x0 + (pick[1] + .5) * vacmap.CELL, y0 + (pick[0] + .5) * vacmap.CELL]
+    return [float(v) for v in vacmap.apply(al, [pm])[0]]
+
+
+def _where():
+    """-> (robot cm, dock cm, the plan's room it stands in) from the robot's map, any of them None."""
+    v = _vac()
+    try:
+        d = vacmap.decode(v._call("/state/map", timeout=10))
+    except Exception:
+        return None, None, None
+    room = None
+    al, home = v.align(), v.home()
+    if d["robot"] and al and home:
+        p = vacmap.inverse(al, [d["robot"][:2]])[0]
+        for r in home.get("rooms") or []:
+            if vacmap._fill(np.zeros((1, 1), bool), r["poly"], p[0] - vacmap.CELL / 2, p[1] - vacmap.CELL / 2)[0, 0]:
+                room = r["name"]
+    return (d["robot"][:2] if d["robot"] else None), d["dock"], room
+
+
+# ---- the job ----
+
+def _note(text):
+    """Evidence in her history: a robot driven without Claude must show in it, or she does it again (2026-11-26)."""
+    try:
+        import dialog
+        dialog.history.append({"role": "assistant", "content": f"[пылесос: {text}]"})
+        dialog.save_history()
+    except Exception as e:
+        log(f"vacuum rescue: history: {e}")
+
+
+def _tell(text):
+    who = _vac().conf().get("notify")
+    if not who:
+        return
+    try:
+        from core.identity import Person
+        from skills.home import send
+        log(f"vacuum rescue: telegram to {who}: {str(send({'name': who, 'text': text}, Person('Ева')))[:150]}")
+    except Exception as e:
+        log(f"vacuum rescue: telegram to {who}: {e}")
+
+
+def cancel():
+    """A command to the robot from anybody (vacuum.act): the rescue steps aside."""
+    _job["cmd_at"] = time.time()
+
+
+def _run(why):
+    v = _vac()
+    t0 = time.time()
+    retry, giveup = _phrases()
+    random.shuffle(retry)
+    avoid = []
+    name = v.conf().get("name") or "Пылесос"
+    log(f"vacuum rescue: stuck ({why}), {TRIES} tries every {EVERY} s, {len(retry)} phrases")
+    _note(f"застрял ({why}); беру его на себя: {_tries(TRIES)} вернуть на базу")
+
+    def wait(secs):
+        """Sleep, False when the job is over: docked, cleaning, a command from anybody."""
+        end = time.time() + secs
+        while time.time() < end:
+            time.sleep(5)
+            if _job["cmd_at"] > t0:
+                log("vacuum rescue: a command came - stepping aside")
+                return False
+            try:
+                st = _attrs().get("status")
+            except Exception:
+                continue
+            if st in ("docked", "cleaning"):
+                log(f"vacuum rescue: {st} - done")
+                _note(f"{'доехал до базы' if st == 'docked' else 'снова убирает'} - я его отпустила")
+                return False
+        return True
+
+    for k in range(1, TRIES + 1):
+        if not wait(EVERY if k > 1 else 20):
+            return
+        robot, dock, room = _where()
+        if robot:
+            avoid.append(robot)
+        _speak(retry[(k - 1) % len(retry)] if retry else None)
+        time.sleep(6)                                   # let the phrase play before it drives off
+        how = "домой"
+        try:
+            al, home = v.align(), v.home()
+            wp = detour(home, al, robot, dock, avoid, far=0.5 + 0.5 * k) \
+                if k > 1 and robot and dock and al and home else None
+            if wp:
+                v._call("/capabilities/GoToLocationCapability", {"action": "goto", "coordinates": {"x": round(wp[0]), "y": round(wp[1])}})
+                how = f"в обход через точку {round(wp[0])},{round(wp[1])}, потом домой"
+                for _ in range(24):                     # up to 2 min to get there
+                    time.sleep(5)
+                    if _attrs().get("status") != "moving":
+                        break
+            v._call("/capabilities/BasicControlCapability", {"action": "home"})
+        except Exception as e:
+            log(f"vacuum rescue: try {k}: {e}")
+        log(f"vacuum rescue: try {k}/{TRIES}: {how}" + (f" (in {room})" if room else ""))
+        _note(f"попытка {k} из {TRIES}: отправила {how}")
+    if not wait(EVERY):
+        return
+    _speak(random.choice(giveup) if giveup else None)
+    robot, dock, room = _where()
+    line = f"{name} застрял{f' ({room})' if room else ''} и без помощи не выедет: {_tries(TRIES)} вернуться на базу не помогли."
+    _job["armed"] = False               # not again until it has been docked or cleaning
+    log(f"vacuum rescue: gave up{f' in {room}' if room else ''}")
+    _note(f"сдался, {_tries(TRIES)} не помогли{f' ({room})' if room else ''}; написала об этом")
+    _tell(line)
+
+
+def check(prev, status):
+    """From vacuum.watch() on every poll: start the job when the robot got stuck. -> True if it started."""
+    if status in ("docked", "cleaning"):
+        _job["armed"] = True
+    if not _job["armed"] or (_job["thread"] and _job["thread"].is_alive()):
+        return False
+    why = None
+    # the poll is a minute: a short trip home may fall between two polls, so any state but idle before counts
+    if status == "idle" and prev not in ("idle", "error", None) and _said_gave_up():
+        why = "не смог вернуться на базу"
+    elif status == "error":
+        code = _attrs().get("code")
+        if code in RETRY_ERRORS and prev not in ("error", None):
+            why = f"ошибка {code}"
+    if not why:
+        return False
+    _job["thread"] = threading.Thread(target=_run, args=(why,), daemon=True, name="vacuum-rescue")
+    _job["thread"].start()
+    return True

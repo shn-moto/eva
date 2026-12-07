@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.request
 
-from core import profile
+from core import profile, vacrescue
 from core.util import log
 
 ACTIONS = ("start", "pause", "stop", "home", "status", "locate")
@@ -316,6 +316,7 @@ def watch():
                     fit_now()
                 elif st == "cleaning":
                     fit_now(grow=max(150, _watch["walls"] // 4))
+                vacrescue.check(last, st)       # stuck off its dock: Eva takes it over (core/vacrescue.py)
                 last = st
             except Exception as e:
                 last = None if last is None else last
@@ -339,6 +340,7 @@ def act(action, where=""):
         if action == "locate":
             _call("/capabilities/LocateCapability", {"action": "locate"})
             return "Пылесос подал голос."
+        vacrescue.cancel()              # a person drives it now: a rescue in progress steps aside
         if action == "start":
             if where:
                 t, z, why = plan_zones(where)
