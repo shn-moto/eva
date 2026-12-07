@@ -35,9 +35,10 @@ def runs(layer):
 
 def decode(m):
     """Valetudo's /state/map -> {"px": cm per pixel, "walls": runs, "floor": runs, "path": [[x, y]...] cm,
-    "robot": [x, y, angle] or None, "dock": [x, y] or None, "default": the placeholder map, "nonce"}."""
+    "robot": [x, y, angle] or None, "dock": [x, y] or None, "zones": the zones it cleans now as the robot has
+    them ([[x, y]...] cm each), "default": the placeholder map, "nonce"}."""
     px = m.get("pixelSize", 5)
-    out = {"px": px, "walls": [], "floor": [], "path": [], "robot": None, "dock": None,
+    out = {"px": px, "walls": [], "floor": [], "path": [], "robot": None, "dock": None, "zones": [],
            "default": bool((m.get("metaData") or {}).get("defaultMap")),
            # the map's id: Valetudo's nonce is new on every request, vendorMapId stays for a run (2026-12-06)
            "nonce": (m.get("metaData") or {}).get("vendorMapId") or (m.get("metaData") or {}).get("nonce")}
@@ -54,6 +55,8 @@ def decode(m):
             out["robot"] = [pts[0], pts[1], (e.get("metaData") or {}).get("angle", 0)]
         elif e.get("type") == "charger_location" and len(pts) >= 2:
             out["dock"] = pts[:2]
+        elif e.get("type") == "active_zone" and len(pts) >= 6:
+            out["zones"].append([pts[i:i + 2] for i in range(0, len(pts) - 1, 2)])
     return out
 
 
@@ -507,19 +510,46 @@ def _largest(grid):
     return best
 
 
-def rects(poly_plan, align, most=5, cover=0.92, min_m2=0.2, cell_cm=10):
+def _inside(p, gx, gy):
+    """Grid points (gx, gy) inside the polygon p (N x 2), even-odd."""
+    out = np.zeros(gx.shape, bool)
+    for (x1, y1), (x2, y2) in zip(p, np.roll(p, -1, 0)):
+        if y1 != y2:
+            out ^= ((y1 > gy) != (y2 > gy)) & (gx < (x2 - x1) * (gy - y1) / (y2 - y1) + x1)
+    return out
+
+
+def _near(p, gx, gy, d):
+    """Grid points within d of the polygon p's edges."""
+    out = np.zeros(gx.shape, bool)
+    for (x1, y1), (x2, y2) in zip(p, np.roll(p, -1, 0)):
+        ex, ey = x2 - x1, y2 - y1
+        k = np.clip(((gx - x1) * ex + (gy - y1) * ey) / max(ex * ex + ey * ey, 1e-9), 0, 1)
+        out |= (gx - x1 - k * ex) ** 2 + (gy - y1 - k * ey) ** 2 <= d * d
+    return out
+
+
+def rects(poly_plan, align, most=5, cover=0.92, min_m2=0.2, cell_cm=5, holes=(), margin_m=0.0, min_side_cm=30):
     """An outline in plan metres -> up to `most` rectangles [x1, y1, x2, y2] in robot cm, axis-aligned in the
-    robot's frame, inside the outline, greedily largest first until `cover` of it is taken."""
+    robot's frame, inside the outline, greedily largest first until `cover` of it is taken. `holes` (outlines in
+    plan metres: the built-ins) are left out with `margin_m` round them - the zone stops short of a cabinet the
+    robot can drive into (2026-12-07: the corridor's zone took the shoe cabinet in, and he went for it). A strip
+    narrower than `min_side_cm` is not a zone (the robot is 35 cm wide). Cells of 5 cm: with 10 the cabinet's
+    margin grew to 25 cm on a map turned half a degree."""
     p = apply(align, poly_plan)
     lo, hi = p.min(0), p.max(0)
     w, h = int((hi[0] - lo[0]) / cell_cm) + 1, int((hi[1] - lo[1]) / cell_cm) + 1
     xs = lo[0] + (np.arange(w) + .5) * cell_cm
     ys = lo[1] + (np.arange(h) + .5) * cell_cm
     gx, gy = np.meshgrid(xs, ys)
-    inside = np.zeros((h, w), bool)
-    for (x1, y1), (x2, y2) in zip(p, np.roll(p, -1, 0)):
-        if y1 != y2:
-            inside ^= ((y1 > gy) != (y2 > gy)) & (gx < (x2 - x1) * (gy - y1) / (y2 - y1) + x1)
+    inside = _inside(p, gx, gy)
+    # a cell is out when its edge comes within the margin: its centre within margin + half a cell
+    pad = margin_m * float(np.hypot(align["m"][0], align["m"][2])) + cell_cm * .5
+    for hole in holes:
+        q = apply(align, hole)
+        if (q.max(0) < lo - pad).any() or (q.min(0) > hi + pad).any():
+            continue
+        inside &= ~(_inside(q, gx, gy) | _near(q, gx, gy, pad))
     total, left, out = inside.sum(), inside.copy(), []
     min_cells = min_m2 * 1e4 / cell_cm ** 2
     while len(out) < most and left.sum() > (1 - cover) * total:
@@ -527,6 +557,8 @@ def rects(poly_plan, align, most=5, cover=0.92, min_m2=0.2, cell_cm=10):
         if area < min_cells:
             break
         left[i0:i1 + 1, j0:j1 + 1] = False
+        if min(i1 - i0 + 1, j1 - j0 + 1) * cell_cm < min_side_cm:
+            continue
         out.append([round(float(lo[0] + j0 * cell_cm)), round(float(lo[1] + i0 * cell_cm)),
                     round(float(lo[0] + (j1 + 1) * cell_cm)), round(float(lo[1] + (i1 + 1) * cell_cm))])
     return out

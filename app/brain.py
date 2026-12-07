@@ -87,7 +87,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             anc = vacmap.anchors(vacuum.home(), d, al)
                         except Exception as e:
                             log(f"vacuum: anchors: {e}")
-                    return self._json(200, dict(d, state=st, align=al, anchors=anc, copy=copy or None,
+                    from core import vacslip      # the zone Eva gave it (the page draws it while it cleans one)
+                    zone = None if copy or not vacslip._st["zone"] else {"rects": vacslip._st["zone"], "name": vacslip._st.get("zone_name") or ""}
+                    return self._json(200, dict(d, state=st, align=al, anchors=anc, copy=copy or None, zone=zone,
                                                 copy_fit=bool(cal) if copy else None,
                                                 auto=vacuum._jread(vacuum.AUTO, {}), last=vacuum._watch["last"]))
                 if u.path == "/vacuum/zones":

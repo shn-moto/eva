@@ -59,7 +59,7 @@ def _disk(**kw):
     return d
 
 
-_st["zone"] = _disk().get("zone")
+_st["zone"], _st["zone_name"] = _disk().get("zone"), _disk().get("zone_name") or ""
 
 
 def recover(status):
@@ -93,12 +93,13 @@ def _rescue():
     return vacrescue
 
 
-def zone(rects):
+def zone(rects, name=""):
     """vacuum.act started these zones (Valetudo cm; None - the whole home): a repeated trap restarts them
-    without the spot."""
+    without the spot. The name goes with them to the admin page, which draws the zone being cleaned."""
     _st["zone"] = [list(map(float, r)) for r in rects] if rects else None
+    _st["zone_name"] = name if rects else ""
     _st["traps"], _st["fails"] = [], 0
-    _disk(zone=_st["zone"])
+    _disk(zone=_st["zone"], zone_name=_st["zone_name"])
 
 
 def _ang(a):

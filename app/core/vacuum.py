@@ -228,7 +228,10 @@ def zones_for(t, al, anc=()):
         cx, cy = vacmap.apply(al, [[t["x"], t["y"]]])[0]
         half = (t["r"] + 0.45) * abs(al["m"][0] ** 2 + al["m"][2] ** 2) ** .5
         return [[round(cx - half), round(cy - half), round(cx + half), round(cy + half)]]
-    return vacmap.rects(t["poly"], al)
+    # the plan's built-ins are not floor: the zone stops `vacuum.builtin_margin` m short of them (2026-12-07: he
+    # drove into the corridor's shoe cabinet - its floor is open under the doors)
+    holes = [b["poly"] for b in (home() or {}).get("builtins") or [] if b.get("poly")]
+    return vacmap.rects(t["poly"], al, holes=holes, margin_m=profile.tune("vacuum.builtin_margin", 0.10))
 
 
 def plan_zones(where):
@@ -414,7 +417,7 @@ def act(action, where=""):
 
                     def go():
                         _call("/capabilities/ZoneCleaningCapability", body)
-                        vacslip.zone(z)
+                        vacslip.zone(z, _said(t))
                         log(f"vacuum: zones for {t['kind']} {t['name']}: {z}")
                         vacrescue.verify_start(_said(t), again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
                     return _from_dock(st, _said(t), go)
@@ -429,7 +432,7 @@ def act(action, where=""):
 
                 def go():
                     _call("/capabilities/ZoneCleaningCapability", body)
-                    vacslip.zone(rects)
+                    vacslip.zone(rects, name)
                     log(f"vacuum: zone {name}")
                     vacrescue.verify_start(name, again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
                 return _from_dock(st, name, go)

@@ -537,6 +537,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <select id="vc-mode" title="Что делает щелчок по плану"><option value="view">смотреть</option><option value="place">ставить места</option><option value="area">рисовать область</option><option value="move">двигать карту</option><option value="pair">совместить по точкам</option></select>
       <label class="tog" title="Стены и пол, как их видит пылесос"><input type="checkbox" id="vc-show" checked> его карта</label>
       <label class="tog" title="Где он проехал за эту уборку"><input type="checkbox" id="vc-track" checked> путь</label>
+      <label class="tog" title="Зона, которую он убирает сейчас (комната или область, разрезанная на прямоугольники)"><input type="checkbox" id="vc-zone" checked> зона</label>
       <button class="btn" id="vc-save">Сохранить</button>
       <button class="btn" id="vc-close">Закрыть</button></div>
     <div id="vc-body"><div id="vc-map"></div><div id="vc-side"></div></div>
@@ -2517,6 +2518,8 @@ function vcPaint() {
   if (d && $("#vc-show").checked) ov += `<path d="${runs(d.floor, d.px)}" fill="#4d8fd6" opacity=".13"/><path d="${runs(d.walls, d.px)}" fill="#d0452f" opacity="${al.guess ? .9 : .7}"/>`;
   if (d && $("#vc-track").checked && d.path.length > 1) ov += `<polyline points="${d.path.map(p => p.join(",")).join(" ")}" fill="none" stroke="#2f6fd0" stroke-width="1.6" opacity=".75" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
   if (d && d.dock) ov += `<rect x="${d.dock[0] - 17}" y="${d.dock[1] - 10}" width="34" height="20" rx="4" fill="#5f8f63"/>`;
+  const az = d && $("#vc-zone").checked ? vcActiveZone(d) : null;     // the zone being cleaned (user, 2026-12-07)
+  if (az) ov += az.polys.map(p => `<polygon points="${p.map(q => q.join(",")).join(" ")}" fill="#1f9e8f" fill-opacity=".2" stroke="#1f9e8f" stroke-width="2.5" stroke-dasharray="7 4" vector-effect="non-scaling-stroke"/>`).join("");
   if (VC.zone) ov += VC.zone.map(([x1, y1, x2, y2]) => `<rect x="${Math.min(x1, x2)}" y="${Math.min(y1, y2)}" width="${Math.abs(x2 - x1)}" height="${Math.abs(y2 - y1)}" fill="#e08a2b" fill-opacity=".28" stroke="#e08a2b" stroke-width="2" vector-effect="non-scaling-stroke"/>`).join("");
   VC.pairs.forEach(p => ov += `<circle cx="${p.r[0]}" cy="${p.r[1]}" r="9" fill="none" stroke="#d0452f" stroke-width="2.5" vector-effect="non-scaling-stroke"/>`);
   if (VC.pend) ov += `<circle cx="${VC.pend[0]}" cy="${VC.pend[1]}" r="9" fill="#d0452f" opacity=".7"/>`;
@@ -2533,11 +2536,20 @@ function vcPaint() {
     top += `<line x1="${a.plan[0] * K}" y1="${a.plan[1] * K}" x2="${a.seen[0] * K}" y2="${a.seen[1] * K}" stroke="#2c9a4b" stroke-width="2.5"/>
       <circle cx="${a.plan[0] * K}" cy="${a.plan[1] * K}" r="7" fill="none" stroke="#2c9a4b" stroke-width="3"><title>опора: угол на плане; стрелка — где его видит робот, ${Math.round(a.d * 100)} см</title></circle>
       <circle cx="${a.seen[0] * K}" cy="${a.seen[1] * K}" r="3" fill="#2c9a4b"/>`; });
+  if (az && az.name) { const p = az.polys[0], [sx, sy] = vcR2S(al, p.reduce((s, q) => s + q[0], 0) / p.length, p.reduce((s, q) => s + q[1], 0) / p.length);
+    top += `<text x="${sx}" y="${sy}" text-anchor="middle" font-size="18" font-weight="600" fill="#137266" stroke="#fff" stroke-width="4" paint-order="stroke">зона: ${esc(az.name)}</text>`; }
   if (d && d.robot) { const [sx, sy] = vcR2S(al, d.robot[0], d.robot[1]);
     top += `<circle cx="${sx}" cy="${sy}" r="${.17 * K}" fill="#fff" stroke="#1d2733" stroke-width="3"/><circle cx="${sx}" cy="${sy}" r="${.06 * K}" fill="#1d2733"/>`; }
   $("#vc-top").innerHTML = top;
   svg.style.cursor = mode === "view" ? "default" : mode === "move" ? "move" : "crosshair";
   vcSide(VC.polling);
+}
+function vcActiveZone(d) {               // -> {polys: [[x, y]...] robot cm, name} or null
+  // the robot's own active zones when its map carries them, else the rectangles Eva gave it - while it is on a zone job
+  const st = d.state || {}, z = d.zone;
+  if (d.zones && d.zones.length) return { polys: d.zones, name: z ? z.name : "" };
+  if (!z || !z.rects || !z.rects.length || st.flag !== "zone" || st.status === "docked") return null;
+  return { polys: z.rects.map(([x1, y1, x2, y2]) => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]), name: z.name };
 }
 function vcFitLine(k, r) {               // vacmap.register: on_walls, floor_bad, margin; trusted by vacuum.trusted()
   if (!r || r.on_walls == null) return "";
@@ -2720,6 +2732,8 @@ $("#vc-approve").onclick = async () => {
 };
 $("#vc-mode").onchange = () => { VC.draft = []; VC.pend = null; vcPaint(); };
 $("#vc-show").onchange = $("#vc-track").onchange = () => vcPaint();
+$("#vc-zone").checked = localStorage.getItem("vc-zone") !== "0";
+$("#vc-zone").onchange = e => { localStorage.setItem("vc-zone", e.target.checked ? "1" : "0"); vcPaint(); };
 $("#vc-save").onclick = async () => {
   if (VC.page.places.some(p => !p.name) || VC.page.areas.some(a => !a.name)) return toast("У каждого места и области нужно имя");
   try { VC.page = await api("/api/vacuum/page", { places: VC.page.places, areas: VC.page.areas, align: VC.page.align, names: VC.page.names, rev: VC.page.rev });
