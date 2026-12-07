@@ -114,6 +114,7 @@ service log or `eva_log`. Say plainly what could not be checked live (e.g. no sp
   (`eyes.json`); the same page saves again only after the new rev.
 - **A deploy of the brain cuts a dialog in Telegram**: `/health` busy does not see a menu command waiting
   for its text (kept on disk since). Do not deploy while the user is trying the feature out.
+  /health busy also covers Eva driving the vacuum out of a slip or rebooting it with its map (2026-12-07: an escape cut halfway).
 - **Extra speakers**: one that mutes itself when quiet wakes only on an audible sound (`lead_ms`, knock-knock);
   each has its own clock - the offset is measured, never assumed. Synced music needs Snapcast (not done).
 - **Memory of the hub**: cap every cache (`--cache-ram`), one thread per model, `MALLOC_ARENA_MAX=2`.
