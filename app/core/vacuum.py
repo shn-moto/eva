@@ -288,6 +288,12 @@ def fit_now(force=False, grow=50):
     log(f"vacuum: map fit on the plan: {res['on_walls']:.0%} of {n} wall pixels on walls, floor on walls "
         f"{res['floor_bad']:.0%}, margin {res['margin']}, scale {res.get('scale', 1)}, turn {res['deg']}°{' mirrored' if res['mirror'] else ''}, "
         f"{res['secs']} s" + ("" if res["trusted"] else " - not trusted"))
+    old = _jread(AUTO, {})
+    if res["trusted"] and old.get("nonce") == res["nonce"] and old.get("score", 0) > res.get("score", 0):
+        # the same map fitted again came out worse: the better fit stays (2026-12-07: after the carpet a refit of
+        # the same map slid 12 cm sideways on 3 anchors, score 0.485 against 0.521, and replaced the good one)
+        log(f"vacuum: map fit kept: the same map fitted worse ({res.get('score')} < {old.get('score')})")
+        res["trusted"] = False
     if res["trusted"]:
         try:
             with open(AUTO + ".tmp", "w", encoding="utf-8") as f:
@@ -306,7 +312,7 @@ def watch():
     _watch["started"] = True
 
     def run():
-        last, stood = None, None
+        last, stood, zoned = None, None, False
         while True:
             try:
                 s = state()
@@ -327,8 +333,11 @@ def watch():
                 if st != last and last is not None:      # the page's journal (admin «Пылесос»: eva_log)
                     log(f"vacuum: status {last} -> {st}" + (f" ({s['flag']})" if s.get("flag") not in (None, "none") else "")
                         + f", battery {s.get('battery')}%" + (f", error: {s['error']}" if s.get("error") else ""))
+                if st == "cleaning" and s.get("flag") in ("zone", "segment", "spot"):
+                    zoned = True
                 if st == "docked" and last not in (None, "docked", "idle"):
-                    vacmapbak.after_run()       # fitted again; a map on the plan is kept on the robot (core/vacmapbak.py)
+                    vacmapbak.after_run(full=not zoned)   # fitted again; a whole-home map is kept (core/vacmapbak.py)
+                    zoned = False
                 elif st == "idle" and last not in (None, "docked", "idle"):
                     fit_now()
                 elif last is None:

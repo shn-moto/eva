@@ -58,9 +58,10 @@ echo $D""")
     return out or None
 
 
-def after_run():
+def after_run(full=True):
     """From vacuum.watch() when a run ended on the dock: the robot saves its map ~0.3 s after it docks; the map is
-    fitted once more and kept when it holds."""
+    fitted once more and kept when it holds - only after a whole-home run (user, 2026-12-07: «не надо делать бэкапы
+    с уборки по секторам»: a zone run maps only its part)."""
     import threading
 
     def run():
@@ -68,8 +69,10 @@ def after_run():
         try:
             v = _vac()
             res = v.fit_now(force=True)
-            if res and res.get("trusted"):
+            if res and res.get("trusted") and full:
                 save(res)
+            elif not full:
+                log("vacuum map: a zone run - no copy kept")
         except Exception as e:
             log(f"vacuum map: {e}")
     threading.Thread(target=run, daemon=True, name="vacuum-mapbak").start()
