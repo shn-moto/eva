@@ -24,6 +24,7 @@ KEEP = int(profile.tune("vacuum.map_keep", 5))
 R = "/mnt/data/rockrobo"
 B = "/mnt/data/eva-backup"
 FILES = "last_map ChargerPos.data StartPos.data"
+RESTORING = [False]           # brain /health "busy": a deploy must not cut a reboot of the robot halfway
 
 
 def _vac():
@@ -83,6 +84,14 @@ def _up():
 
 def restore():
     """Put the newest good copy back and reboot the robot on its dock. -> the copy's name, or None."""
+    RESTORING[0] = True
+    try:
+        return _restore()
+    finally:
+        RESTORING[0] = False
+
+
+def _restore():
     out = (_ssh(f"""set -e; G=$(ls -1d {B}/*/ok 2>/dev/null | sort | tail -1 || true); [ -n "$G" ] || exit 4; G=${{G%/ok}}
 L={B}/$(date +%Y%m%d-%H%M%S)-lost; mkdir -p $L
 for f in {FILES}; do [ -f {R}/$f ] && cp -p {R}/$f $L/; done

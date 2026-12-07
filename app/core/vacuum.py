@@ -333,6 +333,12 @@ def watch():
     threading.Thread(target=run, daemon=True, name="vacuum-watch").start()
 
 
+def busy():
+    """Eva drives the robot now (out of a slip) or reboots it with its map put back: brain /health "busy", so a
+    deploy waits (2026-12-07: a brain deploy cut an escape off the carpet halfway, the robot left paused)."""
+    return bool(vacslip._st.get("busy") or vacmapbak.RESTORING[0])
+
+
 def act(action, where=""):
     """-> a line for the person. Repeats are guarded: start while it cleans, home while it is home."""
     if not url():

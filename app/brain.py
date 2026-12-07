@@ -87,7 +87,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(502, {"detail": f"пылесос: {e}"})
         if self.path == "/health":
             # busy: answering, a tool (a picture) running, or speaking - deploy/linux.sh waits for it
-            busy = llm.ACTIVE[0] > 0 or dialog.VOICE.busy_until > time.time()
+            from core import vacuum
+            busy = llm.ACTIVE[0] > 0 or dialog.VOICE.busy_until > time.time() or vacuum.busy()
             return self._json(200, {"ok": True, "model": llm.MODEL, "busy": busy})
         self._json(404, {"error": "not found"})
 
