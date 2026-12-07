@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -245,6 +246,7 @@ def handle(msg, group=()):
 
 
 _menus = {}                      # chat -> the menu set there
+_unopened = set()                # family chats that never opened the bot: Telegram answers "chat not found"
 
 
 def menus():
@@ -259,11 +261,20 @@ def menus():
     for uid in users:
         if _menus.get(uid) == want:
             continue
-        _menus[uid] = want             # a chat never opened with the bot fails: not asked again until the list changes
         try:
             call("setMyCommands", http_timeout=10, commands=want, scope={"type": "chat", "chat_id": int(uid)})
+            _menus[uid] = want
             log(f"menu: {len(want)} commands for {uid}")
-        except Exception as e:
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            _menus[uid] = want         # not asked again until the list changes or the chat writes to her
+            if "chat not found" in body:
+                # a family account that never pressed Start: no menu is possible until it does, nothing
+                # is wrong (2026-12-07: two such accounts logged a bare "400 Bad Request" on every start)
+                _unopened.add(uid)
+            else:
+                log(f"menu for {uid}: {e.code} {body[:200]}")
+        except Exception as e:         # the network: tried again on the next poll
             log(f"menu for {uid}: {e}")
 
 
@@ -306,6 +317,10 @@ def main():
             m = u.get("message")
             if not m:
                 continue
+            chat = str((m.get("chat") or {}).get("id"))
+            if chat in _unopened:          # the bot was just opened there: its menu goes on the next poll
+                _unopened.discard(chat)
+                _menus.pop(chat, None)
             g = m.get("media_group_id")
             if g and albums.get(g) and albums[g][0] is not m:
                 continue                      # handled with the first of its album
