@@ -341,17 +341,35 @@ def plan_ways(d, robot_cm, yaw, rects=None, avoid_cm=()):
     return out, n is not None
 
 
-def _hole(rects, c, half=30):
-    """Zones (cm) without a square of `half` cm round c: each rect cut into up to four, the 5 largest kept."""
+def _cut(rects, box):
+    """Zones (cm) without the box [x1, y1, x2, y2]: each rect cut into up to four, strips under 30 cm dropped."""
+    hx1, hy1, hx2, hy2 = box
     out = []
     for x1, y1, x2, y2 in rects:
         x1, x2, y1, y2 = min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2)
-        hx1, hy1, hx2, hy2 = c[0] - half, c[1] - half, c[0] + half, c[1] + half
         if hx1 >= x2 or hx2 <= x1 or hy1 >= y2 or hy2 <= y1:
             out.append([x1, y1, x2, y2])
             continue
         parts = [[x1, y1, x2, hy1], [x1, hy2, x2, y2], [x1, max(y1, hy1), hx1, min(y2, hy2)], [hx2, max(y1, hy1), x2, min(y2, hy2)]]
         out += [q for q in parts if q[2] - q[0] >= 30 and q[3] - q[1] >= 30]
+    return out
+
+
+def _holes(rects, spots, half=30, join=100):
+    """Zones (cm) without a square of `half` cm round every spot it was caught at in this run; spots within `join` cm
+    of each other make one box round them all - a rug is bigger than one square (2026-12-07: a kitchen mat, caught
+    at its other side each time, as every restart cut only the last spot out of the whole zone). 5 largest kept."""
+    boxes = []
+    for c in spots:
+        b = [c[0] - half, c[1] - half, c[0] + half, c[1] + half]
+        for o in list(boxes):
+            if b[0] - join + 2 * half <= o[2] and o[0] <= b[2] + join - 2 * half and                b[1] - join + 2 * half <= o[3] and o[1] <= b[3] + join - 2 * half:
+                boxes.remove(o)
+                b = [min(b[0], o[0]), min(b[1], o[1]), max(b[2], o[2]), max(b[3], o[3])]
+        boxes.append(b)
+    out = [list(r) for r in rects]
+    for b in boxes:
+        out = _cut(out, b)
     return sorted(out, key=lambda q: -(q[2] - q[0]) * (q[3] - q[1]))[:5]
 
 
@@ -365,7 +383,7 @@ def _resume(was):
         vac._call("/capabilities/BasicControlCapability", {"action": "start"})
         return "resumed"
     if was == "cleaning" and _st["zone"]:
-        vac._call("/capabilities/ZoneCleaningCapability", vac._zone_rects(_st["zone"]))
+        vac._call("/capabilities/ZoneCleaningCapability", vac._zone_rects(_holes(_st["zone"], [t["at"] for t in _st["traps"]]) or _st["zone"]))
         return f"the zone started again ({st})"
     vac._call("/capabilities/BasicControlCapability", {"action": "home"})
     return f"sent home ({st}: a plain start would make a new map)"
@@ -432,7 +450,7 @@ def escape(was):
                 log(f"vacuum slip: no way out found ({_st['fails']}/{SLIP_MAX}) - {_resume(was)}, it may free itself")
             return
         if was == "cleaning" and again and _st["zone"]:
-            z = _hole(_st["zone"], robot_cm)
+            z = _holes(_st["zone"], [t["at"] for t in _st["traps"]]) or _st["zone"]
             vac._call("/capabilities/ZoneCleaningCapability", vac._zone_rects(z))
             how = "the zone started anew without the spot"
         elif was == "cleaning":
