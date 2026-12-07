@@ -699,6 +699,72 @@ def _read(conn, n):
     return bytes(buf)
 
 
+class SlotGuard:
+    """Re-frames the stream when the capture started on the wrong TDM slot.
+
+    The mic board's DMA does not always start on slot 0: after the Station's boot of 2026-12-02 21:24
+    every frame came one 32-bit word late (and on 2026-11-26 13:00-19:00 too). Then the mics are
+    permuted (the direction flipped 180 degrees from block to block and cut one reader's phrases
+    into pieces), two "mics" were the silent amplifier taps (zeros in the mono for the STT) and the
+    canceller's reference was a silent tap - five days of a half-deaf ear, blamed on the GPU STT.
+    The data are all there, just shifted: while the speaker is silent the three taps (word 0 both
+    halves, word 4 high = halves 0, 1, 9 in memory order) are digital silence and the 7 mics never
+    are, so the quiet run's place tells the shift; dropping that many bytes once restores the frames.
+    A quiet set that is not one run of 3 (a dead mic, an unflagged sound) is only reported."""
+    WIN = 4.0               # s of samples with the speaker silent (flags 1 / 2 off) per verdict
+    QUIET = 3.0             # LSB rms: the taps idle at ~0.9 (-92 dBFS), the mics at 10+ (-70 dBFS)
+    HOME = 9                # where the run of three quiet halves starts in a right frame (9, 0, 1)
+
+    def __init__(self, words):
+        self.frame = words * 4
+        self.halves = words * 2
+        self.carry = b""
+        self.drop = 0                  # bytes still to drop (a shift found)
+        self.sq = np.zeros(self.halves)
+        self.n = 0
+        self.last = None               # the previous verdict: two in a row before acting
+        self.warned = 0.0
+
+    def __call__(self, flags, raw):
+        data = self.carry + raw
+        if self.drop:
+            k = min(self.drop, len(data))
+            data, self.drop = data[k:], self.drop - k
+        m = len(data) // self.frame * self.frame
+        out, self.carry = data[:m], data[m:]
+        if out and not flags & 3:
+            self.watch(out)
+        return out
+
+    def watch(self, out):
+        h = np.frombuffer(out, "<i2").reshape(-1, self.halves).astype(np.float64)
+        self.sq += (h * h).sum(0)
+        self.n += len(h)
+        if self.n < self.WIN * SR:
+            return
+        rms = np.sqrt(self.sq / self.n)
+        self.sq[:], self.n = 0, 0
+        quiet = {int(i) for i in np.where(rms < self.QUIET)[0]}
+        run = [q for q in quiet if {(q + 1) % self.halves, (q + 2) % self.halves} <= quiet]
+        if len(quiet) != 3 or len(run) != 1:
+            self.last = None
+            if quiet and time.time() - self.warned > 600:
+                self.warned = time.time()
+                log(f"slots: unexpected quiet halves {sorted(quiet)} (rms {np.round(rms, 1).tolist()}) - a mic dead?")
+            return
+        shift = (run[0] - self.HOME) % self.halves
+        if shift == 0:
+            self.last = 0
+            return
+        if self.last == shift:
+            self.drop = shift * 2
+            self.last = None
+            STATE["reframed"] = STATE.get("reframed", 0) + 1
+            log(f"slots: the capture is {shift} halves off (quiet {sorted(quiet)}) - re-framed, {shift * 2} bytes dropped")
+        else:
+            self.last = shift
+
+
 def _serve(conn, peer):
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     conn.settimeout(10)
@@ -713,9 +779,12 @@ def _serve(conn, peer):
     ear = EAR["ear"] = Ear()
     STATE.update(connected=True, peer=peer[0], since=time.time())
     log(f"the Station streams from {peer[0]}: {h}")
+    guard = SlotGuard(words)
     while True:
         b = _read(conn, n)
-        ear.feed(b[0], b[1:])
+        raw = guard(b[0], b[1:])
+        if raw:
+            ear.feed(b[0], raw)
 
 
 def server():
