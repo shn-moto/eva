@@ -492,6 +492,10 @@ def act(action, where=""):
                 log(f"vacuum: the zone {zname} again after {st}: {z}")
                 vacrescue.verify_start(zname)
                 return f"Пылесос снова убирает {zname} оттуда, где стоит."
+            if st in ("error", "idle"):
+                # off the dock a whole-home run starts a new map from where it stands - the dock and the plan's fit
+                # lost for that run (2026-12-07, from the carpet)
+                return "Пылесос не на базе: скажи, что убрать («убери кухню»), или отправь его домой."
             def go():
                 _call("/capabilities/BasicControlCapability", {"action": "start"})
                 if st != "paused":

@@ -60,6 +60,11 @@ def _disk(**kw):
 
 
 _st["zone"], _st["zone_name"], _st["zone_at"] = _disk().get("zone"), _disk().get("zone_name") or "", _disk().get("zone_at") or 0
+if _st["zone"] and not _st["zone_at"]:          # written before zone_at existed: the file's time
+    try:
+        _st["zone_at"] = os.path.getmtime(DISK)
+    except OSError:
+        pass
 
 
 def recover(status):
