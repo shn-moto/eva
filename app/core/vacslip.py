@@ -302,6 +302,22 @@ def _hole(rects, c, half=30):
     return sorted(out, key=lambda q: -(q[2] - q[0]) * (q[3] - q[1]))[:5]
 
 
+def _resume(was):
+    """Hand the robot back after manual control -> what was done. Only a paused job is resumed: from idle a plain
+    start is a new run on a new map - the dock and the fit on the plan gone (2026-12-07: after a way out it said
+    idle, «start» began a whole-home run from the carpet on map 3127, the page's map lost its plan). A zone is
+    started again instead (a zone keeps its map and finds itself on it); with none known it is sent home."""
+    vac, st = _vac(), _status()
+    if st == "paused":
+        vac._call("/capabilities/BasicControlCapability", {"action": "start"})
+        return "resumed"
+    if was == "cleaning" and _st["zone"]:
+        vac._call("/capabilities/ZoneCleaningCapability", vac._zone_rects(_st["zone"]))
+        return f"the zone started again ({st})"
+    vac._call("/capabilities/BasicControlCapability", {"action": "home"})
+    return f"sent home ({st}: a plain start would make a new map)"
+
+
 def escape(was):
     """Drive it out of the spot (see the module's text); `was`: its status when it got caught."""
     from core import vacmap
@@ -359,16 +375,17 @@ def escape(was):
             if _st["fails"] >= SLIP_MAX:
                 _gave_up()
             else:
-                log(f"vacuum slip: no way out found ({_st['fails']}/{SLIP_MAX}) - resumed, it may free itself")
-                vac._call("/capabilities/BasicControlCapability", {"action": "start" if was == "cleaning" else "home"})
+                log(f"vacuum slip: no way out found ({_st['fails']}/{SLIP_MAX}) - {_resume(was)}, it may free itself")
             return
         if was == "cleaning" and again and _st["zone"]:
             z = _hole(_st["zone"], robot_cm)
             vac._call("/capabilities/ZoneCleaningCapability", vac._zone_rects(z))
             how = "the zone started anew without the spot"
+        elif was == "cleaning":
+            how = _resume(was)
         else:
-            vac._call("/capabilities/BasicControlCapability", {"action": "start" if was == "cleaning" else "home"})
-            how = "resumed" if was == "cleaning" else "sent home"
+            vac._call("/capabilities/BasicControlCapability", {"action": "home"})
+            how = "sent home"
         log(f"vacuum slip: out by a turn of {out:+d}°, {how}")
         _rescue()._note(f"[пылесос: буксовал на месте, Ева вывела его поворотом на {out:+d}° и отъездом; {how}]")
     except Exception as e:
