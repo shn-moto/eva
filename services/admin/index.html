@@ -769,8 +769,10 @@ async function loadDays() {
 function markDay() { document.querySelectorAll("#days a").forEach(a => a.classList.toggle("on", a.dataset.d === S.day && !S.search)); }
 
 /* phrases */
-async function openDay(d, keepSel) {
-  S.day = d; S.search = ""; $("#q").value = "";
+async function openDay(d, keepSel, keepQuery) {
+  // keepQuery: the search box is being typed in (one letter so far) - the day shows, the letter stays
+  // (2026-12-07: the first letter vanished 0.3 s after it was typed)
+  S.day = d; S.search = ""; if (!keepQuery) $("#q").value = "";
   markDay();
   const dt = new Date(d + "T12:00");
   $("#dtitle").textContent = dt.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" });
@@ -783,7 +785,7 @@ async function openDay(d, keepSel) {
 }
 async function doSearch(q) {
   S.search = q.trim();
-  if (S.search.length < 2) { if (S.day) openDay(S.day); return; }
+  if (S.search.length < 2) { if (S.day) openDay(S.day, false, true); return; }
   markDay();
   $("#dtitle").textContent = "Поиск";
   S.rows = await api(`/api/search?q=${encodeURIComponent(S.search)}`);
@@ -858,6 +860,25 @@ function render(keepSel) {
   $("#rows").innerHTML = html;
   if (keepSel && S.sel >= 0 && S.sel < rows.length) select(S.sel, false); else S.sel = -1;
 }
+// Render again and keep the row in place on the screen: the one just edited / starred stays where the eye
+// left it, selected (2026-12-07: after a correction the list jumped and the phrase was lost). A row that
+// left the view (a filter by person) keeps the scroll as it was.
+function rerender(r) {
+  const box = $("#rows"), top = box.scrollTop;
+  const i0 = r ? S.view.indexOf(r) : S.sel;
+  const old = i0 >= 0 ? document.querySelector(`#rows .row[data-i="${i0}"]`) : null;
+  const off = old ? old.getBoundingClientRect().top - box.getBoundingClientRect().top : null;
+  render(false);
+  const j = r ? S.view.indexOf(r) : Math.min(i0, (S.view || []).length - 1);
+  const el = j >= 0 ? document.querySelector(`#rows .row[data-i="${j}"]`) : null;
+  if (el && off != null) {
+    select(j, false);
+    box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - off;
+  } else {
+    box.scrollTop = top;
+    if (r) toast("Фраза ушла из-под фильтра");
+  }
+}
 let selT;
 function select(i, scroll = true) {
   const n = S.view ? S.view.length : 0;
@@ -893,7 +914,7 @@ async function toggleKeep(i) {
   const r = S.view[i]; if (!r || r.role === "assistant") return;
   const want = !r.keep;
   await api("/api/keep", r.id ? { id: r.id, keep: want } : { audio: r.audio, keep: want });
-  r.keep = want; render(true); toast(want ? "Оставлено навсегда" : "Снова до конца срока лога");
+  r.keep = want; rerender(r); toast(want ? "Оставлено навсегда" : "Снова до конца срока лога");
   loadDays().then(markDay);
 }
 let SPEAKERS = [];
@@ -928,7 +949,7 @@ function edit(i) {
     if (res && res.voice && res.voice.error) toast("Подпись сохранена; голос не учила: " + res.voice.error);
     if (!r.corrected) { r.text_heard = r.text; if ((who.value.trim() || r.speaker) !== r.speaker) r.speaker_heard = r.speaker; }
     r.text = text; r.speaker = (res && res.speaker) || who.value.trim() || r.speaker; r.corrected = true; if (r.has_audio) r.keep = true;
-    render(true); toast("Исправлено · звук оставлен для обучения");
+    rerender(r); toast("Исправлено · звук оставлен для обучения");
   };
   ed.querySelector(".save").onclick = save;
   ed.querySelector(".cancel").onclick = close;
@@ -944,7 +965,7 @@ async function del(i) {
   if (!confirm(`Удалить ${what}${r.has_audio ? " вместе со звуком" : ""}? Это нельзя отменить.`)) return;
   await api("/api/delete", r.id ? { id: r.id } : { audio: r.audio });
   const k = S.rows.indexOf(r); if (k >= 0) S.rows.splice(k, 1);
-  render(true); toast("Удалено");
+  rerender(null); toast("Удалено");
   loadDays().then(markDay);
 }
 
