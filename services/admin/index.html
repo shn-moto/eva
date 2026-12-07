@@ -2669,7 +2669,7 @@ async function vcHist() {                  // the robot's map copies (app/core/v
 }
 function vcCopyUi() {
   const c = (VC.copies || []).find(x => x.name === VC.copy);
-  $("#vc-approve").hidden = !c || c.kind === "reference";
+  $("#vc-approve").hidden = !c || c.kind === "reference" || !c.fit;
   $("#vc-mode").disabled = !!c; if (c) $("#vc-mode").value = "view";
   $("#vc-sub").textContent = c ? `копия из истории: ${vcCopyLabel(c)}` + (VC.map && VC.map.copy === c.name && VC.map.copy_fit === false ? " — совмещение текущего эталона" : "")
     : "его карта на плане дома";

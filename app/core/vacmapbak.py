@@ -95,7 +95,11 @@ def _stash(fit=None, cov=None):
     """The run's files as <stamp>-run with its fit and coverage (approve() can make it the reference)."""
     note = json.dumps(dict({k: (fit or {}).get(k) for k in ("on_walls", "deg", "score", "anchors", "shift_cm")}, **(cov or {})),
                       ensure_ascii=False).replace("'", "")
-    al = json.dumps((fit or {}).get("align") or {})
+    try:                                # no fit of its own: the one in use (it was drawn with it)
+        v = _vac()
+        al = json.dumps((fit or {}).get("align") or v._jread(v.AUTO, {}).get("align") or v.align() or {})
+    except Exception:
+        al = "{}"
     out = (_ssh(f"""set -e; D={B}/$(date +%Y%m%d-%H%M%S)-run; mkdir -p $D
 for f in {FILES}; do [ -f {R}/$f ] && cp -p {R}/$f $D/; done
 md5sum < $D/last_map | cut -c1-32 > $D/md5; echo '{note}' > $D/ok; echo '{al}' > $D/align.json; sync
@@ -160,10 +164,16 @@ def restore():
 
 def _restore():
     vm = _valetudo()                    # the map being replaced, kept with it for the page's history
+    try:                                # and the fit it was drawn with: it can be made the reference again
+        v = _vac()
+        al = json.dumps((v._jread(v.AUTO, {}).get("align") or v.align() or {}))
+    except Exception:
+        al = "{}"
     out = (_ssh(f"""set -e; {REF}; [ -n "$G" ] || exit 4
 L={B}/$(date +%Y%m%d-%H%M%S)-lost; mkdir -p $L
 cat > $L/valetudo_map.json; [ -s $L/valetudo_map.json ] || rm $L/valetudo_map.json
 for f in {FILES}; do [ -f {R}/$f ] && cp -p {R}/$f $L/; done
+echo '{al}' > $L/align.json; [ -s $L/last_map ] && md5sum < $L/last_map | cut -c1-32 > $L/md5
 for f in {FILES}; do [ -f $G/$f ] && cp -p $G/$f {R}/; done; sync
 ls -1d {B}/*-lost | sort | head -n -3 | xargs -r rm -rf
 [ "$(md5sum < {R}/last_map | cut -c1-32)" = "$(cat $G/md5)" ] && echo $G && cat $G/align.json""", data=vm or b"") or "").strip().split("\n")
@@ -216,8 +226,8 @@ echo "approved by hand from ${{S##*/}} (core/vacmapbak.approve)" > $D/approved &
 
 
 def copies():
-    """The copies on the robot for the page, newest first: [{name, kind: reference / approved / run / lost / zone,
-    map: a picture kept, fit: a fit kept, rooms, floor_m2}]."""
+    """The copies on the robot the page can show, newest first: [{name, kind: reference / approved / run / lost /
+    zone, map, fit: a fit kept (approve() needs it), rooms, floor_m2}]. Copies without a picture are left out."""
     out = _ssh(f"""{REF}; for d in $(ls -1d {B}/*/ | sort -r); do d=${{d%/}}; n=${{d##*/}}
 k=other; [ -f $d/approved ] && k=approved; [ "$d" = "$G" ] && k=reference
 case $n in *-run) k=run;; *-lost) k=lost;; *-zone) k=zone;; esac
@@ -226,8 +236,8 @@ echo "$n|$k|$m|$f|$(head -c 600 $d/ok 2>/dev/null | tr -d '\n|')"; done""") or "
     res = []
     for ln in out.splitlines():
         p = ln.split("|", 4)
-        if len(p) < 5 or not NAME.match(p[0]):
-            continue
+        if len(p) < 5 or not NAME.match(p[0]) or p[2] != "1":
+            continue                    # no picture: nothing to look at or choose (user, 2026-12-07)
         try:
             note = json.loads(p[4]) if p[4].startswith("{") else {}
         except ValueError:
