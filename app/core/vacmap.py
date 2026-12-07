@@ -529,12 +529,13 @@ def _near(p, gx, gy, d):
     return out
 
 
-def rects(poly_plan, align, most=5, cover=0.92, min_m2=0.2, cell_cm=5, holes=(), margin_m=0.0, min_side_cm=30):
+def rects(poly_plan, align, most=5, cover=0.98, min_m2=0.2, cell_cm=5, holes=(), margin_m=0.0, min_side_cm=30):
     """An outline in plan metres -> up to `most` rectangles [x1, y1, x2, y2] in robot cm, axis-aligned in the
     robot's frame, inside the outline, greedily largest first until `cover` of it is taken. `holes` (outlines in
     plan metres: the built-ins) are left out with `margin_m` round them - the zone stops short of a cabinet the
     robot can drive into (2026-12-07: the corridor's zone took the shoe cabinet in, and he went for it). A strip
-    narrower than `min_side_cm` is not a zone (the robot is 35 cm wide). Cells of 5 cm: with 10 the cabinet's
+    narrower than `min_side_cm` is not a zone (the robot is 35 cm wide). Cover 98 %: at 92 the corridor's niche
+    by the bathroom (8 % of it) was left out (2026-12-07). Cells of 5 cm: with 10 the cabinet's
     margin grew to 25 cm on a map turned half a degree."""
     p = apply(align, poly_plan)
     lo, hi = p.min(0), p.max(0)
