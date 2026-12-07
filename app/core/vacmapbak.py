@@ -1,32 +1,32 @@
-"""The robot vacuum's map, kept and given back (user, 2026-12-07).
+"""The robot vacuum's reference map: it always leaves the dock with it in its head (user, 2026-12-07).
 
-The gen1 robot keeps one map. SLAM holds it in memory, saves it to /mnt/data/rockrobo/last_map (+ ChargerPos.data,
-StartPos.data) at the end of each run and reads that file only at boot ("load 1" and "set_pose" on the dock in
-/run/shm/SLAM_fprintf.log). A zone started from the dock relocates in the map in memory; when that fails
-(relocate_failed) SLAM resets to a new empty map, the zone lies in unknown space and the end of that run saves the
-empty map over the good one - the plan fit and every zone are gone.
-(2026-12-07: a run under Eva's manual control left the robot lost; the zone from the dock said relocate_failed,
-the next one zone_failed. The morning's copy put back by hand + a reboot on the dock: relocate_result 1, fit 59%.)
+The gen1 robot keeps one map. SLAM holds it in memory and saves it to /mnt/data/rockrobo/last_map during and after
+each run; it reads that file only at boot ("load 1" in /run/shm/SLAM_fprintf.log), with its pose from slam_info.cfg
+("set_pose"). Valetudo draws the map and the dock from appproxy.map, the app's snapshot. A zone from the dock
+relocates in the map in memory; lost there (relocate_failed) SLAM starts an empty map and saves it over the good one.
+Escapes under manual control (core/vacslip.py) let its pose drift: 2026-12-07 after six of them on the carpet it
+docked 14 cm off and saved the dock and the map there - the page's dock moved right, rays and doubled walls at the
+doors.
 
-So:
-- after a whole-home run that ended on the dock with its map on the plan (vacuum.trusted), the three files are
-  copied to /mnt/data/eva-backup/<YYYYmmdd-HHMMSS>/ with `ok` (the fit and the coverage: floor m2, the plan's rooms
-  seen) and `md5` - only when it sees more than the newest good copy, the reference: more rooms, or as many and no
-  less floor (user, 2026-12-07: «перезаписывать наш эталон только если он лучше: больше данных, больше комнат»);
-  the newest vacuum.map_keep are kept;
-- on relocate_failed at the dock (core/vacrescue.py verify_start) the newest good copy goes back (the lost files
-  to <stamp>-lost), the robot reboots on its dock and the same start is sent again, once.
+So the household keeps one reference: /mnt/data/eva-backup/<stamp>/ with `approved` - the files below, `md5` (of
+last_map), `align.json` (its fit on the plan, the one the plan was checked against) and `ok` (a note). It is changed
+only by hand (user: «перетирать бэкап только вручную»): approve() makes a run's copy the new reference, the old one
+stays. Eva never deletes or edits an approved copy.
+- after every run that ends on the dock: the run's files go to <stamp>-run (the newest 3 kept, for approve()), the
+  reference is put back, the robot reboots on its dock (user: «с базы он должен всегда стартовать с эталонной картой
+  в голове»), the reference fit is pinned on the page (vacuum.fit_now no longer replaces it);
+- a start from the dock checks in_head() first and puts the reference back if it is not (vacuum.act);
+- relocate_failed at the dock: the same, and the start is sent again once (core/vacrescue.py verify_start).
 """
 import json
 import time
 
-from core import profile
 from core.util import log
 
-KEEP = int(profile.tune("vacuum.map_keep", 5))
 R = "/mnt/data/rockrobo"
 B = "/mnt/data/eva-backup"
-FILES = "last_map ChargerPos.data StartPos.data"
+FILES = "last_map ChargerPos.data StartPos.data slam_info.cfg appproxy.map"
+REF = f'G=$(ls -1d {B}/*/approved 2>/dev/null | sort | tail -1); G=${{G%/approved}}'   # shell: the reference's dir
 RESTORING = [False]           # brain /health "busy": a deploy must not cut a reboot of the robot halfway
 
 
@@ -42,7 +42,7 @@ def _ssh(cmd, timeout=30):
 
 def coverage(d, align, home, share=0.3):
     """The robot's map d (vacmap.decode) on the plan: {"floor_m2", "rooms": the plan's rooms whose area it saw as
-    floor for at least `share`}."""
+    floor for at least `share`} - a note for choosing a run to approve."""
     import numpy as np
     from core import vacmap
     px = d["px"]
@@ -68,69 +68,49 @@ def coverage(d, align, home, share=0.3):
     return out
 
 
-def better(new, ref):
-    """Does coverage `new` see more than the reference `ref` (its `ok`)? A reference without coverage gives way."""
-    if not ref or "rooms" not in ref:
-        return True
-    a, b = len(new.get("rooms") or []), len(ref.get("rooms") or [])
-    return a > b or (a == b and new.get("floor_m2", 0) >= ref.get("floor_m2", 0))
-
-
-def reference():
-    """The newest good copy's `ok` (dict) or {}."""
-    out = _ssh(f"G=$(ls -1d {B}/*/ok 2>/dev/null | sort | tail -1); [ -n \"$G\" ] && cat $G")
-    try:
-        return json.loads(out) if out else {}
-    except ValueError:
-        return {}
-
-
-def save(fit, cov=None):
-    """Copy the robot's saved map when it differs from the newest good copy. `fit`: vacuum.fit_now()'s result,
-    `cov`: coverage(). -> the copy's folder, "same", or None."""
-    note = json.dumps(dict({k: fit.get(k) for k in ("on_walls", "deg", "scale", "nonce", "walls", "at")}, **(cov or {})),
-                      ensure_ascii=False).replace("'", "")
-    out = _ssh(f"""set -e; [ -s {R}/last_map ] || exit 3
-new=$(md5sum < {R}/last_map | cut -c1-32)
-last=$(ls -1d {B}/*/ok 2>/dev/null | sort | tail -1 || true)
-if [ -n "$last" ] && [ "$(cat "${{last%/ok}}/md5" 2>/dev/null)" = "$new" ]; then echo same; exit 0; fi
-D={B}/$(date +%Y%m%d-%H%M%S); mkdir -p $D
-for f in {FILES}; do [ -f {R}/$f ] && cp -p {R}/$f $D/; done
-echo $new > $D/md5; echo '{note}' > $D/ok; sync
-ls -1d {B}/*/ok | sort | head -n -{KEEP} | sed 's#/ok$##' | xargs -r rm -rf
-echo $D""")
+def in_head():
+    """Is the reference what SLAM loaded at its last boot, with no run since? -> True / False / None (no answer).
+    A run rewrites last_map and logs resume / relocate in the SLAM log (cleared at boot)."""
+    out = _ssh(f"""{REF}; [ -n "$G" ] || {{ echo noref; exit 0; }}
+[ "$(md5sum < {R}/last_map | cut -c1-32)" = "$(cat $G/md5)" ] || {{ echo no; exit 0; }}
+grep -aq ' load 1' /run/shm/SLAM_fprintf.log || {{ echo no; exit 0; }}
+grep -aqE ' (resume|relocate|reset)' /run/shm/SLAM_fprintf.log && {{ echo no; exit 0; }}; echo yes""", timeout=15)
     out = (out or "").strip()
-    if out and out != "same":
-        log(f"vacuum map: saved {out.rsplit('/', 1)[-1]} (fit {fit.get('on_walls', 0):.0%}, turn {fit.get('deg')}°)")
-    elif not out:
-        log("vacuum map: save failed (ssh)")
-    return out or None
+    return True if out == "yes" else False if out in ("no", "noref") else None
 
 
-def after_run(full=True):
-    """From vacuum.watch() when a run ended on the dock: the robot saves its map ~0.3 s after it docks; the map is
-    fitted once more and kept when it holds - only after a whole-home run (user, 2026-12-07: «не надо делать бэкапы
-    с уборки по секторам»: a zone run maps only its part)."""
+def _stash(fit=None, cov=None):
+    """The run's files as <stamp>-run with its fit and coverage (approve() can make it the reference)."""
+    note = json.dumps(dict({k: (fit or {}).get(k) for k in ("on_walls", "deg", "score", "anchors", "shift_cm")}, **(cov or {})),
+                      ensure_ascii=False).replace("'", "")
+    al = json.dumps((fit or {}).get("align") or {})
+    out = (_ssh(f"""set -e; D={B}/$(date +%Y%m%d-%H%M%S)-run; mkdir -p $D
+for f in {FILES}; do [ -f {R}/$f ] && cp -p {R}/$f $D/; done
+md5sum < $D/last_map | cut -c1-32 > $D/md5; echo '{note}' > $D/ok; echo '{al}' > $D/align.json; sync
+ls -1d {B}/*-run | sort | head -n -3 | xargs -r rm -rf; echo $D""") or "").strip()
+    return out.rsplit("/", 1)[-1] if out else None
+
+
+def after_run():
+    """From vacuum.watch() when a run ended on the dock: the run kept aside, the reference back in its head."""
     import threading
 
     def run():
-        time.sleep(20)
+        time.sleep(20)                  # its own SaveMap ~0.3 s after docking: ours come after it
         try:
             v = _vac()
-            res = v.fit_now(force=True)
-            if not full:
-                log("vacuum map: a zone run - no copy kept")
-            elif res and res.get("trusted"):
+            if v.state().get("status") != "docked":
+                return
+            res, cov = v.fit_now(force=True), None
+            if res:
                 from core import vacmap
                 cov = coverage(vacmap.decode(v._call("/state/map", timeout=10)), res["align"], v.home())
-                ref = reference()
-                if better(cov, ref):
-                    save(res, cov)
-                else:
-                    log(f"vacuum map: no copy kept: it sees less than the reference ({len(cov['rooms'])} rooms, "
-                        f"{cov['floor_m2']} m2 against {len(ref.get('rooms') or [])}, {ref.get('floor_m2')} m2)")
+            name = _stash(res, cov)
+            log(f"vacuum map: the run kept as {name}" + (f" ({len(cov['rooms'])} rooms, {cov['floor_m2']} m2)" if cov else ""))
+            if v.state().get("status") == "docked":
+                restore()
         except Exception as e:
-            log(f"vacuum map: {e}")
+            log(f"vacuum map: after the run: {e}")
     threading.Thread(target=run, daemon=True, name="vacuum-mapbak").start()
 
 
@@ -141,8 +121,20 @@ def _up():
         return None
 
 
+def pin(name, align):
+    """The reference's fit on the page, pinned: vacuum.fit_now() keeps it."""
+    v = _vac()
+    old = v._jread(v.AUTO, {})
+    res = dict({k: old.get(k) for k in ("score", "fit", "on_walls", "floor_bad", "margin", "mirror", "deg", "scale")},
+               align=align, at=time.time(), trusted=True, pinned=True, reference=name)
+    with open(v.AUTO + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(res, f)
+    import os
+    os.replace(v.AUTO + ".tmp", v.AUTO)
+
+
 def restore():
-    """Put the newest good copy back and reboot the robot on its dock. -> the copy's name, or None."""
+    """Put the reference back and reboot the robot on its dock. -> the reference's name, or None."""
     RESTORING[0] = True
     try:
         return _restore()
@@ -151,17 +143,17 @@ def restore():
 
 
 def _restore():
-    out = (_ssh(f"""set -e; G=$(ls -1d {B}/*/ok 2>/dev/null | sort | tail -1 || true); [ -n "$G" ] || exit 4; G=${{G%/ok}}
+    out = (_ssh(f"""set -e; {REF}; [ -n "$G" ] || exit 4
 L={B}/$(date +%Y%m%d-%H%M%S)-lost; mkdir -p $L
 for f in {FILES}; do [ -f {R}/$f ] && cp -p {R}/$f $L/; done
-cp -p $G/last_map {R}/; for f in ChargerPos.data StartPos.data; do [ -f $G/$f ] && cp -p $G/$f {R}/; done; sync
+for f in {FILES}; do [ -f $G/$f ] && cp -p $G/$f {R}/; done; sync
 ls -1d {B}/*-lost | sort | head -n -3 | xargs -r rm -rf
-[ "$(md5sum < {R}/last_map | cut -c1-32)" = "$(cat $G/md5)" ] && echo $G""") or "").strip()
-    if not out:
-        log("vacuum map: restore failed: no good copy on the robot or ssh")
+[ "$(md5sum < {R}/last_map | cut -c1-32)" = "$(cat $G/md5)" ] && echo $G && cat $G/align.json""") or "").strip().split("\n")
+    if not out[0]:
+        log("vacuum map: restore failed: no reference on the robot, or ssh")
         return None
-    name = out.rsplit("/", 1)[-1]
-    log(f"vacuum map: {name} put back, rebooting the robot on its dock")
+    name = out[0].rsplit("/", 1)[-1]
+    log(f"vacuum map: the reference {name} put back, rebooting the robot on its dock")
     _ssh("(sleep 1; reboot) >/dev/null 2>&1 &", timeout=10)
     time.sleep(40)
     t0 = time.time()
@@ -172,5 +164,23 @@ ls -1d {B}/*-lost | sort | head -n -3 | xargs -r rm -rf
     if load[-1:] != ["1"]:
         log(f"vacuum map: after the reboot SLAM did not load the map ({' '.join(load) or 'no line'})")
         return None
-    log(f"vacuum map: {name} loaded after the reboot")
+    try:
+        al = json.loads(out[1]) if len(out) > 1 else {}
+        if al.get("m"):
+            pin(name, al)
+    except (ValueError, OSError) as e:
+        log(f"vacuum map: the reference fit: {e}")
+    log(f"vacuum map: the reference {name} loaded after the reboot")
     return name
+
+
+def approve(src=None):
+    """By hand only: a run's copy (`src`, default the newest <stamp>-run) becomes the new reference; the old one
+    stays. In the brain: docker exec eva-brain python3 -c "from core import vacmapbak as m; print(m.approve())"
+    -> the new reference's name, or None."""
+    sel = f"S={B}/{src}" if src else f"S=$(ls -1d {B}/*-run 2>/dev/null | sort | tail -1)"
+    out = (_ssh(f"""set -e; {sel}; [ -d "$S" ] || exit 4; D={B}/$(date +%Y%m%d-%H%M%S); cp -rp $S $D
+echo "approved by hand from ${{S##*/}} (core/vacmapbak.approve)" > $D/approved; sync; echo $D""") or "").strip()
+    if out:
+        log(f"vacuum map: {out.rsplit('/', 1)[-1]} approved by hand as the reference")
+    return out.rsplit("/", 1)[-1] if out else None

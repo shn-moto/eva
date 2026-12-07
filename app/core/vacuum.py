@@ -21,6 +21,7 @@ Without a plan fit the profile's zones above (corners read off Valetudo's zone e
 action "vacuum") and Claude (tool vacuum) all come here; each answer is one short line, the robot
 itself speaks too."""
 import json
+import math
 import os
 import re
 import threading
@@ -288,13 +289,20 @@ def fit_now(force=False, grow=50):
     log(f"vacuum: map fit on the plan: {res['on_walls']:.0%} of {n} wall pixels on walls, floor on walls "
         f"{res['floor_bad']:.0%}, margin {res['margin']}, scale {res.get('scale', 1)}, turn {res['deg']}°{' mirrored' if res['mirror'] else ''}, "
         f"{res['secs']} s" + ("" if res["trusted"] else " - not trusted"))
-    old = _jread(AUTO, {})
-    if res["trusted"] and old.get("nonce") == res["nonce"] and old.get("score", 0) > res.get("score", 0):
+    old, keep = _jread(AUTO, {}), True       # res["trusted"]: its quality; keep: whether it replaces the fit in use
+    if res["trusted"] and old.get("pinned"):
+        # the reference's fit stays: the robot always leaves the dock with the reference map (core/vacmapbak.py);
+        # a fit of the map as it grows only tells how far it would move the plan
+        import numpy as np
+        dx, dy = np.subtract(res["align"]["t"], old["align"]["t"])
+        log(f"vacuum: map fit not used: the reference fit is pinned (this one is {math.hypot(dx, dy):.0f} cm off it)")
+        keep = False
+    elif res["trusted"] and old.get("nonce") == res["nonce"] and old.get("score", 0) > res.get("score", 0):
         # the same map fitted again came out worse: the better fit stays (2026-12-07: after the carpet a refit of
         # the same map slid 12 cm sideways on 3 anchors, score 0.485 against 0.521, and replaced the good one)
         log(f"vacuum: map fit kept: the same map fitted worse ({res.get('score')} < {old.get('score')})")
-        res["trusted"] = False
-    if res["trusted"]:
+        keep = False
+    if res["trusted"] and keep:
         try:
             with open(AUTO + ".tmp", "w", encoding="utf-8") as f:
                 json.dump(res, f)
@@ -312,7 +320,7 @@ def watch():
     _watch["started"] = True
 
     def run():
-        last, stood, zoned = None, None, False
+        last, stood = None, None
         while True:
             try:
                 s = state()
@@ -333,11 +341,8 @@ def watch():
                 if st != last and last is not None:      # the page's journal (admin «Пылесос»: eva_log)
                     log(f"vacuum: status {last} -> {st}" + (f" ({s['flag']})" if s.get("flag") not in (None, "none") else "")
                         + f", battery {s.get('battery')}%" + (f", error: {s['error']}" if s.get("error") else ""))
-                if st == "cleaning" and s.get("flag") in ("zone", "segment", "spot"):
-                    zoned = True
                 if st == "docked" and last not in (None, "docked", "idle"):
-                    vacmapbak.after_run(full=not zoned)   # fitted again; a whole-home map is kept (core/vacmapbak.py)
-                    zoned = False
+                    vacmapbak.after_run()       # the run kept aside, the reference map back in its head
                 elif st == "idle" and last not in (None, "docked", "idle"):
                     fit_now()
                 elif last is None:
@@ -361,6 +366,25 @@ def busy():
     return bool(vacslip._st.get("busy") or vacmapbak.RESTORING[0])
 
 
+def _from_dock(st, what, go):
+    """Run go() - a start - with the reference map in its head when it leaves the dock (core/vacmapbak.py; user,
+    2026-12-07: «с базы он должен всегда стартовать с эталонной картой в голове»). Not there: the reference goes
+    back (a reboot, ~2 min) and go() runs after it. -> the line for the person."""
+    if st == "docked" and vacmapbak.in_head() is False:
+        def later():
+            if vacmapbak.restore():
+                try:
+                    go()
+                except Exception as e:
+                    log(f"vacuum: start after the reference: {e}")
+            else:
+                log(f"vacuum: start failed: the reference map did not load, {what} not started")
+        threading.Thread(target=later, daemon=True, name="vacuum-ref-start").start()
+        return f"Пылесос сначала вспомнит карту, это минуты две, и поедет убирать: {what}."
+    go()
+    return f"Пылесос поехал убирать: {what}."
+
+
 def act(action, where=""):
     """-> a line for the person. Repeats are guarded: start while it cleans, home while it is home."""
     if not url():
@@ -376,6 +400,8 @@ def act(action, where=""):
             _call("/capabilities/LocateCapability", {"action": "locate"})
             return "Пылесос подал голос."
         vacrescue.cancel()              # a person drives it now: a rescue in progress steps aside
+        if action == "start" and vacmapbak.RESTORING[0]:
+            return "Пылесос сейчас вспоминает карту, через пару минут можно."
         if action == "start":
             if where:
                 t, z, why = plan_zones(where)
@@ -385,11 +411,13 @@ def act(action, where=""):
                     if st == "cleaning":
                         return "Пылесос уже убирает. Сначала останови его."
                     body = _zone_rects(z)
-                    _call("/capabilities/ZoneCleaningCapability", body)
-                    vacslip.zone(z)
-                    log(f"vacuum: zones for {t['kind']} {t['name']}: {z}")
-                    vacrescue.verify_start(_said(t), again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
-                    return f"Пылесос поехал убирать: {_said(t)}."
+
+                    def go():
+                        _call("/capabilities/ZoneCleaningCapability", body)
+                        vacslip.zone(z)
+                        log(f"vacuum: zones for {t['kind']} {t['name']}: {z}")
+                        vacrescue.verify_start(_said(t), again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
+                    return _from_dock(st, _said(t), go)
                 name, rects = room(where)
                 if not rects:
                     known = ", ".join(k for k in (conf().get("zones") or {}) if not k.startswith("_"))
@@ -398,19 +426,25 @@ def act(action, where=""):
                 if st == "cleaning":
                     return "Пылесос уже убирает. Сначала останови его."
                 body = _zone_body(rects)
-                _call("/capabilities/ZoneCleaningCapability", body)
-                vacslip.zone(rects)
-                log(f"vacuum: zone {name}")
-                vacrescue.verify_start(name, again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
-                return f"Пылесос поехал убирать: {name}."
+
+                def go():
+                    _call("/capabilities/ZoneCleaningCapability", body)
+                    vacslip.zone(rects)
+                    log(f"vacuum: zone {name}")
+                    vacrescue.verify_start(name, again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
+                return _from_dock(st, name, go)
             if st == "cleaning":
                 return "Пылесос уже убирает."
-            _call("/capabilities/BasicControlCapability", {"action": "start"})
-            if st != "paused":
-                vacslip.zone(None)
-            log("vacuum: start" + (" (resumed)" if st == "paused" else ""))
-            vacrescue.verify_start("квартиру")
-            return "Пылесос продолжил уборку." if st == "paused" else "Пылесос начал уборку."
+            def go():
+                _call("/capabilities/BasicControlCapability", {"action": "start"})
+                if st != "paused":
+                    vacslip.zone(None)
+                log("vacuum: start" + (" (resumed)" if st == "paused" else ""))
+                vacrescue.verify_start("квартиру")
+            if st == "paused":
+                go()
+                return "Пылесос продолжил уборку."
+            return _from_dock(st, "всю квартиру", go)
         if action == "home":
             if st == "docked":
                 return "Пылесос и так на базе."
