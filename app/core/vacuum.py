@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.request
 
-from core import profile, vacrescue, vacslip
+from core import profile, vacmapbak, vacrescue, vacslip
 from core.util import log
 
 ACTIONS = ("start", "pause", "stop", "home", "status", "locate")
@@ -314,7 +314,9 @@ def watch():
                 if st != last and last is not None:      # the page's journal (admin «Пылесос»: eva_log)
                     log(f"vacuum: status {last} -> {st}" + (f" ({s['flag']})" if s.get("flag") not in (None, "none") else "")
                         + f", battery {s.get('battery')}%" + (f", error: {s['error']}" if s.get("error") else ""))
-                if st in ("docked", "idle") and last not in (None, "docked", "idle"):
+                if st == "docked" and last not in (None, "docked", "idle"):
+                    vacmapbak.after_run()       # fitted again; a map on the plan is kept on the robot (core/vacmapbak.py)
+                elif st == "idle" and last not in (None, "docked", "idle"):
                     fit_now()
                 elif last is None:
                     fit_now()
@@ -354,10 +356,11 @@ def act(action, where=""):
                         return why
                     if st == "cleaning":
                         return "Пылесос уже убирает. Сначала останови его."
-                    _call("/capabilities/ZoneCleaningCapability", _zone_rects(z))
+                    body = _zone_rects(z)
+                    _call("/capabilities/ZoneCleaningCapability", body)
                     vacslip.zone(z)
                     log(f"vacuum: zones for {t['kind']} {t['name']}: {z}")
-                    vacrescue.verify_start(_said(t))
+                    vacrescue.verify_start(_said(t), again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
                     return f"Пылесос поехал убирать: {_said(t)}."
                 name, rects = room(where)
                 if not rects:
@@ -366,10 +369,11 @@ def act(action, where=""):
                             (f"Знаю: {known}." if known else "На плане такой комнаты или места нет, могу убрать всю квартиру."))
                 if st == "cleaning":
                     return "Пылесос уже убирает. Сначала останови его."
-                _call("/capabilities/ZoneCleaningCapability", _zone_body(rects))
+                body = _zone_body(rects)
+                _call("/capabilities/ZoneCleaningCapability", body)
                 vacslip.zone(rects)
                 log(f"vacuum: zone {name}")
-                vacrescue.verify_start(name)
+                vacrescue.verify_start(name, again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
                 return f"Пылесос поехал убирать: {name}."
             if st == "cleaning":
                 return "Пылесос уже убирает."

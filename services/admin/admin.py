@@ -1829,6 +1829,7 @@ def _vac_rev():
 # Declared before /api/vacuum/{path}, which sends everything else to the brain (the first route wins, 2026-11-28)
 VAC_LOG = [   # (regex on the line, level, the word shown) - the first match
     (r"slip: gave up|gave up|не выехал", "red", "сдался"),
+    (r"start failed", "red", "не поехал"),
     (r"error: |status \S+ -> error|traceback|HTTP Error 5|did not take|relocate", "red", "ошибка"),
     (r"slip: wheels turning", "yellow", "буксует"),
     (r"slip: ways out", "yellow", "ищет выход"),
@@ -1838,6 +1839,9 @@ VAC_LOG = [   # (regex on the line, level, the word shown) - the first match
     (r"slip: a person", "grey", "человек"),
     (r"slip: manual control", "yellow", "ручное"),
     (r"rescue", "yellow", "спасение"),
+    (r"map: restore failed|did not load the map|save failed", "red", "карта"),
+    (r"map: .*(put back|loaded)|started again on the map", "green", "карта возвращена"),
+    (r"map: saved", "grey", "карта сохранена"),
     (r"status \S+ -> docked", "green", "на базе"),
     (r"status \S+ -> cleaning", "green", "убирает"),
     (r"status \S+ -> returning", "blue", "домой"),

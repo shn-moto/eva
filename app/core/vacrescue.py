@@ -274,15 +274,18 @@ def _run(why):
 
 # what the robot's own sound at a failed start means, for the family's line
 WHY_NOT = {"relocate_failed": "не понял, где он: его карта сбилась, поможет полная уборка от базы",
+           "zone_failed": "не смог доехать до зоны",
            "restart_clean": "не понял, где он, и начал заново", "no_power": "мало заряда",
            "error4": "датчики обрыва (ошибка 4)", "error8": "застрял (ошибка 8)", "error2": "бампер зажат (ошибка 2)",
            "error3": "колёса в воздухе (ошибка 3)", "error9": "нет контейнера (ошибка 9)", "error5": "щётка (ошибка 5)"}
 
 
-def verify_start(what, after=30):
+def verify_start(what, after=30, again=None):
     """Eva said «поехал» right away; half a minute later she looks whether it did (2026-12-07: a zone from the dock,
     the robot lost in a map from an earlier boot said relocate_failed and was charging again in 10 s - and she had
-    said it went). A failed start goes to vacuum.notify in Telegram, with the robot's own reason."""
+    said it went). A failed start goes to vacuum.notify in Telegram, with the robot's own reason.
+    `again`: the same start, sent once more when the robot lost its map at the dock and Eva gave it back its newest
+    good copy (core/vacmapbak.py; user, 2026-12-07: «ева должна возвращать ему в голову самый свежий бэкап карты»)."""
     def run():
         time.sleep(after)
         try:
@@ -303,11 +306,46 @@ def verify_start(what, after=30):
                     reason = WHY_NOT.get(snd, reason)
         except ValueError:
             pass
+        if again and st.get("status") == "docked" and lost_map(lines, after):
+            from core import vacmapbak
+            name = vacmapbak.restore()
+            if name:
+                try:
+                    again()
+                    log(f"vacuum: started again on the map {name}")
+                    _note(f"потерял карту у базы; вернула ему карту {name} и запустила {what} снова")
+                    verify_start(what, after)
+                    return
+                except Exception as e:
+                    log(f"vacuum: start again: {e}")
+            reason = "не понял, где он; вернуть ему сохранённую карту не вышло, поможет полная уборка от базы"
         line = f"{_vac().conf().get('name') or 'Пылесос'} не поехал убирать {what}: {reason or 'сразу вернулся'}."
         log(f"vacuum: start failed: {line}")
         _note(f"не поехал убирать {what}: {reason or 'сразу вернулся'}")
         _tell(line)
     threading.Thread(target=run, daemon=True, name="vacuum-verify").start()
+
+
+def lost_map(lines, after):
+    """Did the robot lose its map at this start? `lines`: its uptime, then its DoSpeaker lines. relocate_failed - yes;
+    zone_failed - when its map in memory no longer lies on the plan (after a failed relocation SLAM starts an empty
+    map and the next zone falls outside it: 2026-12-07 14:13); a zone behind a closed door keeps the map that fits."""
+    try:
+        up = float(lines[0]) * 1000
+    except (ValueError, IndexError):
+        return False
+    said = [ln.rsplit("/", 1)[-1].split(".wav")[0] for ln in lines[1:]
+            if ln.split() and ln.split()[0].isdigit() and up - int(ln.split()[0]) < (after + 15) * 1000]
+    if "relocate_failed" in said:
+        return True
+    if "zone_failed" in said:
+        try:
+            res = _vac().fit_now(force=True)
+        except Exception as e:
+            log(f"vacuum: fit after zone_failed: {e}")
+            return False
+        return not (res and res.get("trusted"))
+    return False
 
 
 def check(prev, status):
