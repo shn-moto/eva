@@ -255,6 +255,63 @@ def search(query="", person_ids=None, date_from=None, date_to=None, area=None, w
     return spread(hits, want), len(hits)
 
 
+def ai_search(message, telegram_id=None, history=None, state=None):
+    """photolib's own AI search (/ai/search-assistant, the search page's assistant): a request in plain
+    words -> {"actions": [...], "message", "conversation_history"}. It knows the people, tags and the
+    asker's family («мои дети»), writes the CLIP prompt and geocodes the place - Eva only passes the
+    phrase on (user, 2026-12-08: the search had gone through her paid Claude)."""
+    body = {"message": message, "conversation_history": history or [], "current_state": state or {}}
+    if telegram_id:
+        body["telegram_id"] = int(telegram_id)
+    return _post("/ai/search-assistant", body, timeout=60)
+
+
+def search_filters(actions):
+    """photolib's assistant actions -> the /search/text filters (the same as its search page applies).
+    -> dict(query, person_ids, person_mode, date_from, date_to, area, tag_ids, exclude_tag_ids, formats,
+    names: what was said - the text query in Russian, the place)"""
+    f = {}
+    for a in actions or []:
+        t = a.get("type")
+        if t == "clear_filters":
+            f = {}
+        elif t == "text_search":
+            f["query"] = (a.get("clip_prompt") or "").strip()
+            f["said"] = (a.get("query") or "").strip()
+            for k in ("tag_ids", "exclude_tag_ids"):
+                if a.get(k):
+                    f[k] = [int(x) for x in a[k]]
+        elif t == "set_persons" and a.get("person_ids"):
+            f["person_ids"] = [int(x) for x in a["person_ids"]]
+            f["person_mode"] = a.get("mode") or ("and" if len(a["person_ids"]) > 1 else "or")
+        elif t == "set_date_range":
+            for k in ("date_from", "date_to"):
+                if a.get(k):
+                    f[k] = a[k]
+        elif t == "set_bounds" and all(a.get(k) is not None for k in ("min_lat", "max_lat", "min_lon", "max_lon")):
+            f["area"] = {k: float(a[k]) for k in ("min_lat", "max_lat", "min_lon", "max_lon")}
+            f["place"] = a.get("geocode_query") or ""
+        elif t == "set_formats" and a.get("formats"):
+            f["formats"] = list(a["formats"])
+    return f
+
+
+def search_by(f, want=66):
+    """A search with photolib assistant's filters (search_filters). -> (photos, total)
+    With a CLIP query - the top of the ranking; without - all that pass, spread over time."""
+    query = f.get("query") or ""
+    body = {"query": query, "top_k": 100 if query else 20000, "translate": False, "multi_model": bool(query)}
+    if f.get("person_ids"):
+        body.update(person_ids=f["person_ids"], person_mode=f.get("person_mode") or "or")
+    for k in ("date_from", "date_to", "tag_ids", "exclude_tag_ids", "formats"):
+        if f.get(k):
+            body[k] = f[k]
+    if f.get("area"):
+        body.update(f["area"])
+    hits = _post("/search/text", body).get("results", [])
+    return (hits[:want] if query else spread(hits, want)), len(hits)
+
+
 EXIF_KEYS = ("Make", "Model", "LensModel", "FocalLength", "FNumber", "ExposureTime", "ISOSpeedRatings")
 
 

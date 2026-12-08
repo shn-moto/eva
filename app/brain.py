@@ -136,7 +136,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         hit = None
                     if hit:
                         commands._remember(req["text"], person, key, hit[0], hit[1])
-                        return self._json(200, {"reply": hit[0], "show": []})
+                        return self._json(200, {"reply": hit[0], "show": hit[2]})
                 text, shows = chat.reply(done["smart"] if done else req["text"], person,
                                          req.get("key") or f"chat:{person.person_id}", smart=bool(done))
                 return self._json(200, {"reply": text, "show": shows})

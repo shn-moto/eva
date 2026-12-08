@@ -344,10 +344,11 @@ AVATAR_SAY = {"ascii": "Лицо из символов.", "image": "Аниме �
 # (a refusal must not follow «Включаю компьютер»)
 EARLY_S = profile.tune("dialog.early_say_s", 0.7)
 EARLY_SAY = {"device_wake": "Включаю компьютер.", "print_screen": "Печатаю.", "weather": "filler",
-             "calendar_day": "filler", "power": "filler", "photo_indexing": "filler"}
+             "calendar_day": "filler", "power": "filler", "photo_indexing": "filler",
+             "photo_search": "filler"}
 EARLY_IF = {"device_wake": lambda p: p.may("adult"), "print_screen": lambda p: p.may("screen"),
             "calendar_day": lambda p: p.may("known"), "power": lambda p: p.may("adult"),
-            "photo_indexing": lambda p: p.may("admin")}
+            "photo_indexing": lambda p: p.may("admin"), "photo_search": lambda p: p.may("search.text")}
 
 
 def _sentences(text):
@@ -488,7 +489,10 @@ def local(text, person, r):
             reply = f"Сейчас {ru_now()}."
         elif intent in simple.INTENTS:
             # the standard commands (todo 1): by rules, with Claude's own tools, never Claude
-            reply, call = simple.run(intent, dict(r, _text=text), person)
+            rr = dict(r, _text=text)
+            reply, call = simple.run(intent, rr, person)
+            if rr.get("_show"):
+                screen.present(rr["_show"])
             if call:
                 r["_call"], result = call[:2], call[2]
             if intent == "device_wake" and result and result.startswith("Отправила"):

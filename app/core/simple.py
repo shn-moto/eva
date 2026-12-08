@@ -8,6 +8,8 @@ fills the arguments; this module checks them and acts with the same tools Claude
     remind           «напомни выключить суп через час»      -> calendar_add action remind, once
     timer            «таймер на 10 минут»                   -> calendar_add action remind
     photo_indexing   «запусти индексацию», «как идёт индексация»  -> photo_indexing (admins)
+    photo_search     any request for photos in plain words -> photolib's own AI search (skills/photos ask): the phrase
+                     goes there as said, the router only recognises it; the photos go on the TV / an album
     calendar_day     «что у меня завтра», «что в календаре на неделю»  -> skills/calendar day_brief
     power            «сколько потребляем электричества»     -> skills/power brief (adults)
     youtube_play     «включи на ютубе ...», «новое из моих подписок»  -> core/youtube.py, the TV's YouTube app
@@ -25,8 +27,8 @@ import re
 from core import router
 from core.util import log
 
-INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing", "calendar_day", "power",
-           "youtube_play", "youtube_stop", "youtube_link", "vacuum")
+INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing", "photo_search", "calendar_day",
+           "power", "youtube_play", "youtube_stop", "youtube_link", "vacuum")
 TEXT_MAX = 200               # longer Telegram text is a conversation, never a standard command
 
 
@@ -141,6 +143,8 @@ def run(intent, r, person, ask=False):
         return out, ("power_devices", {}, out)
     if intent.startswith("youtube_"):
         return _youtube(intent, r, person)
+    if intent == "photo_search":
+        return _photos(r, person)
     if intent == "photo_indexing":
         from skills import photos
         action = r.get("action") if r.get("action") in ("start", "status", "stop") else "status"
@@ -178,6 +182,32 @@ def run(intent, r, person, ask=False):
         out = calendar.add(args, person)
         return (ok if out.startswith("Добавила") else out), ("calendar_add", args, out)
     raise ValueError(f"not a standard command: {intent}")
+
+
+def _photos(r, person):
+    """A photo search without Eva's Claude (user, 2026-12-08): photolib's assistant reads the phrase. The show
+    goes back in r["_show"] (the TV / a Telegram album); the history gets a photo_search call with the filters
+    used and the first photos' metadata - «кто на третьем?» is then Claude's, from that."""
+    from skills import photos
+    import photolib
+    text = re.sub(r"^\W*ева\W+", "", (r.get("_text") or "").strip(), flags=re.I) or r.get("_text") or ""
+    if not person.may("search.text"):
+        return "Фотоархив показываю семье.", None
+    res, f = photos.ask(text, person)
+    if isinstance(res, str):
+        return res, ("photo_search", {"title": text[:60]}, res)
+    r["_show"] = res.show
+    try:
+        persons, _ = photolib.tree()
+    except OSError:
+        persons = {}
+    inp = {k: v for k, v in (("query", f.get("query")), ("date_from", f.get("date_from")), ("date_to", f.get("date_to")),
+                             ("place", f.get("place")), ("title", res.show["title"])) if v}
+    if f.get("person_ids"):
+        inp["people"] = [persons[i]["name"] for i in f["person_ids"] if i in persons]
+    n, title = len(res.show["items"]), res.show["title"]
+    out = f"Показываю: {title}." if person.channel == "voice" else f"{title}: {n} фото."
+    return out, ("photo_search", inp, res.text)
 
 
 def _youtube(intent, r, person):
@@ -231,7 +261,7 @@ TEXT_OK = set(INTENTS) | {"time"}
 
 
 def route_text(text, person):
-    """Telegram's free text: a standard command -> (answer, call) done here; None - Claude's."""
+    """Telegram's free text: a standard command -> (answer, call, shows) done here; None - Claude's."""
     t = text.strip()
     if not t or len(t) > TEXT_MAX or t.startswith(("/", "@")) or "[прислан файл:" in t:
         return None
@@ -242,9 +272,10 @@ def route_text(text, person):
     log(f"simple: telegram {person.name}: {r['intent']} {({k: v for k, v in r.items() if k not in ('intent', 'ms', 'to_eva', 'complete')})}")
     if r["intent"] == "time":
         from core.util import ru_now
-        return f"Сейчас {ru_now()}.", None
+        return f"Сейчас {ru_now()}.", None, []
     try:
-        return run(r["intent"], r, person)
+        out = run(r["intent"], r, person)
+        return out + (([r["_show"]] if r.get("_show") else []),)
     except NotSimple as e:
         log(f"simple: {r['intent']}: {e} - to Claude")
         return None

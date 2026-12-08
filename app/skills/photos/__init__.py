@@ -3,6 +3,7 @@ by description, people and dates, a period as a feed, what a photo on the screen
 is. Results go to the TV (voice) or as an album (Telegram)."""
 import base64
 import json
+import time
 
 import photolib
 from core import screen, skills
@@ -75,21 +76,79 @@ def search(args, person):
         return f"Фотоархив недоступен: {e}"
     if not photos:
         return "Ничего не нашлось."
-    items = [{"id": p["image_id"], "caption": _d(p.get("photo_date") or "")} for p in photos]
     persons, _ = photolib.tree()
     who = ", ".join(persons[i]["name"] for i in ids or [] if i in persons)
     title = (args.get("title") or "").strip() or " · ".join(x for x in (who, args.get("place")) if x) or query or "фото"
+    return _present(photos, total, bool(query), title, person,
+                    f"{where}, в радиусе {args.get('radius_km') or 20} км" if where else "")
+
+
+def _present(photos, total, ranked, title, person, where=""):
+    """Found photos -> on the TV / a Telegram album, and the text for Eva with the first ones' metadata."""
+    items = [{"id": p["image_id"], "caption": _d(p.get("photo_date") or "")} for p in photos]
     places = sorted({photolib.place(p) for p in photos[:12]} - {None})
-    if query:   # a ranking has no "found": the top is shown, the tail gets weaker
+    if ranked:   # a ranking has no "found": the top is shown, the tail gets weaker
         count = f"Показала {len(items)} самых похожих фото «{title}» (первые - лучшие, дальше бывают промахи)"
     else:
         count = f"Показала {len(items)} фото «{title}» из {total}, по порядку, равномерно по времени"
     text = (f"{count}, {_span(photos)}"
-            + (f"; место: {where}, в радиусе {args.get('radius_km') or 20} км (фото без координат сюда не "
-               f"попадают)" if where else "")
+            + (f"; место: {where} (фото без координат сюда не попадают)" if where else "")
             + (f"; координаты первых: {'; '.join(places[:4])}" if places and not where else "") + ".")
     remember(person, items)
     return Result(with_meta(text, items), {"kind": "photos", "title": title, "items": items})
+
+
+ASKED = {}                     # (channel, person) -> (ts, photolib assistant's history, its last filters)
+ASK_KEEP = 300                 # s: a follow-up within it refines the last search («а теперь только зимой»)
+
+
+def _telegram_id(person):
+    """The asker as photolib knows them (its assistant reads «мои дети», «я» from the user's family)."""
+    if person.telegram_id:
+        return person.telegram_id
+    if person.person_id:
+        try:
+            u = next((u for u in photolib.users() if u.get("person_id") == person.person_id and u.get("telegram_id")), None)
+            return u and u["telegram_id"]
+        except OSError:
+            pass
+    return None
+
+
+def ask(text, person):
+    """A photo search in plain words, without Eva's Claude: the phrase goes to photolib's own AI search
+    (its search page's assistant) as said, its filters are applied and the photos shown. The local router
+    only recognises that it is a photo search (user, 2026-12-08). -> (Result | str, the filters used)"""
+    key = (person.channel, person.person_id or person.name)
+    ts, hist, last = ASKED.get(key) or (0, [], {})
+    if time.time() - ts > ASK_KEEP:
+        hist, last = [], {}
+    state = {k: last.get(k) for k in ("query", "date_from", "date_to", "person_ids", "tag_ids", "exclude_tag_ids", "formats")
+             if last.get(k)}
+    if last.get("area"):
+        state["geo_bounds"] = last["area"]
+    try:
+        out = photolib.ai_search(text, _telegram_id(person), hist[-6:], state)
+    except OSError as e:
+        return f"Поиск фотоархива недоступен: {e}", {}
+    f = photolib.search_filters(out.get("actions"))
+    if last and not any(a.get("type") == "clear_filters" for a in out.get("actions") or []):
+        f = dict({k: v for k, v in last.items() if k not in f}, **f)      # a refinement keeps what it did not change
+    hist = (out.get("conversation_history") or hist + [{"role": "user", "content": text},
+                                                      {"role": "assistant", "content": out.get("message") or ""}])
+    ASKED[key] = (time.time(), hist, f)
+    if not any(f.get(k) for k in ("query", "person_ids", "date_from", "date_to", "area", "tag_ids", "formats")):
+        return (out.get("message") or "Не поняла, какие фото искать."), f
+    try:
+        photos, total = photolib.search_by(f)
+    except OSError as e:
+        return f"Фотоархив недоступен: {e}", f
+    if not photos:
+        return "Ничего не нашлось" + (f" ({out['message']})" if out.get("message") else "") + ".", f
+    persons, _ = photolib.tree()
+    who = ", ".join(persons[i]["name"] for i in f.get("person_ids") or [] if i in persons)
+    title = " · ".join(x for x in (who, f.get("place"), f.get("said")) if x) or "фото"
+    return _present(photos, total, bool(f.get("query")), title[:60], person, f.get("place") or ""), f
 
 
 def feed(args, person):
