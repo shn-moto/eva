@@ -99,7 +99,11 @@ def _present(photos, total, ranked, title, person, where=""):
 
 
 ASKED = {}                     # (channel, person) -> (ts, photolib assistant's history, its last filters)
-ASK_KEEP = 300                 # s: a follow-up within it refines the last search («а теперь только зимой»)
+ASK_KEEP = 300                 # s: a follow-up within it may refine the last search («а теперь только зимой»)
+# with the last search's state its assistant otherwise only adds to it; asked so, it clears for a new request
+# and changes one filter for a refinement (checked twice on 5 phrases, 2026-12-08)
+NEW_OR_MORE = ("[Сначала реши: это новая просьба или уточнение текущего поиска (CURRENT SEARCH STATE)? Новая - первым "
+               "действием clear_filters, потом все её фильтры. Уточнение - без clear_filters, только то, что меняется.] ")
 
 
 def _telegram_id(person):
@@ -118,7 +122,10 @@ def _telegram_id(person):
 def ask(text, person):
     """A photo search in plain words, without Eva's Claude: the phrase goes to photolib's own AI search
     (its search page's assistant) as said, its filters are applied and the photos shown. The local router
-    only recognises that it is a photo search (user, 2026-12-08). -> (Result | str, the filters used)"""
+    only recognises that it is a photo search (user, 2026-12-08). -> (Result | str, the filters used)
+    New search or a refinement of the last one is photolib's assistant's call (NEW_OR_MORE): by time alone
+    «я с Лизой на мотоцикле» 70 s after «недавние фото с соревнований» kept the last month and found 3 photos
+    at a table (2026-12-08 21:29); the 4B router flagged new requests as refinements too."""
     key = (person.channel, person.person_id or person.name)
     ts, hist, last = ASKED.get(key) or (0, [], {})
     if time.time() - ts > ASK_KEEP:
@@ -128,7 +135,7 @@ def ask(text, person):
     if last.get("area"):
         state["geo_bounds"] = last["area"]
     try:
-        out = photolib.ai_search(text, _telegram_id(person), hist[-6:], state)
+        out = photolib.ai_search((NEW_OR_MORE + text) if state else text, _telegram_id(person), hist[-6:], state)
     except OSError as e:
         return f"Поиск фотоархива недоступен: {e}", {}
     f = photolib.search_filters(out.get("actions"))
