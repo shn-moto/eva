@@ -321,6 +321,10 @@ gl.uniform1f(cellPass.U("zoom"), +(P.get("zoom") || 1.15));
 gl.uniform3fv(cellPass.U("tint"), TINT);
 // which avatar: ascii | image | eq - the brain switches it (event "avatar"), ui_server remembers it
 let avatar = P.get("avatar") || "ascii", level = 0;
+// the TV is off (the brain: core/tv.py, an event {type: "tv", on}): nothing is drawn. HDMI says
+// "connected" while the TV sleeps, so the page drew the face for a black screen all day - 85 % of a
+// core of the Station (2026-12-09). The last frame stays; drawing goes on the moment the TV is on.
+let asleep = false, looping = false;
 gl.useProgram(glyphPass.pr);
 gl.uniform1i(glyphPass.U("glyphs"), 1);
 gl.uniform1i(glyphPass.U("cells"), 2);
@@ -408,6 +412,7 @@ function connect() {
     else if (ev.type === "volume") { if (music) music.vol.textContent = Math.round(ev.level * 100) + "%"; }
     else if (ev.type === "stats") drawStats(ev);
     else if (ev.type === "panel") setPanel(ev.panel, ev.on);
+    else if (ev.type === "tv") tvPower(ev.on);
     else if (ev.type === "avatar" && ["ascii", "image", "eq", "live2d"].includes(ev.mode)) {
       avatar = ev.mode; stageEl.classList.toggle("pic", avatar === "image"); resize(); log("avatar", avatar);
       l2dMode(avatar === "live2d");
@@ -417,6 +422,13 @@ function connect() {
   es.onerror = () => { es.close(); setTimeout(connect, 1000); };
 }
 connect();
+function tvPower(on) {
+  if (asleep === !on) return;
+  asleep = !on;
+  log("tv", on ? "on: drawing" : "off: drawing paused");
+  if (l2d) { if (asleep) l2d.app.ticker.stop(); else if (avatar === "live2d") l2d.app.ticker.start(); }
+  if (!asleep && atlasImg.complete && !looping) { lastT = lastFps = performance.now(); frames = 0; looping = true; requestAnimationFrame(frame); }
+}
 
 // --- screen v2: views drawn from the brain's "view" events ---
 const wrap = document.getElementById("wrap"), vhead = document.getElementById("vhead"),
@@ -455,7 +467,7 @@ async function l2dMode(on) {
   // the stopped model stayed over the eq as a still frame (2026-11-20)
   document.getElementById("l2d").style.display = on ? "block" : "none";
   if (!on) { if (l2d) l2d.app.ticker.stop(); return; }
-  if (l2d) { l2d.app.ticker.start(); l2dFit(); return; }
+  if (l2d) { if (!asleep) l2d.app.ticker.start(); l2dFit(); return; }
   if (l2dLoading) return;
   l2dLoading = true;
   try {
@@ -478,7 +490,7 @@ async function l2dMode(on) {
     });
     app.renderer.on("resize", l2dFit);
     l2dFit();
-    if (avatar !== "live2d") app.ticker.stop();
+    if (avatar !== "live2d" || asleep) app.ticker.stop();
     setInterval(() => { if (avatar === "live2d") log("live2d fps", app.ticker.FPS.toFixed(1)); }, 60000);
     log("live2d ready");
   } catch (e) { log("live2d error", e && e.message || e); }
@@ -574,7 +586,7 @@ function showMusic(v) {
   tickMusic();
 }
 function tickMusic() {
-  if (!music) return;
+  if (!music || asleep) return;
   const pos = music.paused ? music.pos : music.pos + (Date.now() - music.at) / 1000;
   music.cur.textContent = mmss(pos);
   if (music.dur) music.bar.style.width = Math.min(100, 100 * pos / music.dur) + "%";
@@ -740,12 +752,13 @@ atlasImg.onload = () => {
   texture(0, atlasImg);
   log("atlas", atlasImg.width + "x" + atlasImg.height);
   document.getElementById("wrap").classList.add("on");
-  requestAnimationFrame(frame);
+  if (!asleep && !looping) { looping = true; requestAnimationFrame(frame); }
 };
 atlasImg.src = P.get("atlas") || "./face-atlas.png";
 
 let t0 = performance.now(), lastT = t0, frames = 0, lastFps = t0, worst = 0, snapped = false, fpsLogs = 0;
 function frame(now) {
+  if (asleep) { looping = false; return; }      // tvPower() starts the loop again
   requestAnimationFrame(frame);
   const t = (now - t0) / 1000, dt = Math.min(0.1, (now - lastT) / 1000);
   worst = Math.max(worst, now - lastT); lastT = now;

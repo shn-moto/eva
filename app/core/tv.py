@@ -19,14 +19,22 @@ def on():
 
 def _poll():
     import music
+    from core.speech import ui
+    n = 0
     while True:
         try:
             now = music._get("/dlna/power", timeout=15).get("on")
         except Exception:
             now = None                    # the service away: not known, the slideshow runs as before
-        if now is not None and now != STATE["on"]:
+        changed = now is not None and now != STATE["on"]
+        if changed:
             log(f"tv: {'on' if now else 'off'}")
         STATE["on"] = now
+        # the TV page draws nothing while the TV is off (ui/spike/ascii.html tvPower); told again
+        # each minute: a page or its server restarted meanwhile does not know
+        if now is not None and (changed or n % 4 == 0):
+            ui({"type": "tv", "on": now})
+        n += 1
         time.sleep(EVERY)
 
 
