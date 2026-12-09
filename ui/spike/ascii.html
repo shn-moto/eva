@@ -321,14 +321,15 @@ gl.uniform1f(cellPass.U("zoom"), +(P.get("zoom") || 1.15));
 gl.uniform3fv(cellPass.U("tint"), TINT);
 // which avatar: ascii | image | eq - the brain switches it (event "avatar"), ui_server remembers it
 let avatar = P.get("avatar") || "ascii", level = 0;
-// the TV is off (the brain: core/tv.py, an event {type: "tv", on}): nothing is drawn. HDMI says
+// the TV is off (the brain: core/tv.py, an event {type: "tv", on}): one frame a second. HDMI says
 // "connected" while the TV sleeps, so the page drew the face for a black screen all day - 85 % of a
-// core of the Station (2026-12-09). The last frame stays; drawing goes on the moment the TV is on.
+// core of the Station (2026-12-09). Not none: a canvas left undrawn came up empty when the TV was
+// switched on - only the old status text until the brain saw the TV (~10 s, the same day).
 // A page just started never sleeps: eva-ui starts when HDMI comes up, i.e. the TV was just switched
 // on, while the brain sees it on the network only ~30 s later - a page put to sleep before its first
 // frame left the TV showing stale video memory, stretched garbage, for half a minute (2026-12-09).
-const AWAKE_AFTER_START = 90000;
-let asleep = false, looping = false, pageBorn = Date.now();
+const AWAKE_AFTER_START = 90000, ASLEEP_FRAME_MS = 1000;
+let asleep = false, pageBorn = Date.now();
 gl.useProgram(glyphPass.pr);
 gl.uniform1i(glyphPass.U("glyphs"), 1);
 gl.uniform1i(glyphPass.U("cells"), 2);
@@ -430,9 +431,8 @@ function tvPower(on) {
   if (!on && Date.now() - pageBorn < AWAKE_AFTER_START) return;   // the brain repeats it each minute
   if (asleep === !on) return;
   asleep = !on;
-  log("tv", on ? "on: drawing" : "off: drawing paused");
-  if (l2d) { if (asleep) l2d.app.ticker.stop(); else if (avatar === "live2d") l2d.app.ticker.start(); }
-  if (!asleep && atlasImg.complete && !looping) { lastT = lastFps = performance.now(); frames = 0; looping = true; requestAnimationFrame(frame); }
+  log("tv", on ? "on: drawing" : "off: a frame a second");
+  if (l2d) l2d.app.ticker.maxFPS = asleep ? 1000 / ASLEEP_FRAME_MS : 0;
 }
 
 // --- screen v2: views drawn from the brain's "view" events ---
@@ -472,7 +472,7 @@ async function l2dMode(on) {
   // the stopped model stayed over the eq as a still frame (2026-11-20)
   document.getElementById("l2d").style.display = on ? "block" : "none";
   if (!on) { if (l2d) l2d.app.ticker.stop(); return; }
-  if (l2d) { if (!asleep) l2d.app.ticker.start(); l2dFit(); return; }
+  if (l2d) { l2d.app.ticker.start(); l2dFit(); return; }
   if (l2dLoading) return;
   l2dLoading = true;
   try {
@@ -495,7 +495,8 @@ async function l2dMode(on) {
     });
     app.renderer.on("resize", l2dFit);
     l2dFit();
-    if (avatar !== "live2d" || asleep) app.ticker.stop();
+    if (avatar !== "live2d") app.ticker.stop();
+    app.ticker.maxFPS = asleep ? 1000 / ASLEEP_FRAME_MS : 0;
     setInterval(() => { if (avatar === "live2d") log("live2d fps", app.ticker.FPS.toFixed(1)); }, 60000);
     log("live2d ready");
   } catch (e) { log("live2d error", e && e.message || e); }
@@ -757,14 +758,14 @@ atlasImg.onload = () => {
   texture(0, atlasImg);
   log("atlas", atlasImg.width + "x" + atlasImg.height);
   document.getElementById("wrap").classList.add("on");
-  if (!asleep && !looping) { looping = true; requestAnimationFrame(frame); }
+  requestAnimationFrame(frame);
 };
 atlasImg.src = P.get("atlas") || "./face-atlas.png";
 
 let t0 = performance.now(), lastT = t0, frames = 0, lastFps = t0, worst = 0, snapped = false, fpsLogs = 0;
 function frame(now) {
-  if (asleep) { looping = false; return; }      // tvPower() starts the loop again
-  requestAnimationFrame(frame);
+  if (asleep) setTimeout(() => requestAnimationFrame(frame), ASLEEP_FRAME_MS);
+  else requestAnimationFrame(frame);
   const t = (now - t0) / 1000, dt = Math.min(0.1, (now - lastT) / 1000);
   worst = Math.max(worst, now - lastT); lastT = now;
   speaking = false;

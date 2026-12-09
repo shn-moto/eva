@@ -210,7 +210,19 @@ LAST_VIEW = {"ev": None}     # what is on the screen: a reloaded page gets it (i
 
 
 PANELS_FILE = "/var/lib/eva/panels.json"    # which panels are on: chat (right), stats (top)
-LAST_STATS = {"ev": None}                    # the status bar's numbers for a page that connects
+STATS_FILE = "/var/lib/eva/stats.json"      # the status bar's numbers, kept over a restart of this server:
+# the brain sends them only after a Claude call and at midnight, so a restart (a deploy) left the
+# TV's bar empty for the rest of the day (2026-12-09)
+
+
+def _load_stats():
+    try:
+        return json.load(open(STATS_FILE))
+    except (OSError, ValueError):
+        return None
+
+
+LAST_STATS = {"ev": _load_stats()}           # the status bar's numbers for a page that connects
 
 
 def panels():
@@ -223,6 +235,12 @@ def panels():
 def broadcast(event):
     if event.get("type") == "stats":
         LAST_STATS["ev"] = event
+        try:
+            with open(STATS_FILE + ".tmp", "w") as f:
+                json.dump(event, f, ensure_ascii=False)
+            os.replace(STATS_FILE + ".tmp", STATS_FILE)
+        except OSError:
+            pass
     if event.get("type") == "panel" and event.get("panel") in ("chat", "stats"):
         p = panels()
         p[event["panel"]] = bool(event.get("on"))

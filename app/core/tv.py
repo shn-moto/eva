@@ -9,7 +9,9 @@ import time
 from core import profile
 from core.util import log
 
-EVERY = profile.tune("tv.poll_s", 15.0)
+EVERY = profile.tune("tv.poll_s", 15.0)            # while it is on
+EVERY_OFF = profile.tune("tv.poll_off_s", 5.0)     # while it is off: the TV page wakes this soon after
+RESEND = 60.0                                       # s: the page is told again (it may have restarted)
 STATE = {"on": None}            # True / False / None = not known (no TV chosen, the service away)
 
 
@@ -20,7 +22,7 @@ def on():
 def _poll():
     import music
     from core.speech import ui
-    n = 0
+    told = 0.0
     while True:
         try:
             now = music._get("/dlna/power", timeout=15).get("on")
@@ -30,12 +32,12 @@ def _poll():
         if changed:
             log(f"tv: {'on' if now else 'off'}")
         STATE["on"] = now
-        # the TV page draws nothing while the TV is off (ui/spike/ascii.html tvPower); told again
-        # each minute: a page or its server restarted meanwhile does not know
-        if now is not None and (changed or n % 4 == 0):
+        # the TV page draws a frame a second while the TV is off (ui/spike/ascii.html tvPower); told
+        # again each minute: a page or its server restarted meanwhile does not know
+        if now is not None and (changed or time.time() - told >= RESEND):
             ui({"type": "tv", "on": now})
-        n += 1
-        time.sleep(EVERY)
+            told = time.time()
+        time.sleep(EVERY if now else EVERY_OFF)
 
 
 def start():
