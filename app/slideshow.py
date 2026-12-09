@@ -8,8 +8,8 @@ whole archive newest first (photolib /memories/feed), endless.
 
 Starts after IDLE_AFTER without a conversation, a picture on the screen or
 music; stops at once when she is called, talks, shows something or plays music.
-Only while the TV is on (the body's CEC verdict): before, it ran for a sleeping
-TV all day - photolib, the router's themes, cog on the Station (2026-12-09).
+Only while the TV is on (core/tv.py: it answers on the network): before, it ran
+for a sleeping TV all day - photolib and the router's themes (2026-12-09).
 What is shown is known to the screen module, so «кто это?» / «покажи ещё
 такие» work on the current photo.
 """

@@ -230,7 +230,9 @@ def start_slideshow():
     def screen_free():
         return screen.state["p"] is None
 
-    threading.Thread(target=slideshow.run, args=(busy, last_activity, screen_free, screen.back, body.tv_on),
+    from core import tv                  # the TV on the network = on (core/tv.py)
+    tv.start()
+    threading.Thread(target=slideshow.run, args=(busy, last_activity, screen_free, screen.back, tv.on),
                      daemon=True).start()
 
 

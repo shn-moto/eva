@@ -71,28 +71,11 @@ def speech(gen, sid, text, wav_path, frames, at=None):
 
 
 BOOT = {"id": None}
-TV = {"on": None}               # the TV by the body (eva-hdmi's CEC verdict): True / False / None = unknown
-
-
-def _tv(ev):
-    if TV["on"] != ev.get("on") and ev.get("on") is not None:
-        log(f"body: the TV is {'on' if ev.get('on') else 'off'}")
-    TV["on"] = ev.get("on")
-
-
-on("tv", _tv)
-
-
-def tv_on():
-    """False only when the body says the TV is off; None when it does not know (an older body)."""
-    return TV["on"]
 
 
 def _check_boot():
     """A new boot of the Station (its boot id changed, up < 5 min): the "boot" handlers run once."""
     h = get("/health") or {}
-    if "tv" in h:
-        _tv({"on": h["tv"]})            # events carry only changes: the state as it is on (re)connect
     bid = h.get("boot_id")
     if not bid or bid == BOOT["id"]:
         return

@@ -10,9 +10,8 @@ it runs - sends commands here and listens to the events.
     POST /flag {"name": "music", "on"}   /run/eva/music for the ear (listen in windows)
     POST /volume {"pct", "show"}   the speakers' master;  GET /volume
     POST /ui {...}                 an event for the screen (ui_server)
-    GET  /events                   server-sent events: speech start/end, key, mpg123, volume, tv
+    GET  /events                   server-sent events: speech start/end, key, mpg123, volume
     GET  /health;  GET /time {"now"}   this clock: the brain measures its offset on it
-                                   /health "tv": true / false (eva-hdmi's CEC verdict) / null
 
 Timestamps in the events are this device's clock - the ear's clock, so "was
 she speaking when this phrase began" compares like with like.
@@ -175,27 +174,6 @@ class Speaker:
 
 
 SPEAKER = None
-TV_FILE = "/run/eva/tv"               # on|off, written by eva-hdmi (eva-cec watch)
-
-
-def tv_on():
-    """The TV is on (True), sleeps or is gone (False), or nobody knows (None: no eva-hdmi yet)."""
-    try:
-        return open(TV_FILE).read().strip() == "on"
-    except OSError:
-        return None
-
-
-def tv_watch():
-    """A change of the TV's power -> an event: the brain's slideshow runs only for a TV that is on
-    (it fetched photos all day for a sleeping one, 2026-12-09)."""
-    last = tv_on()
-    while True:
-        time.sleep(2)
-        now = tv_on()
-        if now != last and now is not None:
-            EVENTS.publish({"type": "tv", "on": now})
-        last = now
 
 
 def _boot():
@@ -379,7 +357,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/health":
             # boot: which boot of the Station this is and how long ago (the brain greets once per
             # boot, in her current voice); ui: the TV page is up (the greeting waits for the face)
-            return self._json(200, {"ok": True, "speaking": SPEAKER.busy(), "tv": tv_on(), **_boot()})
+            return self._json(200, {"ok": True, "speaking": SPEAKER.busy(), **_boot()})
         if path == "/time":
             return self._json(200, {"now": time.time()})
         if path == "/volume":
@@ -449,7 +427,6 @@ def main():
     threading.Thread(target=_volume_apply, daemon=True).start()
     threading.Thread(target=volume_ring, daemon=True).start()
     threading.Thread(target=buttons, daemon=True).start()
-    threading.Thread(target=tv_watch, daemon=True).start()
     log(f"body up on :{PORT}")
     Server(("0.0.0.0", PORT), Handler).serve_forever()
 

@@ -18,6 +18,7 @@ Settings: SETTINGS (json, written by the admin page «Ресурсы»):
     GET /dlna/control?action=pause|resume|stop|next|previous|seek[&to=hh:mm:ss]
     GET /dlna/state                  -> {"state","title","index","count","pos","dur","renderer"}
     GET /dlna/profile[?renderer=<u>] -> the renderer's profile (renderers/*.json) and what it says about itself
+    GET /dlna/power                  -> {"on": true|false|null, "name"}: the chosen TV answers on the network
     GET /dlna/key?name=back          -> a key of the TV's own remote, by its profile
     GET /dlna/duck?on=1&s=6          -> the TV's sound down while she is called over a video (on=0: back)
 """
@@ -615,6 +616,29 @@ def facts(desc_url):
             err(f"dial {loc}: {e}")
     _facts[desc_url] = (time.time(), f)
     return f
+
+
+_power = {"ssdp": 0.0}
+
+
+def power():
+    """Is the chosen TV on: its renderer answers on the network. The brain's slideshow runs only for
+    a TV that is on. HDMI says "connected" while it sleeps, and its CEC went silent - no answer to
+    anything, on or off, after it answered "on" a few days before (2026-12-09); asleep it is not
+    on the network at all. A TV moved to another address is looked for by SSDP under its name,
+    at most once a minute. -> True / False / None (no TV chosen)."""
+    saved = settings().get("renderer") or {}
+    if not saved.get("url"):
+        return None
+    try:
+        urllib.request.urlopen(saved["url"], timeout=3).read()
+        return True
+    except OSError:
+        pass
+    if time.time() - _power["ssdp"] < 60:
+        return False
+    _power["ssdp"] = time.time()
+    return any(x["name"] == saved.get("name") for x in renderers(2.0))
 
 
 def profile_of(desc_url):
@@ -1366,6 +1390,8 @@ def route(h, path, q):
             return h._json(200, control(q.get("action", ""), q.get("to"))) or True
         if path == "/dlna/state":
             return h._json(200, state(q.get("full") == "1")) or True
+        if path == "/dlna/power":
+            return h._json(200, {"on": power(), "name": (settings().get("renderer") or {}).get("name")}) or True
         if path == "/dlna/profile":
             # which profile drives the renderer and what it said about itself (descriptions cut)
             p, f = profile_of(q.get("renderer") or S.get("renderer") or (settings().get("renderer") or {}).get("url"))

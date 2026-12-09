@@ -12,8 +12,7 @@ Environment=COG_PLATFORM_DRM_VIDEO_MODE=1280x720
 # cog restarted every 4 s, 2386 times a night (2026-11-23), then a device-only drop-in
 # waited for HDMI forever in start-pre - "activating" for days (2026-11-27).
 # A cog crash when the TV goes away ends here too: the restart finds no screen.
-# A sleeping TV keeps HDMI "connected": eva-hdmi's CEC verdict (/run/eva/tv) counts too (2026-12-09).
-ExecCondition=/bin/sh -c 'grep -qx connected /sys/class/drm/card*-HDMI-A-1/status && ! grep -qx off /run/eva/tv 2>/dev/null'
+ExecCondition=/bin/sh -c 'grep -qx connected /sys/class/drm/card*-HDMI-A-1/status'
 ExecStartPre=/bin/sh -c 'for i in $(seq 100); do [ -e /dev/dri/renderD128 ] && curl -sf -o /dev/null http://127.0.0.1:8080/ && exit 0; sleep 0.2; done; exit 1'
 # the boot logo gives up DRM master; its picture stays until cog draws
 ExecStartPre=-/usr/bin/pkill -USR1 -f /usr/local/lib/eva/splash.py
