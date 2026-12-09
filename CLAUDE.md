@@ -52,7 +52,7 @@ that spends money (paid APIs beyond a normal test), and flashing / rebooting the
 | print + office->PDF | `services/print` | `eva-print` :8909 (host net, CUPS) | `deploy/linux.sh print` |
 | local router (Qwen3-4B, llama.cpp CUDA) | no source, a prebuilt image | `eva-router` :8906 | `deploy/linux.sh router` |
 | GPU arbiter (router off while photolib indexes) | `services/gpu-arbiter` | `eva-gpu-arbiter` :8907 | `deploy/linux.sh gpu-arbiter` |
-| body: raw capture, playback, screen, LED, keys | `app/ear.py`, `app/body.py`, `ui/spike/`, `os/rootfs/files` | systemd `eva-ear`, `eva-body` (:8085), `eva-ui` (+ `eva-hdmi`: runs only with a TV), `eva-ui-http` on the Station | `deploy/station.sh` |
+| body: raw capture, playback, screen, LED, keys | `app/ear.py`, `app/body.py`, `ui/spike/`, `os/rootfs/files` | systemd `eva-ear`, `eva-body` (:8085), `eva-ui` (+ `eva-hdmi`: runs only while the TV is on - CEC power, `/run/eva/tv`; the slideshow follows it), `eva-ui-http` on the Station | `deploy/station.sh` |
 
 The flow: Station `eva-ear` streams raw capture -> hub `ear_stream.py` (AEC3, Silero VAD, cut)
 -> `hear.py` (STT, direction, who, splits, sound verdict; emotion 1-2 s later) -> event stream
