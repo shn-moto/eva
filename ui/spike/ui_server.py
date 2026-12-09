@@ -211,7 +211,6 @@ LAST_VIEW = {"ev": None}     # what is on the screen: a reloaded page gets it (i
 
 PANELS_FILE = "/var/lib/eva/panels.json"    # which panels are on: chat (right), stats (top)
 LAST_STATS = {"ev": None}                    # the status bar's numbers for a page that connects
-LAST_TV = {"ev": None}                       # the TV on / off (the page draws nothing while it is off)
 
 
 def panels():
@@ -224,8 +223,6 @@ def panels():
 def broadcast(event):
     if event.get("type") == "stats":
         LAST_STATS["ev"] = event
-    if event.get("type") == "tv":
-        LAST_TV["ev"] = event
     if event.get("type") == "panel" and event.get("panel") in ("chat", "stats"):
         p = panels()
         p[event["panel"]] = bool(event.get("on"))
@@ -307,8 +304,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(f"data: {json.dumps({'type': 'panel', 'panel': name, 'on': on})}\n\n".encode())
             if LAST_STATS["ev"]:
                 self.wfile.write(f"data: {json.dumps(LAST_STATS['ev'])}\n\n".encode())
-            if LAST_TV["ev"]:
-                self.wfile.write(f"data: {json.dumps(LAST_TV['ev'])}\n\n".encode())
             if LAST_VIEW["ev"]:
                 self.wfile.write(f"data: {json.dumps(LAST_VIEW['ev'], ensure_ascii=False)}\n\n".encode())
             self.wfile.flush()

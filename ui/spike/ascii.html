@@ -324,7 +324,11 @@ let avatar = P.get("avatar") || "ascii", level = 0;
 // the TV is off (the brain: core/tv.py, an event {type: "tv", on}): nothing is drawn. HDMI says
 // "connected" while the TV sleeps, so the page drew the face for a black screen all day - 85 % of a
 // core of the Station (2026-12-09). The last frame stays; drawing goes on the moment the TV is on.
-let asleep = false, looping = false;
+// A page just started never sleeps: eva-ui starts when HDMI comes up, i.e. the TV was just switched
+// on, while the brain sees it on the network only ~30 s later - a page put to sleep before its first
+// frame left the TV showing stale video memory, stretched garbage, for half a minute (2026-12-09).
+const AWAKE_AFTER_START = 90000;
+let asleep = false, looping = false, pageBorn = Date.now();
 gl.useProgram(glyphPass.pr);
 gl.uniform1i(glyphPass.U("glyphs"), 1);
 gl.uniform1i(glyphPass.U("cells"), 2);
@@ -423,6 +427,7 @@ function connect() {
 }
 connect();
 function tvPower(on) {
+  if (!on && Date.now() - pageBorn < AWAKE_AFTER_START) return;   // the brain repeats it each minute
   if (asleep === !on) return;
   asleep = !on;
   log("tv", on ? "on: drawing" : "off: drawing paused");
