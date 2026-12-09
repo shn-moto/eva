@@ -208,33 +208,44 @@ def _stem_hit(words, name):
     return bool(parts) and all(hit(n) for n in parts)
 
 
-def target(where):
-    """What to clean, by the plan: «вокруг стола в зале», «зал», «кухню» -> {"kind": place | area | room,
-    "name", "poly" or "x", "y", "r", "room"} or None."""
+def targets(where):
+    """What to clean, by the plan, in the order said: «вокруг стола в зале» -> [the place], «коридор, зал, кухню»
+    -> [three rooms] (2026-12-09: only the corridor was cleaned of three - the first hit was taken); each
+    {"kind": place | area | room, "name", "poly" or "x", "y", "r", "room"}. An own area hides the plan's room of
+    the same name."""
     words = re.findall(r"\w+", (where or "").lower())
     if not words:
-        return None
+        return []
     pg, h = page(), home() or {}
     names = {k.lower(): v.lower() for k, v in {**(conf().get("names") or {}), **(pg.get("names") or {})}.items()
              if not k.startswith("_")}
     words += [names[w] for w in list(words) if w in names]
     areas = [dict(a, kind="area") for a in pg.get("areas") or [] if a.get("poly")]
-    rooms = [dict(r, kind="room") for r in h.get("rooms") or [] if r.get("poly")]
+    taken = {a["name"].lower() for a in areas}
+    rooms = [dict(r, kind="room") for r in h.get("rooms") or [] if r.get("poly") and r["name"].lower() not in taken]
     spaces = [a for a in areas + rooms if _stem_hit(words, a["name"])]
     places = [p for p in pg.get("places") or [] if _stem_hit(words, p["name"])]
     if places:
         # «стол в зале» when there is a table in the kitchen too: the room said picks it
         inroom = [p for p in places if any(_stem_hit([sp["name"].lower()], p.get("room") or "") for sp in spaces)]
         p = (inroom or places)[0]
-        return {"kind": "place", "name": p["name"], "room": p.get("room") or "", "x": p["x"], "y": p["y"],
-                "r": float(p.get("r") or 0.5)}
+        return [{"kind": "place", "name": p["name"], "room": p.get("room") or "", "x": p["x"], "y": p["y"],
+                 "r": float(p.get("r") or 0.5)}]
     if any(w in ("вокруг", "около", "возле", "рядом") for w in words):
         # «вокруг стола» with no table marked: not the whole room round it - said back instead
-        return None
-    if spaces:
-        sp = spaces[0]
-        return {"kind": sp["kind"], "name": sp["name"], "poly": sp["poly"]}
-    return None
+        return []
+
+    def said_at(name):
+        n = re.findall(r"\w+", name.lower())[0]
+        k = min(4, len(n))
+        return min((i for i, w in enumerate(words) if len(w) >= 3 and w[:k] == n[:k]), default=len(words))
+    return [{"kind": sp["kind"], "name": sp["name"], "poly": sp["poly"]} for sp in sorted(spaces, key=lambda a: said_at(a["name"]))]
+
+
+def target(where):
+    """The first of targets() or None."""
+    t = targets(where)
+    return t[0] if t else None
 
 
 def zones_for(t, al, anc=()):
@@ -248,27 +259,47 @@ def zones_for(t, al, anc=()):
         half = (t["r"] + 0.45) * abs(al["m"][0] ** 2 + al["m"][2] ** 2) ** .5
         return [[round(cx - half), round(cy - half), round(cx + half), round(cy + half)]]
     # the plan's built-ins are not floor: the zone stops `vacuum.builtin_margin` m short of them (2026-12-07: he
-    # drove into the corridor's shoe cabinet - its floor is open under the doors)
+    # drove into the corridor's shoe cabinet - its floor is open under the doors). The zone's edge holds the
+    # robot's centre, so its radius comes on top (2026-12-09: the centre ran along the edge 10 cm off the cabinet,
+    # the body 7 cm under it, poking at it again and again)
     holes = [b["poly"] for b in (home() or {}).get("builtins") or [] if b.get("poly")]
-    return vacmap.rects(t["poly"], al, holes=holes, margin_m=profile.tune("vacuum.builtin_margin", 0.10))
+    return vacmap.rects(t["poly"], al, holes=holes, margin_m=profile.tune("vacuum.builtin_margin", 0.10)
+                        + profile.tune("vacuum.radius", 0.175))
 
 
-def plan_zones(where):
-    """-> (target, rectangles, a line why not) for «what to clean»."""
-    t = target(where)
-    if not t:
-        return None, [], ""
+def plan_jobs(where):
+    """-> (targets, jobs [(name said, rectangles)], a line why not) for «what to clean». The robot takes at most
+    `MAX_ZONES` rectangles at a time: rooms that fit go together, the rest one after another (chain())."""
+    ts = targets(where)
+    if not ts:
+        return [], [], ""
     al = align()
     if not al:
-        return t, [], "Карта пылесоса ещё не совмещена с планом: пусть он сначала раз уберёт всю квартиру."
+        return ts, [], "Карта пылесоса ещё не совмещена с планом: пусть он сначала раз уберёт всю квартиру."
     try:
         from core import vacmap
         anc = vacmap.anchors(home(), vacmap.decode(_call("/state/map", timeout=8)), al)
     except Exception as e:
         log(f"vacuum: anchors: {e}")
         anc = []
-    z = zones_for(t, al, anc)
-    return t, z, "" if z else f"Не получилось построить зону для «{t['name']}»."
+    jobs = []
+    for t in ts:
+        z = zones_for(t, al, anc)
+        if not z:
+            return ts, [], f"Не получилось построить зону для «{t['name']}»."
+        for i in range(0, len(z), MAX_ZONES):
+            part = z[i:i + MAX_ZONES]
+            if jobs and len(jobs[-1][1]) + len(part) <= MAX_ZONES and i == 0:
+                jobs[-1] = (jobs[-1][0] + ", " + _said(t), jobs[-1][1] + part)
+            else:
+                jobs.append((_said(t), part))
+    return ts, jobs, ""
+
+
+def plan_zones(where):
+    """-> (the first target, all rectangles, a line why not): the admin page's preview."""
+    ts, jobs, why = plan_jobs(where)
+    return (ts[0] if ts else None), [r for _, z in jobs for r in z], why
 
 
 def all_zones():
@@ -292,6 +323,9 @@ def all_zones():
         t = {"kind": t["kind"], "name": t["name"], "poly": t["poly"]}
         out.append({"name": t["name"], "kind": t["kind"], "rects": zones_for(t, al, anc)})
     return out, ""
+
+
+MAX_ZONES = 5          # Valetudo ZoneCleaningCapability/properties: zoneCount max 5 (rockrobo v1)
 
 
 def _zone_rects(rects):
@@ -430,6 +464,76 @@ def _from_dock(st, what, go):
     return f"Пылесос поехал убирать: {what}."
 
 
+_chain = {"jobs": [], "at": 0.0, "thread": None}
+
+
+def _job_start(jobs):
+    """Send the first of `jobs` [(name, rects)] to the robot, the rest wait for chain()."""
+    name, z = jobs[0]
+    body = _zone_rects(z)
+    _call("/capabilities/ZoneCleaningCapability", body)
+    vacslip.zone(z, name)
+    log(f"vacuum: zones for {name}: {z}" + (f"; then {', '.join(n for n, _ in jobs[1:])}" if jobs[1:] else ""))
+    vacrescue.verify_start(name, again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
+    _chain.update(jobs=list(jobs[1:]), at=time.time())
+    if _chain["jobs"] and not (_chain["thread"] and _chain["thread"].is_alive()):
+        _chain["thread"] = threading.Thread(target=chain, daemon=True, name="vacuum-chain")
+        _chain["thread"].start()
+
+
+def chain():
+    """Background, while rooms wait: the robot heads home when its zones are done - the next room is sent then,
+    from where it is (the watch's minute poll is too slow: from the corridor it would be docked already). Docked
+    after all: the next room after the reference map is back (vacmapbak.after_run). Dropped on anybody's command
+    (vacrescue.cancel), a low battery (it went to charge) or the robot standing idle / in error for long."""
+    last, stood = "cleaning", None
+    while _chain["jobs"]:
+        time.sleep(2)
+        left = ", ".join(n for n, _ in _chain["jobs"])
+        if vacrescue._job["cmd_at"] > _chain["at"]:
+            log(f"vacuum: rooms left undone after a command: {left}")
+            break
+        try:
+            s = state()
+        except Exception:
+            continue
+        st = s.get("status")
+        # home straight from cleaning = its zones done; from an error it is a rescue taking it home - not a room's end
+        if st in ("returning", "docked") and last in ("cleaning", "moving"):
+            if (s.get("battery") or 0) < profile.tune("vacuum.chain_battery", 30):
+                log(f"vacuum: rooms left undone, battery {s.get('battery')}%: {left}")
+                break
+            if st == "docked":
+                # after_run keeps the run and puts the reference back (a reboot): the next room waits for it
+                time.sleep(40)
+                t0 = time.time()
+                while time.time() - t0 < 300 and (vacmapbak.RESTORING[0] or vacmapbak.in_head() is False):
+                    time.sleep(5)
+                if vacrescue._job["cmd_at"] > _chain["at"] or state().get("status") != "docked":
+                    log(f"vacuum: rooms left undone, it did not stay on the dock: {left}")
+                    break
+            try:
+                _job_start(_chain["jobs"])
+            except Exception as e:
+                log(f"vacuum: next room {_chain['jobs'][0][0]}: {e}")
+                break
+            last, stood = "cleaning", None
+            continue
+        if st == "docked":
+            # home not from its zones: a rescue took it there (or a command from outside Eva)
+            log(f"vacuum: rooms left undone, it went home from {last}: {left}")
+            break
+        if st in ("idle", "error"):
+            stood = stood or time.time()
+            if time.time() - stood > 900:
+                log(f"vacuum: rooms left undone, standing {st}: {left}")
+                break
+        else:
+            stood = None
+        last = st
+    _chain["jobs"] = []
+
+
 def act(action, where=""):
     """-> a line for the person. Repeats are guarded: start while it cleans, home while it is home."""
     if not url():
@@ -449,20 +553,17 @@ def act(action, where=""):
             return "Пылесос сейчас вспоминает карту, через пару минут можно."
         if action == "start":
             if where:
-                t, z, why = plan_zones(where)
-                if t:
+                ts, jobs, why = plan_jobs(where)
+                if ts:
                     if why:
                         return why
                     if st == "cleaning":
                         return "Пылесос уже убирает. Сначала останови его."
-                    body = _zone_rects(z)
+                    what = ", ".join(_said(t) for t in ts)
 
                     def go():
-                        _call("/capabilities/ZoneCleaningCapability", body)
-                        vacslip.zone(z, _said(t))
-                        log(f"vacuum: zones for {t['kind']} {t['name']}: {z}")
-                        vacrescue.verify_start(_said(t), again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
-                    return _from_dock(st, _said(t), go)
+                        _job_start(jobs)
+                    return _from_dock(st, what, go)
                 name, rects = room(where)
                 if not rects:
                     known = ", ".join(k for k in (conf().get("zones") or {}) if not k.startswith("_"))
@@ -539,13 +640,16 @@ def parse(text):
 
 
 def where_from(query, text):
-    """What to clean, from the router's query and the phrase: whichever names a place or a room of the plan;
-    else a word after «в / на» (an unknown room is said back, never the whole flat); else nothing - all of it."""
+    """What to clean, from the router's query and the phrase: whichever names more places / rooms of the plan
+    (the router may drop some); else a word after «в / на» (an unknown room is said back, never the whole flat);
+    else nothing - all of it."""
     q = (query or "").strip()
+    best, n = "", 0
     for cand in (q, text):
-        if cand and target(cand):
-            return cand
-    return q or room_said(text)
+        k = len(targets(cand)) if cand else 0
+        if k > n:
+            best, n = cand, k
+    return best or q or room_said(text)
 
 
 NOT_ROOM = {"пылесос", "пылесосом", "базу", "зарядку", "паузу", "пожалуйста", "всё", "все", "всю", "квартиру",
