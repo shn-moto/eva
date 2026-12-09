@@ -3,6 +3,8 @@
 
     eva-cec show       # wake the TV and switch it to the Station's input (Image View On + Active Source)
     eva-cec info       # physical / logical address
+    eva-cec power      # is the TV on: on / off / unknown (no CEC answer to judge by)
+    eva-cec watch      # eva-hdmi: the UI follows the TV's power, /run/eva/tv = on|off
 
 Why: the TV plays a film from the hub by its own DLNA renderer and stays on its black player
 screen afterwards; Eva's face comes back only if the Station claims the input (2026-11-27).
@@ -62,16 +64,91 @@ def claim(fd):
     raise RuntimeError("no logical address")
 
 
-def send(fd, data):
+def send(fd, data, reply=0, timeout=0):
+    """-> tx_status (1 = OK); with `reply` (an opcode) -> (tx_status, rx_status, the reply's bytes),
+    rx_status 1 = OK, 2 = timeout, 4 = feature abort."""
     b = bytearray(MSG_SIZE)
-    struct.pack_into("=QQIIII", b, 0, 0, 0, len(data), 0, 0, 0)   # len, timeout (no reply awaited), sequence, flags
+    struct.pack_into("=QQIIII", b, 0, 0, 0, len(data), timeout, 0, 0)   # len, timeout, sequence, flags
     b[32:32 + len(data)] = bytes(data)
+    b[48] = reply
     fcntl.ioctl(fd, TRANSMIT, b)
-    return b[50]      # tx_status: 1 = OK
+    if not reply:
+        return b[50]
+    n = struct.unpack_from("=I", b, 16)[0]
+    return b[50], b[49], bytes(b[32:32 + n])
+
+
+def power(fd):
+    """The TV's power by CEC (Give Device Power Status -> Report Power Status): "on", "off" or
+    None. This TV (2026-12-09) ACKs the question in standby but never answers it, and answered
+    "on" at once while on (2026-12-04): an ACK without an answer = off. A NACK means nobody at the
+    TV's address - a TV without CEC - so nothing to judge by (None)."""
+    if phys(fd) == 0xFFFF:
+        return None
+    la = claim(fd)
+    tx, rx, msg = send(fd, [(la << 4) | 0x0, 0x8F], reply=0x90, timeout=1000)
+    if tx != 1:
+        return None
+    if rx == 1 and len(msg) >= 3:
+        return "on" if msg[2] in (0, 2) else "off"       # 0 on, 2 standby->on; 1 standby, 3 on->standby
+    return "off" if rx == 2 else None
+
+
+HPD = "/sys/class/drm/card0-HDMI-A-1/status"
+TV_FILE = "/run/eva/tv"
+
+
+def watch(every=5.0, off_after=2):
+    """eva-hdmi: start the UI when the TV is on, stop it when it goes off. The HDMI status alone
+    says "connected" while this TV sleeps: cog drew the slideshow for a black screen all day
+    (85 % of a core here) and the brain kept fetching photos for it (2026-12-09). Now: HDMI
+    connected and CEC says on (no CEC to ask: the HDMI status decides, as before). Off only after
+    `off_after` readings in a row (one lost answer must not blank the TV); on at once.
+    /run/eva/tv for the body (it tells the brain) and eva-ui's ExecCondition. Acts on changes
+    only, so a hand-stopped UI stays stopped until the TV comes on again."""
+    import subprocess
+    fd, seen, last, offs = None, False, None, 0
+    while True:
+        on = False
+        try:
+            on = open(HPD).read().strip() == "connected"
+        except OSError:
+            pass
+        if on:
+            try:
+                fd = fd if fd is not None else os.open(DEV, os.O_RDWR)
+                p = power(fd)
+            except (OSError, RuntimeError) as e:
+                print(f"cec: {e}", flush=True)
+                if fd is not None:
+                    os.close(fd)
+                fd, p = None, None
+            seen = seen or p is not None
+            # silent after it once answered (a TV that drops CEC in deep standby): off
+            on = p == "on" or (p is None and not seen)
+        offs = 0 if on else offs + 1
+        now = "on" if on else "off" if (offs >= off_after or last is None) else last
+        if now != last:
+            print(f"tv: {now}", flush=True)
+            try:
+                os.makedirs(os.path.dirname(TV_FILE), exist_ok=True)
+                with open(TV_FILE + ".tmp", "w") as f:
+                    f.write(now + "\n")
+                os.replace(TV_FILE + ".tmp", TV_FILE)
+            except OSError as e:
+                print(f"tv file: {e}", flush=True)
+            subprocess.run(["systemctl", "start" if now == "on" else "stop", "--no-block", "eva-ui"])
+            last = now
+        time.sleep(every)
 
 
 def main(cmd="show"):
+    if cmd == "watch":
+        return watch()
     fd = os.open(DEV, os.O_RDWR)
+    if cmd == "power":
+        print(power(fd) or "unknown")
+        return
     pa = phys(fd)
     if cmd == "info":
         print(f"physical {pa >> 12}.{pa >> 8 & 15}.{pa >> 4 & 15}.{pa & 15}, logical {log_addrs(fd)}")

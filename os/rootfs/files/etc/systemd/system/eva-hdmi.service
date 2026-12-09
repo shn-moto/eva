@@ -1,9 +1,11 @@
 [Unit]
-Description=Eva: the UI follows the TV (started on HDMI connect, stopped on disconnect)
+Description=Eva: the UI follows the TV (started when it is on, stopped when it sleeps or goes)
 After=eva-ui-http.service
 
 [Service]
-ExecStart=/bin/sh /usr/local/lib/eva/hdmi-watch.sh
+# the TV's power by CEC, not the HDMI status alone: that says "connected" while the TV
+# sleeps (2026-12-09); /run/eva/tv = on|off for the body and eva-ui
+ExecStart=/usr/bin/python3 /usr/local/bin/eva-cec watch
 Restart=always
 RestartSec=5
 

@@ -8,6 +8,8 @@ whole archive newest first (photolib /memories/feed), endless.
 
 Starts after IDLE_AFTER without a conversation, a picture on the screen or
 music; stops at once when she is called, talks, shows something or plays music.
+Only while the TV is on (the body's CEC verdict): before, it ran for a sleeping
+TV all day - photolib, the router's themes, cog on the Station (2026-12-09).
 What is shown is known to the screen module, so «кто это?» / «покажи ещё
 такие» work on the current photo.
 """
@@ -341,12 +343,13 @@ def _talking():
     return st.get("active") and (hub_ear.hearing() or time.time() - st.get("at", 0) < QUIET)
 
 
-def run(busy, last_activity, screen_free, restore=None):
+def run(busy, last_activity, screen_free, restore=None, tv_on=None):
     """The loop (a thread of the brain). busy() - she is wanted right now;
     last_activity() - time of the last conversation / screen use;
     screen_free() - no pictures of a tool on the TV (the music player does not
     count); restore() - what the TV shows when the slideshow stops (the player
-    if music plays, else the face)."""
+    if music plays, else the face); tv_on() - False when the TV is off (None:
+    not known - runs as before)."""
     if not ENABLED:
         log("slideshow: off in the profile")
         return
@@ -354,6 +357,13 @@ def run(busy, last_activity, screen_free, restore=None):
     while True:
         time.sleep(1)
         try:
+            if tv_on and tv_on() is False:
+                if state["on"]:
+                    stop("the TV is off")
+                    (restore or (lambda: ui({"type": "view", "kind": "close"})))()   # the face when it comes on
+                state["held"] = None
+                time.sleep(4)
+                continue
             idle = not busy() and screen_free() and time.time() - last_activity() >= IDLE_AFTER
             if state["on"] and not idle:
                 if busy():

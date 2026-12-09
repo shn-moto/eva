@@ -69,6 +69,8 @@ git archive "$sha" "$ROOTFS" | "${SSH[@]}" "tar -x -C / --strip-components=3 --n
 # a drop-in once put on the device by hand (never in git): it held eva-ui in start-pre
 # for days with the TV off; eva-ui + eva-hdmi do that job now (2026-11-27)
 "${SSH[@]}" "rm -f /etc/systemd/system/eva-ui.service.d/wait-hdmi.conf; rmdir /etc/systemd/system/eva-ui.service.d 2>/dev/null; true"
+# the HDMI-only watch, replaced by eva-cec watch (2026-12-09)
+"${SSH[@]}" "rm -f /usr/local/lib/eva/hdmi-watch.sh"
 "${SSH[@]}" "echo '$sha $(date -u +%FT%TZ)' > /opt/eva/DEPLOYED; systemctl daemon-reload"
 # units added since (the body 2026-11-25, the HDMI watch 2026-11-27) start with the next boot too
 for u in eva-body eva-hdmi; do
@@ -83,7 +85,7 @@ echo "$changed" | grep -q "/opt/eva/app/" && units+=(eva-ear eva-logship)
 # the body only when its own code changed: a restart of it cuts her voice and the music
 echo "$changed" | grep -q "/opt/eva/app/body.py\|/opt/eva/app/say.py\|/opt/eva/app/core/util.py\|/opt/eva/app/core/profile.py" && units+=(eva-body)
 echo "$changed" | grep -q "/opt/eva/ui/spike/ui_server.py" && units+=(eva-ui-http)
-echo "$rootfs_changed" | grep -q "hdmi-watch\|eva-hdmi" && units+=(eva-hdmi)
+echo "$rootfs_changed" | grep -q "eva-cec\|eva-hdmi" && units+=(eva-hdmi)
 echo "$changed $rootfs_changed" | grep -q "/opt/eva/ui/spike/\|eva-ui" && ui_reload=1 || ui_reload=0
 echo "$rootfs_changed" | grep -q "station-mics-init\|station-audio-init" && echo "note: audio init changed - applied at the next boot"
 if [ ${#units[@]} -gt 0 ]; then
@@ -96,4 +98,4 @@ fi
 "${SSH[@]}" "systemctl is-active -q eva-hdmi || systemctl start eva-hdmi"
 sleep 5
 "${SSH[@]}" "systemctl is-active eva-body eva-ear eva-logship eva-ui-http eva-hdmi | paste -sd' '; \
-echo \"TV: \$(cat /sys/class/drm/card0-HDMI-A-1/status), eva-ui \$(systemctl is-active eva-ui)\"; cat /opt/eva/DEPLOYED"
+echo \"TV: \$(cat /run/eva/tv 2>/dev/null) (HDMI \$(cat /sys/class/drm/card0-HDMI-A-1/status)), eva-ui \$(systemctl is-active eva-ui)\"; cat /opt/eva/DEPLOYED"
