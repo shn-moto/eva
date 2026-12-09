@@ -262,9 +262,33 @@ def zones_for(t, al, anc=()):
     # drove into the corridor's shoe cabinet - its floor is open under the doors). The zone's edge holds the
     # robot's centre, so its radius comes on top (2026-12-09: the centre ran along the edge 10 cm off the cabinet,
     # the body 7 cm under it, poking at it again and again)
-    holes = [b["poly"] for b in (home() or {}).get("builtins") or [] if b.get("poly")]
-    return vacmap.rects(t["poly"], al, holes=holes, margin_m=profile.tune("vacuum.builtin_margin", 0.10)
-                        + profile.tune("vacuum.radius", 0.175))
+    return vacmap.rects(t["poly"], al, holes=_builtins_of(t["poly"]), margin_m=profile.tune("vacuum.builtin_margin", 0.10)
+                        + profile.tune("vacuum.radius", 0.175), cuts=[a["poly"] for a in _room_areas() if a["name"] != t["name"]])
+
+
+def _builtins_of(poly):
+    """The plan's built-ins on this side of the walls: in the target's outline or in a plan room it shares floor
+    with. The margin reaches through a wall otherwise (2026-12-09: the nursery's wardrobe, 15 cm behind the
+    corridor's wall, cut 15 cm off the corridor along the dock's line)."""
+    from core import vacmap
+    h = home() or {}
+    near = [r["poly"] for r in h.get("rooms") or [] if r.get("poly") and vacmap.overlap_m2(r["poly"], poly) > 0.1]
+    out = []
+    for b in h.get("builtins") or []:
+        if not b.get("poly"):
+            continue
+        cx, cy = (sum(x for x, _ in b["poly"]) / len(b["poly"]), sum(y for _, y in b["poly"]) / len(b["poly"]))
+        if vacmap.inside(poly, cx, cy) or any(vacmap.inside(r, cx, cy) for r in near):
+            out.append(b["poly"])
+    return out
+
+
+def _room_areas():
+    """The page's areas that replace a plan room of the same name: their floor is theirs alone - the other rooms
+    leave it out (2026-12-09: «зал» of the plan reaches into the corridor by the dock, and a run of the hall
+    cleaned the corridor again). An area of its own name (a carpet) stays part of the room round it."""
+    rooms = {r["name"].lower() for r in (home() or {}).get("rooms") or []}
+    return [a for a in page().get("areas") or [] if a.get("poly") and a["name"].lower() in rooms]
 
 
 def plan_jobs(where):
@@ -408,6 +432,7 @@ def watch():
                     log(f"vacuum: status at the brain's start: {st}" + (f" ({s['flag']})" if s.get("flag") not in (None, "none") else "")
                         + f", battery {s.get('battery')}%")
                     vacslip.recover(st)
+                    chain_resume(st)
                 # paused / idle off its dock with nobody's command: a red line on the page (2026-12-07: a brain
                 # deploy left it paused mid-carpet and the journal said nothing)
                 if st in ("paused", "idle"):
@@ -465,6 +490,32 @@ def _from_dock(st, what, go):
 
 
 _chain = {"jobs": [], "at": 0.0, "thread": None}
+CHAIN = "/var/lib/eva/vacuum-chain.json"    # the rooms still to go: a brain restart mid-run keeps them
+
+
+def _chain_save():
+    try:
+        with open(CHAIN + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"jobs": _chain["jobs"], "at": _chain["at"]}, f, ensure_ascii=False)
+        os.replace(CHAIN + ".tmp", CHAIN)
+    except OSError as e:
+        log(f"vacuum: {e}")
+
+
+def _chain_go():
+    if _chain["jobs"] and not (_chain["thread"] and _chain["thread"].is_alive()):
+        _chain["thread"] = threading.Thread(target=chain, daemon=True, name="vacuum-chain")
+        _chain["thread"].start()
+
+
+def chain_resume(status):
+    """At the brain's start: rooms left waiting by the brain before (a deploy mid-run, 2026-12-09) go on while the
+    robot is still at its zones."""
+    d = _jread(CHAIN, {})
+    if d.get("jobs") and status in ("cleaning", "moving", "returning") and time.time() - d.get("at", 0) < 3 * 3600:
+        _chain.update(jobs=[(n, z) for n, z in d["jobs"]], at=time.time())
+        log(f"vacuum: rooms still to go after a restart: {', '.join(n for n, _ in _chain['jobs'])}")
+        _chain_go()
 
 
 def _job_start(jobs):
@@ -476,9 +527,8 @@ def _job_start(jobs):
     log(f"vacuum: zones for {name}: {z}" + (f"; then {', '.join(n for n, _ in jobs[1:])}" if jobs[1:] else ""))
     vacrescue.verify_start(name, again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
     _chain.update(jobs=list(jobs[1:]), at=time.time())
-    if _chain["jobs"] and not (_chain["thread"] and _chain["thread"].is_alive()):
-        _chain["thread"] = threading.Thread(target=chain, daemon=True, name="vacuum-chain")
-        _chain["thread"].start()
+    _chain_save()
+    _chain_go()
 
 
 def chain():
@@ -532,6 +582,7 @@ def chain():
             stood = None
         last = st
     _chain["jobs"] = []
+    _chain_save()
 
 
 def act(action, where=""):

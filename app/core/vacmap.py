@@ -519,6 +519,21 @@ def _inside(p, gx, gy):
     return out
 
 
+def overlap_m2(a, b, step=0.05):
+    """Shared floor of two outlines in plan metres, m2 (a grid of `step`)."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    lo, hi = np.maximum(a.min(0), b.min(0)), np.minimum(a.max(0), b.max(0))
+    if (hi <= lo).any():
+        return 0.0
+    gx, gy = np.meshgrid(np.arange(lo[0] + step / 2, hi[0], step), np.arange(lo[1] + step / 2, hi[1], step))
+    return float((_inside(a, gx, gy) & _inside(b, gx, gy)).sum()) * step * step
+
+
+def inside(poly, x, y):
+    """One point inside an outline."""
+    return bool(_inside(np.asarray(poly, float), np.array([[x]]), np.array([[y]]))[0, 0])
+
+
 def _near(p, gx, gy, d):
     """Grid points within d of the polygon p's edges."""
     out = np.zeros(gx.shape, bool)
@@ -529,14 +544,15 @@ def _near(p, gx, gy, d):
     return out
 
 
-def rects(poly_plan, align, most=5, cover=0.98, min_m2=0.2, cell_cm=5, holes=(), margin_m=0.0, min_side_cm=30):
+def rects(poly_plan, align, most=5, cover=0.98, min_m2=0.2, cell_cm=5, holes=(), margin_m=0.0, min_side_cm=30, cuts=()):
     """An outline in plan metres -> up to `most` rectangles [x1, y1, x2, y2] in robot cm, axis-aligned in the
     robot's frame, inside the outline, greedily largest first until `cover` of it is taken. `holes` (outlines in
     plan metres: the built-ins) are left out with `margin_m` round them - the zone stops short of a cabinet the
     robot can drive into (2026-12-07: the corridor's zone took the shoe cabinet in, and he went for it). A strip
     narrower than `min_side_cm` is not a zone (the robot is 35 cm wide). Cover 98 %: at 92 the corridor's niche
     by the bathroom (8 % of it) was left out (2026-12-07). Cells of 5 cm: with 10 the cabinet's
-    margin grew to 25 cm on a map turned half a degree."""
+    margin grew to 25 cm on a map turned half a degree. `cuts`: outlines taken out as they are, no margin -
+    floor that belongs to another zone."""
     p = apply(align, poly_plan)
     lo, hi = p.min(0), p.max(0)
     w, h = int((hi[0] - lo[0]) / cell_cm) + 1, int((hi[1] - lo[1]) / cell_cm) + 1
@@ -551,6 +567,8 @@ def rects(poly_plan, align, most=5, cover=0.98, min_m2=0.2, cell_cm=5, holes=(),
         if (q.max(0) < lo - pad).any() or (q.min(0) > hi + pad).any():
             continue
         inside &= ~(_inside(q, gx, gy) | _near(q, gx, gy, pad))
+    for cut in cuts:
+        inside &= ~_inside(apply(align, cut), gx, gy)
     total, left, out = inside.sum(), inside.copy(), []
     min_cells = min_m2 * 1e4 / cell_cm ** 2
     while len(out) < most and left.sum() > (1 - cover) * total:
