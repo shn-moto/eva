@@ -223,9 +223,10 @@ def start_slideshow():
         return bool(dialog.music_down()) or dialog.PENDING["text"] is not None
 
     def last_activity():
-        # music is not activity: the slideshow runs over it and names the track
+        # music is not activity: the slideshow runs over it and names the track; the TV switched on
+        # is: the slideshow came at once, the face never seen first (2026-12-09)
         return max(dialog.state["last_spoke"], dialog.state.get("asked_at", 0.0), screen.state["touched"],
-                   dialog.VOICE.busy_until, started)
+                   dialog.VOICE.busy_until, started, tv.STATE["on_at"])
 
     def screen_free():
         return screen.state["p"] is None

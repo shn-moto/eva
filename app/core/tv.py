@@ -12,7 +12,8 @@ from core.util import log
 EVERY = profile.tune("tv.poll_s", 15.0)            # while it is on
 EVERY_OFF = profile.tune("tv.poll_off_s", 5.0)     # while it is off: the TV page wakes this soon after
 RESEND = 60.0                                       # s: the page is told again (it may have restarted)
-STATE = {"on": None}            # True / False / None = not known (no TV chosen, the service away)
+STATE = {"on": None, "on_at": 0.0}   # on: True / False / None = not known (no TV chosen, the service away);
+                                     # on_at: when it came on - the slideshow waits its pause from then
 
 
 def on():
@@ -31,6 +32,8 @@ def _poll():
         changed = now is not None and now != STATE["on"]
         if changed:
             log(f"tv: {'on' if now else 'off'}")
+        if changed and now:
+            STATE["on_at"] = time.time()
         STATE["on"] = now
         # the TV page draws a frame a second while the TV is off (ui/spike/ascii.html tvPower); told
         # again each minute: a page or its server restarted meanwhile does not know
