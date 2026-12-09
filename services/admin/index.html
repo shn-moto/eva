@@ -189,6 +189,7 @@ label.tog { display: inline-flex; align-items: center; gap: 6px; color: var(--mu
 .rs-note { padding: 8px 14px; color: var(--mute); font-size: 12.5px; border-bottom: 1px solid var(--line); }
 .rs-group { padding: 10px 14px 4px; font-weight: 600; display: flex; gap: 10px; align-items: baseline; }
 .rs-group .sub { color: var(--mute); font-weight: 400; font-size: 12px; }
+.rs-group label.all { display: flex; gap: 10px; align-items: baseline; cursor: pointer; }
 .rs-row { display: grid; grid-template-columns: 26px 30px 150px 240px 1fr; gap: 8px; align-items: start; padding: 5px 14px;
           border-bottom: 1px solid var(--line); }
 .rs-row:hover { background: var(--sel); }
@@ -1201,18 +1202,51 @@ function rsRender(st) {
   // the proposed voice can be changed (a sister for a sister): then it is applied as
   // your correction and teaches the voice; «не размечать» - several voices, noise, the TV:
   // never proposed again
-  const row = ([p, i]) => `<div class="rs-row" data-row="${i}"><input type="checkbox" data-i="${i}" checked>
+  // nothing is ticked by default (2026-12-09: a long list was applied wholesale by a
+  // careless click); a row ticks itself when you change its voice, and each group has
+  // its own «выбрать все»
+  const row = ([p, i]) => `<div class="rs-row" data-row="${i}"><input type="checkbox" class="pick" data-g="${p.kind}" data-i="${i}">
       <button class="p" data-i="${i}" title="слушать">▶</button>
       <span class="t">${esc(p.ts)}</span>
       <span class="who">${p.old ? `<s>${esc(p.old)}</s> → ` : "не узнан → "}<input class="to" data-i="${i}" list="speakers" value="${esc(p.new)}"><span class="sim">${(+p.sim).toFixed(2)}</span></span>
       <span>${esc(p.text || "")} <button class="skip" data-i="${i}" title="несколько голосов, шум, телевизор - не предлагать больше">не размечать</button></span></div>`;
+  const group = (g, title, sub, rows) =>
+    `<div class="rs-group">` + (rows.length
+      ? `<label class="all" title="выбрать все"><input type="checkbox" class="all" data-g="${g}">${title}</label>` : title) +
+    ` <span class="sub">${sub}</span></div>` +
+    (rows.length ? rows.map(row).join("") : `<div class="rs-note">нет</div>`);
   list.innerHTML =
-    `<div class="rs-group">Сменить подпись <span class="sub">фразы в памяти, которые Ева подписала сама</span></div>` +
-    (retag.length ? retag.map(row).join("") : `<div class="rs-note">нет</div>`) +
-    `<div class="rs-group">Скрытые → в память <span class="sub">тогда голос не узнан, теперь узнаётся</span></div>` +
-    (heard.length ? heard.map(row).join("") : `<div class="rs-note">нет</div>`);
-  $("#rs-apply").disabled = !RS.items.length;
+    group("retag", "Сменить подпись", "фразы в памяти, которые Ева подписала сама", retag) +
+    group("heard", "Скрытые → в память", "тогда голос не узнан, теперь узнаётся", heard);
+  rsSync();
 }
+// the group boxes and the apply button follow the rows' ticks
+function rsSync() {
+  for (const all of document.querySelectorAll("#rs-list input.all")) {
+    const picks = [...document.querySelectorAll(`#rs-list input.pick[data-g="${all.dataset.g}"]`)];
+    const n = picks.filter(c => c.checked).length;
+    all.checked = picks.length > 0 && n === picks.length;
+    all.indeterminate = n > 0 && n < picks.length;
+  }
+  const n = document.querySelectorAll("#rs-list input.pick:checked").length;
+  $("#rs-apply").disabled = !n;
+  $("#rs-apply").textContent = n ? `Применить отмеченные (${n})` : "Применить отмеченные";
+}
+$("#rs-list").addEventListener("change", e => {
+  const t = e.target;
+  if (t.matches("input.all"))
+    for (const c of document.querySelectorAll(`#rs-list input.pick[data-g="${t.dataset.g}"]`)) { c.checked = t.checked; delete c.dataset.auto; }
+  else if (t.matches("input.pick")) delete t.dataset.auto;      // ticked by hand: stays as you left it
+  rsSync();
+});
+$("#rs-list").addEventListener("input", e => {
+  const t = e.target; if (!t.matches("input.to")) return;
+  const c = document.querySelector(`#rs-list input.pick[data-i="${t.dataset.i}"]`); if (!c) return;
+  const changed = t.value.trim() !== RS.items[+t.dataset.i].new;
+  if (changed && !c.checked) { c.checked = true; c.dataset.auto = "1"; }
+  else if (!changed && c.dataset.auto) { c.checked = false; delete c.dataset.auto; }   // put back: untick what we ticked
+  rsSync();
+});
 async function rsPoll() {
   try {
     const st = await api("/api/rescan");
@@ -1231,7 +1265,7 @@ $("#rs-list").addEventListener("click", async e => {
   if (sk) {
     const p = RS.items[+sk.dataset.i];
     try { await api("/api/voice-skip", { audio: p.audio }); } catch (err) { toast("Не отметилось: " + err.message); return; }
-    sk.closest(".rs-row").remove(); toast("Больше не предложу");
+    sk.closest(".rs-row").remove(); rsSync(); toast("Больше не предложу");
     return;
   }
   const b = e.target.closest("button.p"); if (!b) return;
