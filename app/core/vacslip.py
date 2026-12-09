@@ -15,8 +15,8 @@ Way out, each step checked by the lidar pose:
      one wheel up, one down - it hangs on it), then along the walls' axes, then plain turns of 60°..180° - each
      group ranked on its own map by how far it runs free at its width, away from where it was caught before;
   3. turn to the best, drive 35-45 cm; no progress - back a little, the next one;
-  4. hand it back: resume. Caught again near the same spot in this run: the zone it was given is started anew
-     without a square round that spot (its route would lead it back in), or it is resumed if no zone is known.
+  4. hand it back: the part of its zone its path has not swept yet, without a square round every spot it was
+     caught at in this run (its route would lead it back in); a whole-home run is resumed.
 Nothing worked `vacuum.slip_max` times in a run: it says it gives up and the family gets the Telegram line.
 A command from anybody ends a way out at once.
 """
@@ -374,17 +374,29 @@ def _holes(rects, spots, half=30, join=100):
 
 
 def _resume(was):
-    """Hand the robot back after manual control -> what was done. Only a paused job is resumed: from idle a plain
-    start is a new run on a new map - the dock and the fit on the plan gone (2026-12-07: after a way out it said
-    idle, «start» began a whole-home run from the carpet on map 3127, the page's map lost its plan). A zone is
-    started again instead (a zone keeps its map and finds itself on it); with none known it is sent home."""
+    """Hand the robot back after manual control -> what was done. A zone is never resumed by the firmware: after
+    manual control it starts the zone from its beginning (2026-12-09: the whole hall a second time) - the part its
+    path has not swept yet is sent instead, nothing left = home (the room queue goes on from there, vacuum.chain).
+    A whole-home run paused is resumed; from idle a plain start is a new run on a new map - the dock and the fit
+    on the plan gone (2026-12-07: after a way out it said idle, «start» began a whole-home run from the carpet on
+    map 3127), so with no zone known it is sent home."""
+    from core import vacmap
     vac, st = _vac(), _status()
+    if was == "cleaning" and _st["zone"]:
+        z = _holes(_st["zone"], [t["at"] for t in _st["traps"]]) or _st["zone"]
+        try:
+            rest = vacmap.left_rects(z, vacmap.decode(vac._call("/state/map", timeout=10))["path"])
+        except Exception as e:
+            log(f"vacuum slip: the rest of the zone: {e}")
+            rest = z
+        if rest:
+            vac._call("/capabilities/ZoneCleaningCapability", vac._zone_rects(rest))
+            return f"the rest of the zone sent ({len(rest)} of {len(z)} rects: {rest})"
+        vac._call("/capabilities/BasicControlCapability", {"action": "home"})
+        return "the zone was swept already - sent home"
     if st == "paused":
         vac._call("/capabilities/BasicControlCapability", {"action": "start"})
         return "resumed"
-    if was == "cleaning" and _st["zone"]:
-        vac._call("/capabilities/ZoneCleaningCapability", vac._zone_rects(_holes(_st["zone"], [t["at"] for t in _st["traps"]]) or _st["zone"]))
-        return f"the zone started again ({st})"
     vac._call("/capabilities/BasicControlCapability", {"action": "home"})
     return f"sent home ({st}: a plain start would make a new map)"
 
@@ -449,11 +461,7 @@ def escape(was):
             else:
                 log(f"vacuum slip: no way out found ({_st['fails']}/{SLIP_MAX}) - {_resume(was)}, it may free itself")
             return
-        if was == "cleaning" and again and _st["zone"]:
-            z = _holes(_st["zone"], [t["at"] for t in _st["traps"]]) or _st["zone"]
-            vac._call("/capabilities/ZoneCleaningCapability", vac._zone_rects(z))
-            how = "the zone started anew without the spot"
-        elif was == "cleaning":
+        if was == "cleaning":       # caught here before: _resume leaves the spot out (_holes)
             how = _resume(was)
         else:
             vac._call("/capabilities/BasicControlCapability", {"action": "home"})

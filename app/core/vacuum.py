@@ -531,12 +531,35 @@ def _job_start(jobs):
     _chain_go()
 
 
+def _next_room(jobs, st):
+    """Send the next room while the robot heads home: the firmware refuses a zone in BackToDock and Valetudo still
+    says ok (2026-12-09: «Invalid Event RE_App_ZonedClean for current state [BackToDock]», the kitchen never
+    started) - it is stopped first, and the start is checked. -> True when it cleans."""
+    for _ in range(2):
+        if st == "returning":
+            _call("/capabilities/BasicControlCapability", {"action": "stop"})
+            for _ in range(10):
+                time.sleep(1.5)
+                st = state().get("status")
+                if st != "returning":
+                    break
+        _job_start(jobs)
+        for _ in range(10):
+            time.sleep(2)
+            st = state().get("status")
+            if st in ("cleaning", "moving"):
+                return True
+        log(f"vacuum: next room {jobs[0][0]} did not start ({st})")
+    return False
+
+
 def chain():
     """Background, while rooms wait: the robot heads home when its zones are done - the next room is sent then,
     from where it is (the watch's minute poll is too slow: from the corridor it would be docked already). Docked
     after all: the next room after the reference map is back (vacmapbak.after_run). Dropped on anybody's command
-    (vacrescue.cancel), a low battery (it went to charge) or the robot standing idle / in error for long."""
-    last, stood = "cleaning", None
+    (vacrescue.cancel), a low battery (it went to charge), the robot standing idle / in error for long, or after
+    an error: a trip home then is the rescue's, not the room's end."""
+    bad, stood = False, None
     while _chain["jobs"]:
         time.sleep(2)
         left = ", ".join(n for n, _ in _chain["jobs"])
@@ -548,8 +571,10 @@ def chain():
         except Exception:
             continue
         st = s.get("status")
-        # home straight from cleaning = its zones done; from an error it is a rescue taking it home - not a room's end
-        if st in ("returning", "docked") and last in ("cleaning", "moving"):
+        if st in ("returning", "docked"):
+            if bad:
+                log(f"vacuum: rooms left undone, it went home after an error: {left}")
+                break
             if (s.get("battery") or 0) < profile.tune("vacuum.chain_battery", 30):
                 log(f"vacuum: rooms left undone, battery {s.get('battery')}%: {left}")
                 break
@@ -562,25 +587,26 @@ def chain():
                 if vacrescue._job["cmd_at"] > _chain["at"] or state().get("status") != "docked":
                     log(f"vacuum: rooms left undone, it did not stay on the dock: {left}")
                     break
+            jobs = _chain["jobs"]
             try:
-                _job_start(_chain["jobs"])
+                ok = _next_room(jobs, st)
             except Exception as e:
-                log(f"vacuum: next room {_chain['jobs'][0][0]}: {e}")
+                log(f"vacuum: next room {jobs[0][0]}: {e}")
+                ok = False
+            if not ok:
+                vacrescue._tell(f"{conf().get('name') or 'Пылесос'} не поехал убирать {left}.")
                 break
-            last, stood = "cleaning", None
+            bad, stood = False, None
             continue
-        if st == "docked":
-            # home not from its zones: a rescue took it there (or a command from outside Eva)
-            log(f"vacuum: rooms left undone, it went home from {last}: {left}")
-            break
         if st in ("idle", "error"):
+            # idle in the middle: a way out (vacslip) hands it back in seconds; error: the rescue's
+            bad = bad or st == "error"
             stood = stood or time.time()
             if time.time() - stood > 900:
                 log(f"vacuum: rooms left undone, standing {st}: {left}")
                 break
         else:
             stood = None
-        last = st
     _chain["jobs"] = []
     _chain_save()
 

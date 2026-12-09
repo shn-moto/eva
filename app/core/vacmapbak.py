@@ -154,10 +154,18 @@ def pin(name, align):
 
 
 def restore():
-    """Put the reference back and reboot the robot on its dock. -> the reference's name, or None."""
+    """Put the reference back and reboot the robot on its dock. -> the reference's name, or None. One at a time:
+    a start from the dock and after_run may both ask for it (2026-12-09) - the second waits for the first."""
+    if RESTORING[0]:
+        t0 = time.time()
+        while RESTORING[0] and time.time() - t0 < 300:
+            time.sleep(2)
+        return RESTORING[1] if len(RESTORING) > 1 else None
     RESTORING[0] = True
     try:
-        return _restore()
+        name = _restore()
+        RESTORING[1:] = [name]
+        return name
     finally:
         RESTORING[0] = False
 

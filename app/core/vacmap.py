@@ -583,6 +583,50 @@ def rects(poly_plan, align, most=5, cover=0.98, min_m2=0.2, cell_cm=5, holes=(),
     return out
 
 
+def left_rects(rects, path, swept_cm=16, cell_cm=5, most=5, min_m2=0.25, min_side_cm=30, done=0.9):
+    """Zones (robot cm) -> the rectangles of them its path has not swept yet, or [] when `done` of them is.
+    (2026-12-09: after a way out the robot resumed the hall's zone from its beginning - the firmware drops a zone's
+    progress after manual control - and went over the whole hall a second time.) `swept_cm`: half the swath its
+    brush takes round the path."""
+    if not rects:
+        return []
+    r = np.asarray(rects, float)
+    lo, hi = r[:, :2].min(0), r[:, 2:].max(0)
+    w, h = int((hi[0] - lo[0]) / cell_cm) + 1, int((hi[1] - lo[1]) / cell_cm) + 1
+    xs = lo[0] + (np.arange(w) + .5) * cell_cm
+    ys = lo[1] + (np.arange(h) + .5) * cell_cm
+    gx, gy = np.meshgrid(xs, ys)
+    inside = np.zeros(gx.shape, bool)
+    for x1, y1, x2, y2 in r:
+        inside |= (gx >= x1) & (gx < x2) & (gy >= y1) & (gy < y2)
+    swept = np.zeros(gx.shape, bool)
+    pts = np.asarray(path, float).reshape(-1, 2)
+    k = int(swept_cm / cell_cm) + 1
+    for a, b in zip(pts[:-1], pts[1:]) if len(pts) > 1 else [(pts[0], pts[0])] if len(pts) else []:
+        n = max(1, int(np.hypot(*(b - a)) / cell_cm))
+        for t in np.linspace(0, 1, n + 1):
+            x, y = a + (b - a) * t
+            j, i = int((x - lo[0]) / cell_cm), int((y - lo[1]) / cell_cm)
+            if -k <= i < h + k and -k <= j < w + k:
+                i0, i1, j0, j1 = max(0, i - k), min(h, i + k + 1), max(0, j - k), min(w, j + k + 1)
+                if i0 < i1 and j0 < j1:
+                    swept[i0:i1, j0:j1] |= (gx[i0:i1, j0:j1] - x) ** 2 + (gy[i0:i1, j0:j1] - y) ** 2 <= swept_cm ** 2
+    left = inside & ~swept
+    if not inside.sum() or left.sum() <= (1 - done) * inside.sum():
+        return []
+    out, min_cells = [], min_m2 * 1e4 / cell_cm ** 2
+    while len(out) < most:
+        area, i0, j0, i1, j1 = _largest(left)
+        if area < min_cells:
+            break
+        left[i0:i1 + 1, j0:j1 + 1] = False
+        if min(i1 - i0 + 1, j1 - j0 + 1) * cell_cm < min_side_cm:
+            continue
+        out.append([round(float(lo[0] + j0 * cell_cm)), round(float(lo[1] + i0 * cell_cm)),
+                    round(float(lo[0] + (j1 + 1) * cell_cm)), round(float(lo[1] + (i1 + 1) * cell_cm))])
+    return out
+
+
 def circle(x, y, r, n=16):
     """A round outline (plan metres) - the area round a place."""
     return [[x + r * math.cos(2 * math.pi * k / n), y + r * math.sin(2 * math.pi * k / n)] for k in range(n)]
