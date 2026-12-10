@@ -118,6 +118,10 @@ NAME_RX = re.compile(r"(ева|эва|евочка|евушка)")
 # (the ring, the call window). The segment goes on as before; its meta gets "call" for the brain.
 CALL_PAUSE = _f("call_pause", 0.35)
 CALL_MIN, CALL_MAX = _f("call_min", 0.15), _f("call_max", 1.2)      # s of voice before the pause
+# After the call the request may come later (user, 2026-12-10: "it knew the call - the wait may be longer"):
+# the phrase is held open CALL_HOLD s of silence instead of 1.1, so «Ева … переключи аватар» comes as one
+# phrase with her name in front. The request's own end is cut as before - no added delay.
+CALL_HOLD = _f("call_hold", 5.0)
 CALL_RX = re.compile(r"^\W*(?:эй\W+|слушай\W+)?(?:ева\w{0,3}|эва\w{0,2}|евочка|евушка)\W*$")
 TV = {"on": False, "at": 0.0}
 
@@ -317,7 +321,7 @@ class Ear:
         self.sent = 0
         self.nchunk = 0                       # chunks seen: the spotter's clock
         self.spot_busy, self.spot_at, self.cut_at, self.name_tail = False, 0.0, None, False
-        self.call_checked, self.call = False, False
+        self.call_checked, self.call, self.call_voiced = False, False, 0.0
         hear.STATION.clock(time.time())      # one clock now: the hub's
 
     # -- out --
@@ -554,10 +558,12 @@ class Ear:
                 self.spot(now)
             voiced = (len(self.seg) - self.n_pre) * CHUNK / SR - self.silence
             if not self.call_checked and not her_now and self.silence >= CALL_PAUSE and CALL_MIN <= voiced <= CALL_MAX:
-                self.call_checked = True
+                self.call_checked, self.call_voiced = True, voiced
                 threading.Thread(target=self._call, args=(np.concatenate(self.seg), np.concatenate(self.seg_raw), TV["on"]),
                                  daemon=True).start()
             end_silence = END_SILENCE_SHORT if voiced < SHORT_HEAD and not play_now else END_SILENCE
+            if self.call and voiced <= self.call_voiced + 0.1:
+                end_silence = CALL_HOLD                  # only the name so far: the request is awaited
             paused = self.silence >= end_silence
             tv = TV["on"] and not self.name_tail
             if paused or dur >= MAX_SPEECH or (dur >= SOFT_MAX and self.silence >= DIP) or (tv and dur >= TV_MAX)                     or (self.name_tail and (dur >= NAME_TAIL_MAX or self.silence >= NAME_END_SILENCE)):
