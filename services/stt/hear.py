@@ -296,12 +296,15 @@ def sources(blocks, db=None):
     return sorted(((_cmean(g), len(g)) for g in groups), key=lambda g: -g[1])
 
 
-def muted_by_dirs(blocks, db=None, whole_az=None):
+def muted_by_dirs(blocks, db=None):
     """-> {"place", "why", "sources"} when every source of the sound is a muted place, else None.
-    No source of CLUSTER_MIN blocks (a short piece): the whole angle decides, as before."""
+    No source of CLUSTER_MIN blocks: the direction is not known and nothing is dropped (2026-12-10).
+    The whole angle decided before - one search over a nearly flat curve: a girl at the table behind
+    the partition, 146° in her blocks, came out 170° whole and her short pieces went as the toilet's
+    (171 such drops in 3 days; the TV's pieces with no source were 33 of ~2100)."""
     big = [(a, n) for a, n in sources(blocks, db) if n >= CLUSTER_MIN]
     if not big:
-        return muted_place(whole_az)
+        return None
     hits = [muted_place(a) for a, _ in big]
     if not all(hits):
         return None
@@ -319,7 +322,7 @@ def muted_by_sound(mics, dur):
     if fr is None or len(fr[0]) < 2:
         return None
     d = st.dir_summary(fr, dur)
-    return muted_by_dirs(d["blocks"], d.get("block_db"), d.get("az"))
+    return muted_by_dirs(d["blocks"], d.get("block_db"))
 
 
 def mark_muted(audio, muted):
@@ -774,7 +777,7 @@ class Hearing:
         window = bool(meta.get("window"))
         meta.update(text=text, raw=raw, voice=None if window else v)
         az = (meta.get("doa") or {}).get("az")
-        muted = None if window else muted_by_dirs(*meta["_blocks"], whole_az=az) if meta.get("_blocks") \
+        muted = None if window else muted_by_dirs(*meta["_blocks"]) if meta.get("_blocks") \
             else muted_place(az)
         if muted:
             meta["muted"] = muted

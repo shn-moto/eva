@@ -391,6 +391,43 @@ def in_words(fr, letters, before=0.25, after=0.3):
     return (X[sel], t[sel], pairs) if sel.sum() >= 8 else fr
 
 
+# The phrase's angle is the mean of its 0.5 s blocks (the radar's points), not one more search over all
+# the frames pooled (2026-12-10 13:38): a quiet voice behind a partition gives a nearly flat curve (144°
+# 0.032, 160-176° 0.035), the pooled sum's top slid onto the loudest syllables' plateau - 170°, the
+# muted toilet - while both blocks said 146°, where the girl sat. A block this far under the phrase's
+# median is the room in a pause and does not count (hear.QUIET_DB). The mean is of the main group of
+# points, not of all: the array's mirror lobe puts a block now and then ~190° off (134° and 340° in one
+# word), and the mean of the two pointed at 57°, where nobody was.
+QUIET_BLOCK_DB = 10.0
+BLOCK_GAP = 25.0                            # degrees between two neighbours of a group (hear.CLUSTER_GAP)
+
+
+def blocks_angle(blocks, db):
+    """-> the circular mean (degrees) of the biggest group of the blocks' angles (ties: the louder
+    group), the quiet blocks left out; None without any."""
+    pts = [(float(b[1]) % 360, db[k] if k < len(db) else None) for k, b in enumerate(blocks) if b[1] is not None]
+    lv = [d for _, d in pts if d is not None]
+    if lv:
+        med = float(np.median(lv))
+        pts = [(a, d) for a, d in pts if d is None or d >= med - QUIET_BLOCK_DB]
+    if not pts:
+        return None
+    pts.sort()
+    s = [a for a, _ in pts]
+    gaps = [((s[(i + 1) % len(s)] - s[i]) % 360, i) for i in range(len(s))]
+    start = max(gaps)[1] + 1 if len(s) > 1 else 0         # a group never straddles the widest gap
+    order = pts[start:] + pts[:start]
+    groups = [[order[0]]]
+    for p in order[1:]:
+        if (p[0] - groups[-1][-1][0]) % 360 > BLOCK_GAP:
+            groups.append([p])
+        else:
+            groups[-1].append(p)
+    g = max(groups, key=lambda g: (len(g), sum(10 ** ((d if d is not None else 0) / 10) for _, d in g)))
+    r = np.radians([a for a, _ in g])
+    return round(float(np.degrees(np.arctan2(np.sin(r).sum(), np.cos(r).sum()))) % 360, 1)
+
+
 def dir_summary(fr, length_s):
     """For the clip's json and the admin's radar: the phrase's angle and one per 0.5 s."""
     X, t, pairs = fr
@@ -406,8 +443,10 @@ def dir_summary(fr, length_s):
         # TV came from 330° where it was 45° in its words, 2026-12-05 box 13:00) - hear.sources drops it
         db.append(round(float(10 * np.log10(E[sel].mean() + 1e-20)), 1) if sel.sum() else None)
         b += DOA_BLOCK
-    return {"az": whole[0] if whole else None, "strength": whole[1] if whole else None, "blocks": blocks,
-            "block_db": db}
+    az = blocks_angle(blocks, db)
+    if az is None and whole:
+        az = whole[0]                       # too short for a block of its own: the pooled frames
+    return {"az": az, "strength": whole[1] if whole else None, "blocks": blocks, "block_db": db}
 
 
 # the raw mics of a phrase wait here for its /stt (same X-Phrase id)
@@ -453,9 +492,11 @@ def _doa_work(raw):
     out = doa(m) or {}
     fr = frames(m) if out else None
     if fr is not None and len(fr[0]) >= 2:
-        a = angle(fr[0], fr[2])
-        if a:
-            out["az"], out["az_strength"] = a
+        # the same angle as the clip's json (the blocks' mean, dir_summary): the glue's "N° apart" and
+        # the radar must not disagree about one voice
+        d = dir_summary(fr, len(m) / 16000)
+        if d["az"] is not None:
+            out["az"], out["az_strength"] = d["az"], d["strength"]
     return out
 
 
