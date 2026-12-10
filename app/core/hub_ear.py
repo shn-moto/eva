@@ -70,9 +70,14 @@ def listen(on_phrase):
                         from core import listeners
                         listeners.emotion(ev)
                     elif kind == "name":
-                        # her name over a video on the TV, whoever said it: the TV's sound down first
-                        import library
-                        library.tv_duck()
+                        if ev.get("call"):
+                            # her name alone and a pause (ear_stream CALL_PAUSE): she was called - the ring now
+                            import dialog
+                            dialog.called_by_ear(ev)
+                        if ev.get("tv", True):
+                            # her name over a video on the TV, whoever said it: the TV's sound down first
+                            import library
+                            library.tv_duck()
                     elif kind == "hearing":
                         STATE.update(on=bool(ev.get("on")), at=time.time())
                     elif kind == "ui":

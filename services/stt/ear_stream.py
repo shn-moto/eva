@@ -110,6 +110,15 @@ NAME_END_SILENCE = _f("name_end_silence", 0.5)
 # glued with the next was recognised again for 7 s, and his «ева стоп» waited behind it - 9 s (13:12:58)
 TV_MAX = _f("tv_max", 8.0)
 NAME_RX = re.compile(r"(ева|эва|евочка|евушка)")
+# Her name alone, then a pause, then the request - the habit from the old assistant: say the name, wait
+# for the ring, then speak (user, 2026-12-10). The phrase ends only after END_SILENCE_SHORT (1.1 s) and
+# its STT, so the ring lit ~1.5 s late, or never when the lone «Ева» was lost (2026-12-09 23:33). A short
+# voiced head followed by CALL_PAUSE of silence is read at once (~35 ms, the raw mics too: the canceller
+# made «я его» of «ева»); her name alone -> a "name" event with call=true, the brain decides it is a call
+# (the ring, the call window). The segment goes on as before; its meta gets "call" for the brain.
+CALL_PAUSE = _f("call_pause", 0.35)
+CALL_MIN, CALL_MAX = _f("call_min", 0.15), _f("call_max", 1.2)      # s of voice before the pause
+CALL_RX = re.compile(r"^\W*(?:эй\W+|слушай\W+)?(?:ева\w{0,3}|эва\w{0,2}|евочка|евушка)\W*$")
 TV = {"on": False, "at": 0.0}
 
 
@@ -308,6 +317,7 @@ class Ear:
         self.sent = 0
         self.nchunk = 0                       # chunks seen: the spotter's clock
         self.spot_busy, self.spot_at, self.cut_at, self.name_tail = False, 0.0, None, False
+        self.call_checked, self.call = False, False
         hear.STATION.clock(time.time())      # one clock now: the hub's
 
     # -- out --
@@ -396,6 +406,19 @@ class Ear:
             log(f"spot: {e!r}")
         finally:
             self.spot_busy = False
+
+    def _call(self, seg, raw, tv):
+        """A short head and a pause: her name alone? -> the brain is told at once (CALL_PAUSE)."""
+        try:
+            for x in (seg, raw.mean(axis=1)):
+                text = hear.S().decode((x / (float(np.abs(x).max()) or 1.0) * 0.9).astype(np.float32))[0]
+                if CALL_RX.match(text.lower().replace("ё", "е")):
+                    self.call = True
+                    hear.EVENTS.publish({"type": "name", "source": "station", "call": True, "tv": tv, "text": text})
+                    log(f"called at the pause: {text!r}")
+                    return
+        except Exception as e:
+            log(f"call: {e!r}")
 
     def tv_cut(self, cut_n, now):
         """Her name was heard at chunk cut_n: the phrase before it goes now (the TV's), his words
@@ -497,6 +520,7 @@ class Ear:
             self.pre.append((e, her_now, en_in, en_out, raw_f))
             if p > START_P:
                 self.speaking, self.silence = True, 0.0
+                self.call_checked, self.call = False, False
                 self.seg = [c for c, *_ in self.pre]
                 self.seg_ref = [(r, i, o) for _, r, i, o, _ in self.pre]
                 self.seg_raw = [m for *_, m in self.pre]
@@ -529,6 +553,10 @@ class Ear:
             if TV["on"] and not her_now and not music and not self.name_tail and not self.spot_busy                     and dur >= 1.0 and now - self.spot_at >= SPOT_EVERY:
                 self.spot(now)
             voiced = (len(self.seg) - self.n_pre) * CHUNK / SR - self.silence
+            if not self.call_checked and not her_now and self.silence >= CALL_PAUSE and CALL_MIN <= voiced <= CALL_MAX:
+                self.call_checked = True
+                threading.Thread(target=self._call, args=(np.concatenate(self.seg), np.concatenate(self.seg_raw), TV["on"]),
+                                 daemon=True).start()
             end_silence = END_SILENCE_SHORT if voiced < SHORT_HEAD and not play_now else END_SILENCE
             paused = self.silence >= end_silence
             tv = TV["on"] and not self.name_tail
@@ -542,6 +570,7 @@ class Ear:
                 meta = {"dur": round(speech, 2), "start": self.t_start, "speech_start": self.t_speech, "end": now,
                         "playback": round(playback, 3), "residual": round(residual, 3), "chained": not paused,
                         "music": bool(self.flags & 1) or None,      # hear.py recognises the raw mics too
+                        "call": self.call or None,                  # her name alone was read at its pause (_call)
                         # cut from the linear canceller (music, not her voice) or from AEC3's output
                         "src": "lin" if self.flags & 1 and not self.flags & 2 and self.front.lin is not None else "aec3"}
                 if name_tail:

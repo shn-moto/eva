@@ -723,6 +723,15 @@ def voice_paid_switch(on, person, text, item, sim=None):
     return True
 
 
+def called_by_ear(ev):
+    """Her name alone, then a pause: the ear read it before the phrase ended (ear_stream CALL_PAUSE). The
+    user says «Ева», waits for the ring, then speaks (the old assistant's habit, 2026-12-10): the ring
+    lit only once the lone name came back as a phrase, ~1.5 s later, or never when it was lost."""
+    state["called_until"] = time.time() + CALL_WINDOW
+    log(f"called at the pause: {ev.get('text')!r}")
+    ui({"type": "hear", "state": "called", "text": ev.get("text") or "Ева"})
+
+
 def on_phrase(item):
     text = item.get("text", "").strip()
     raw = (item.get("raw_text") or "").strip()
@@ -810,7 +819,7 @@ def on_phrase(item):
         _remember_command(text, item)
         return
     named = bool(NAME.search(text))
-    maybe_named = named or bool(MAYBE_NAME.search(text))
+    maybe_named = named or bool(MAYBE_NAME.search(text)) or bool(item.get("call"))
     if maybe_named and re.search(r"\b(еву|евы|евой|еве)\b", text, re.I) and not named:
         maybe_named = False            # her name in an oblique case only: talk about her
     t_speech = item.get("speech_start") or item.get("start") or time.time()
@@ -872,6 +881,11 @@ def on_phrase(item):
         far = (item.get("speaker") or {}).get("nearest")
         log(f"voice: {label} ({sim}" + (f", +{lead}" if lead is not None else "")
             + (f", nearest {far['label']} {far['sim']} +{far.get('lead', 0)} - no guess" if far and not known else "") + ")")
+    if item.get("call") and len(words) <= 2 and not CALL_ONLY.match(" ".join(words)):
+        # the very piece the ear read as her name alone (called_by_ear), mangled here («его»): still the call,
+        # never a request of two words to Claude
+        log(f"the call, as recognised: {text!r}")
+        words = ["ева"]
     if introduction(text, item, label, sim, known, person):
         return
     if CALL_ONLY.match(" ".join(words)):
