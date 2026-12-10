@@ -74,6 +74,8 @@ class Null:
         if W.shape != self.W.shape or info.get("places") != [n for n, _ in places] \
                 or info.get("az") != [round(a) for _, a in places]:
             return False
+        if (info.get("speech_db") or 0) < SPEECH_MIN_DB:
+            return False                    # saved before the speech check: made again, then judged
         self.W, self.info = W, info
         log(f"weights loaded: {info}")
         return True
