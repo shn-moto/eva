@@ -28,6 +28,8 @@ must not keep a camera "busy" forever.
     GET /presence?minutes=10     who was seen where (from the database)
     GET /journal?hours=2         events of a period with who was recognised (camera=, person=, since=, until=)
     GET /probe?url=              one frame from a URL (the admin page's «Проверить»)
+    GET /control/<id>            a Xiaomi camera's own controls (miio_cam.py): sleep, light, night mode
+    POST /control/<id>           {"what": "move", "value": "left"} | sleep / light / flip true|false | night auto|off|on
     GET /log/<id>                a camera's health log (reconnects, stalls, lag, photolib errors)
     GET /events                  SSE: motion (an event opens) / active (still moving, every 10 s) / face / end
 
@@ -53,8 +55,10 @@ os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|fflag
 import cv2
 import numpy as np
 import psycopg
-from fastapi import FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import Response
+
+import miio_cam
 
 EYES_DIR = os.environ.get("EYES_DIR", "/eyes")
 CONF = os.path.join(EYES_DIR, "eyes.json")
@@ -799,8 +803,42 @@ def cameras():
             out.append({"id": x.get("id"), "name": x.get("name") or x.get("id"), "online": False, "off": True,
                         "health": {"level": "off", "why": "выключена"},
                         "error": "выключена", "watching": False, "faces_enabled": False, "faces": []})
+    ctl = {x.get("id"): miio_cam.for_camera(EYES_DIR, x) is not None for x in c.get("cameras", [])}
+    for x in out:                                  # the page shows the arrows only where they work
+        x["control"] = ctl.get(x["id"], False)
     return {"cameras": out, "motion_on": c.get("motion_on", True) is not False,
             "faces_on": c.get("faces_on", True) is not False}
+
+
+def _ctl_dev(cid):
+    cam = next((x for x in (conf() or {}).get("cameras", []) if x.get("id") == cid), None)
+    dev = miio_cam.for_camera(EYES_DIR, cam) if cam else None
+    if not dev:
+        raise HTTPException(404, "у этой камеры нет управления")
+    return dev
+
+
+@app.get("/control/{cid}")
+def control_get(cid: str):
+    dev = _ctl_dev(cid)
+    try:
+        return miio_cam.status(dev)
+    except miio_cam.MiioError as e:
+        raise HTTPException(502, f"камера не отвечает: {e}")
+
+
+@app.post("/control/{cid}")
+def control_post(cid: str, body: dict = Body(...)):
+    """One control of the camera itself (it moves / sleeps), then its state."""
+    dev = _ctl_dev(cid)
+    try:
+        miio_cam.act(dev, str(body.get("what", "")), body.get("value"))
+        log(f"{cid}: control {body.get('what')} {body.get('value')}")
+        if body.get("what") == "move":
+            return {"ok": True}
+        return miio_cam.status(dev)
+    except miio_cam.MiioError as e:
+        raise HTTPException(502, f"камера не выполнила: {e}")
 
 
 @app.get("/log/{cid}")

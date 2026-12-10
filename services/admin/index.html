@@ -363,6 +363,16 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 .ey-cam .live .bin { right: 44px; font-size: 14px; padding: 6px 7px; }
 .ey-cam .live .bin:hover { background: rgba(179,64,46,.9); }
 .ey-cam .live.big .bin { display: none; }
+/* a Xiaomi camera's own motor (miio_cam.py): arrows over the picture, also in the full-window view */
+.ey-cam .live .ptz { position: absolute; right: 8px; bottom: 8px; display: grid; grid-template-columns: repeat(3, 30px);
+  grid-template-rows: repeat(3, 30px); gap: 2px; }
+.ey-cam .live .ptz[hidden] { display: none; }
+.ey-cam .live .ptz button { border: 0; border-radius: 6px; background: rgba(0,0,0,.5); color: #fff; font-size: 14px; cursor: pointer; padding: 0; }
+.ey-cam .live .ptz button:hover { background: rgba(0,0,0,.8); }
+.ey-cam .live .ptz button:disabled { opacity: .4; cursor: wait; }
+.ey-cam .live.big .ptz { grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(3, 44px); right: 20px; bottom: 20px; }
+.ey-cam .live.big .ptz button { font-size: 20px; }
+.ey-cam .ctl[hidden] { display: none; }
 .ey-cam .live img { cursor: zoom-in; }
 .ey-cam .live.big { position: fixed; inset: 0; z-index: 62; aspect-ratio: auto; }
 .ey-cam .live.big img { cursor: zoom-out; }
@@ -1954,7 +1964,9 @@ function eyRender() {
   $("#ey-cams").innerHTML = EY.cams.map((c, i) => {
     const s = eyStatus(c.id);
     return `<div class="ey-cam" data-i="${i}">
-      <div class="live"><img data-id="${esc(c.id)}" alt="" title="Развернуть на всё окно (Esc — назад)"><span class="st ${s.cls}">${esc(s.txt)}</span><button class="bin" title="Удалить камеру">🗑</button><button class="max" title="Развернуть на всё окно (Esc — назад)">⤢</button></div>
+      <div class="live"><img data-id="${esc(c.id)}" alt="" title="Развернуть на всё окно (Esc — назад)"><span class="st ${s.cls}">${esc(s.txt)}</span><div class="ptz" hidden><span></span><button data-m="up" title="Повернуть камеру вверх">▲</button><span></span>
+        <button data-m="left" title="Повернуть камеру влево">◀</button><span></span><button data-m="right" title="Повернуть камеру вправо">▶</button>
+        <span></span><button data-m="down" title="Повернуть камеру вниз">▼</button><span></span></div><button class="bin" title="Удалить камеру">🗑</button><button class="max" title="Развернуть на всё окно (Esc — назад)">⤢</button></div>
       <div class="hb" title="Здоровье камеры — нажми, чтобы открыть журнал сбоев"><i></i><span></span></div>
       <div class="form">
         <span>Название</span><input type="text" data-k="name" value="${esc(c.name)}" placeholder="кабинет, детская, зал">
@@ -1965,6 +1977,11 @@ function eyRender() {
         <span></span><span><label class="tog" title="Подключаться к камере (картинка)"><input type="checkbox" data-k="on" ${c.on !== false ? "checked" : ""}> камера</label>
           <label class="tog" title="Следить за движением: события, журнал, сценарии"><input type="checkbox" data-k="watch" ${c.watch !== false ? "checked" : ""}> движение</label>
           <label class="tog" title="Искать и узнавать лица"><input type="checkbox" data-k="faces" ${c.faces !== false ? "checked" : ""}> лица</label></span>
+        <span class="ctl" hidden>Сама камера</span><span class="ctl" hidden>
+          <label class="tog" title="Камера уходит в сон: объектив прячется, картинки нет"><input type="checkbox" data-c="sleep"> сон</label>
+          <label class="tog" title="Индикатор на корпусе камеры"><input type="checkbox" data-c="light"> индикатор</label>
+          <label class="tog" title="Ночной режим (ИК-подсветка)">ночь <select data-c="night"><option value="auto">авто</option><option value="on">вкл</option><option value="off">выкл</option></select></label>
+          <span class="help" data-cr></span></span>
         <span></span><span><button class="btn sm" data-a="probe">Проверить</button>
           <span class="help" data-r>${c.saved ? "" : "не сохранена — впиши адрес"}</span></span>
       </div></div>`;
@@ -1985,6 +2002,32 @@ function eyRender() {
     };
     const live = el.querySelector(".live");
     live.querySelector("img").onclick = live.querySelector(".max").onclick = () => eyMax(live);
+    // the camera's own controls (eyes /control): the arrows turn it a step, the switches act at once
+    const cr = el.querySelector("[data-cr]");
+    const ctlShow = st => {
+      el.querySelector("[data-c=sleep]").checked = !!st.sleep; el.querySelector("[data-c=light]").checked = !!st.light;
+      el.querySelector("[data-c=night]").value = st.night || "auto";
+    };
+    const ctl = async (what, value) => {
+      cr.textContent = "…";
+      try {
+        const st = await fetch(`/api/eyes/control/${encodeURIComponent(c.id)}`, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ what, value }) }).then(async r => { const j = await r.json(); if (!r.ok) throw new Error(j.detail || r.status); return j; });
+        if (what !== "move") ctlShow(st);
+        cr.textContent = "";
+      } catch (e) { cr.textContent = "не вышло: " + e.message; }
+    };
+    live.querySelectorAll(".ptz button").forEach(b => b.onclick = async ev => {
+      ev.stopPropagation();
+      live.querySelectorAll(".ptz button").forEach(x => x.disabled = true);
+      await ctl("move", b.dataset.m);
+      setTimeout(() => live.querySelectorAll(".ptz button").forEach(x => x.disabled = false), 600);
+    });
+    el.querySelectorAll("[data-c]").forEach(inp => inp.onchange = () => ctl(inp.dataset.c, inp.type === "checkbox" ? inp.checked : inp.value));
+    el.ctlLoad = async () => {
+      el.querySelectorAll(".ctl").forEach(x => x.hidden = false); live.querySelector(".ptz").hidden = false;
+      try { ctlShow(await api(`/api/eyes/control/${encodeURIComponent(c.id)}`)); } catch (e) { cr.textContent = "камера не отвечает: " + e.message; }
+    };
     live.querySelector(".bin").onclick = async () => {
       if (!confirm(`Удалить камеру «${c.name || c.id}»? Журнал её событий останется.`)) return;
       const keep = EY.cams;
@@ -2022,6 +2065,7 @@ function eyStates() {
     const hb = el.querySelector(".hb"); hb.className = "hb " + h.level; hb.querySelector("span").textContent = h.why;
     hb.onclick = () => eyHealthLog(c);
     el.querySelector("[data-now]").textContent = live && live.online ? `сейчас ${(live.motion * 100).toFixed(1)}%` : "";
+    if (live && live.control && !el.dataset.ctl && el.ctlLoad) { el.dataset.ctl = "1"; el.ctlLoad(); }
   });
   $("#ey-hidden").textContent = hidden ? `скрыто: ${hidden}` : "";
 }

@@ -1611,6 +1611,29 @@ def eyes_live(path: str, request: Request):
         return JSONResponse({"detail": f"глаза не отвечают: {e}"}, status_code=502)
 
 
+@app.get("/api/eyes/control/{cid}")
+@app.post("/api/eyes/control/{cid}")
+async def eyes_control(cid: str, request: Request):
+    """A Xiaomi camera's own controls through the eyes service: turn it, sleep, night mode, light (2026-12-10)."""
+    import urllib.error
+    import urllib.request
+    if not CAM_ID.match(cid):
+        raise HTTPException(404, "not found")
+    data = await request.body() if request.method == "POST" else None
+    req = urllib.request.Request(f"{EYES_URL}/control/{cid}", data=data or None, method=request.method,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return JSONResponse(json.loads(r.read() or b"{}"))
+    except urllib.error.HTTPError as e:
+        try:
+            return JSONResponse(json.loads(e.read()), status_code=e.code)
+        except ValueError:
+            return JSONResponse({"detail": f"глаза: {e.code}"}, status_code=e.code)
+    except Exception as e:
+        return JSONResponse({"detail": f"глаза не отвечают: {e}"}, status_code=502)
+
+
 def _eyes_rows(q, args=()):
     try:
         with db() as c:
