@@ -447,7 +447,9 @@ class Eye(threading.Thread):
         img = decode(fr[1], fr[2]).copy()
         if boxes:
             t = time.time()
-            if self.mbox and t - self.last_motion < 2:
+            # with tracking off the motion is still measured for the faces' gate, but it is not shown:
+            # «движение» unticked and the orange box still followed the room (2026-12-10)
+            if self.mbox and t - self.last_motion < 2 and self.watching():
                 x1, y1, x2, y2 = self.mbox
                 cv2.rectangle(img, (x1, y1), (x2, y2), (0, 200, 255), 2)
             if t - self.faces_ts < 3:
