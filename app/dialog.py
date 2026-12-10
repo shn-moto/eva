@@ -725,6 +725,14 @@ def voice_paid_switch(on, person, text, item, sim=None):
 
 def on_phrase(item):
     text = item.get("text", "").strip()
+    raw = (item.get("raw_text") or "").strip()
+    if item.get("raw_name") and raw and NAME.search(raw) and not MAYBE_NAME.search(text) \
+            and not music.PLAYER.active():
+        # the canceller bit her name, the raw mics kept it: «я его переключи на символьное лицо» was
+        # «ева переключи…» there (2026-12-09 23:32, hear.py RAW_HEAD); over music the rule below decides
+        log(f"her name on the raw mics only: {text!r} -> {raw!r}")
+        text = raw
+        item = dict(item, text=raw)
     if len(text) < 2:
         return
     snd = item.get("sound") or {}

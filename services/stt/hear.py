@@ -36,6 +36,18 @@ REL_LEAD, REL_MIN = 0.05, 0.4     # a voice cut believed: each part prefers its 
 RELATIVE = os.environ.get("EVA_HEAR_RELATIVE") == "1"
 GLUE_MAX = 30.0                   # s: a held piece and its rest glued at most this long
 SHOW_PLAYBACK = 0.3               # heard over her voice / the music: not shown under the face
+# Her name read off the raw mics too (2026-12-10): the canceller's noise suppression bit the start of
+# «Ева, переключи на символьное лицо» into «я его переключи…» and it was "not for Eva" (2026-12-09 23:32);
+# the raw mics of the same clip read «ева переключи…». Only when the canceller's text has no name:
+# a 2 s head costs ~35 ms on the GPU and found no name in 350 family phrases that had none (4 days).
+# The whole raw phrase is read only when its head has the name; the brain takes it then (dialog.py).
+RAW_HEAD = 2.0
+NAME_IN = re.compile(r"\b(?:ева|эва|евочка|евушка)\b")
+# The skip before the STT (muted_by_sound) is for the TV's long pieces that held the recogniser 4-7 s.
+# A short one costs ~35 ms: it is recognised, so her name in it can still pass (deliver / the brain) -
+# «Ева» alone, a pause, then «включи символьное лицо» came without the name twice (2026-12-09 23:33,
+# the TV had just turned on; the skip leaves no trace, so not proven - dropped() keeps one now).
+SKIP_MIN = 2.0
 
 
 def S():
@@ -50,6 +62,23 @@ def V():
 
 def log(*a):
     print(time.strftime("%H:%M:%S"), "hear:", *a, flush=True)
+
+
+def dropped(why, meta, **kw):
+    """A piece thrown away before the STT, kept in <log>/<day>/dropped.jsonl: the container's own log
+    is gone with the next deploy, and a lost «Ева» could not be traced a day later (2026-12-10)."""
+    d = S().LOG_DIR
+    if not d:
+        return
+    try:
+        day = os.path.join(d, time.strftime("%Y-%m-%d"))
+        os.makedirs(day, exist_ok=True)
+        rec = {"t": round(time.time(), 3), "why": why, "seq": meta.get("seq"), "dur": meta.get("dur"),
+               "start": meta.get("speech_start") or meta.get("start"), "end": meta.get("end"), **kw}
+        with open(os.path.join(day, "dropped.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as e:
+        log("dropped not kept:", e)
 
 
 # ---- names in the text (the brain sends the household's fixes: its profile is private) ----
@@ -627,11 +656,13 @@ class Hearing:
             speech, playback, residual = meta.get("dur", 0), meta.get("playback", 0), meta.get("residual", 1.0)
             if speech < MIN_SPEECH:
                 log(f"#{meta.get('seq')} click {speech:.2f}s")
+                dropped("click", meta)
                 self.release()
                 self.ui("none")
                 return
             if playback > ECHO_PLAYBACK and residual is not None and residual < ECHO_RESIDUAL:
                 log(f"echo dropped: {speech:.1f}s, residual {residual:.3f}")
+                dropped("echo", meta, playback=playback, residual=residual)
                 self.release()
                 self.ui("none")
                 return
@@ -659,11 +690,12 @@ class Hearing:
 
     def recognise(self, seg, mics, meta, t):
         st = S()
-        if mics is not None and not meta.get("window") and not meta.get("record") and not meta.get("name_tail")                 and abs(len(mics) - len(seg)) <= 0.2 * SR:
+        if mics is not None and not meta.get("window") and not meta.get("record") and not meta.get("name_tail")                 and abs(len(mics) - len(seg)) <= 0.2 * SR and len(seg) >= SKIP_MIN * SR:
             mu = muted_by_sound(mics, len(seg) / SR)
             if mu:
                 log(f"#{meta.get('seq')} {meta.get('dur', 0):.1f}s all from {mu['place'] or 'outside'} "
                     f"(sources {mu.get('sources')}): skipped, not recognised")
+                dropped("muted", meta, place=mu.get("place"), sources=mu.get("sources"))
                 self.ui("none")
                 return
         peak = float(np.abs(seg).max()) or 1.0
@@ -693,6 +725,18 @@ class Hearing:
             meta["raw_text"] = st.decode((raw / rp * 0.9).astype(np.float32))[0]
             log(f"#{meta.get('seq')} over music: {text!r} / raw mics {meta['raw_text']!r} "
                 f"({int(1000 * (time.time() - t_raw))} ms)")
+        elif mics is not None and not meta.get("window") and not record and len(mics) >= SR // 2 \
+                and not NAME_IN.search(fix(text)):
+            t_raw = time.time()
+            raw = mics.astype(np.float32).mean(axis=1)
+            head = raw[:int(RAW_HEAD * SR)]
+            h = st.decode((head / (float(np.abs(head).max()) or 1.0) * 0.9).astype(np.float32))[0]
+            if NAME_IN.search(fix(h)):
+                whole = h if len(raw) <= len(head) else \
+                    st.decode((raw / (float(np.abs(raw).max()) or 1.0) * 0.9).astype(np.float32))[0]
+                meta["raw_text"], meta["raw_name"] = whole, True
+                log(f"#{meta.get('seq')} her name on the raw mics only: {text!r} / {whole!r} "
+                    f"({int(1000 * (time.time() - t_raw))} ms)")
         out = st._place_and_split(norm, text, letters, mics if not meta.get("window") else None, split)
         if (out.get("doa") or {}).get("az") is not None and meta.get("doa"):
             # the place is judged by the direction while the words sound - the one kept in the clip's
@@ -764,7 +808,8 @@ class Hearing:
                                        + (f" {p['az']:.0f}°" if p.get("az") is not None else "") + f": {p['text']!r}"
                                        for p in parts))
             for k, p in enumerate(parts):
-                m_ = dict(meta, start=meta["start"] + p["from"], speech_start=meta["start"] + p["from"],
+                m_ = dict({k_: v_ for k_, v_ in meta.items() if not (meta.get("raw_name") and k_ == "raw_text")},
+                          start=meta["start"] + p["from"], speech_start=meta["start"] + p["from"],
                           end=meta["start"] + p["to"], dur=round(p["to"] - p["from"], 2), split=k + 1,
                           audio_span=[p["from"], p["to"] if k < len(parts) - 1 else None])
                 if p.get("lags"):
