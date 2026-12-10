@@ -25,6 +25,9 @@ costs nothing:
                  "log"       - only the log line
      "text", "to", "cooldown": s between two firings,
      "per_person": true - the pause is each voice's own (core/fired.py); "daily": true - once a day
+     "media_quiet": true (absent = true) - no phrase counts while her music or a film / video on the
+                 TV plays (user, 2026-12-10: «злость в 3 из 5 фраз» of a film's actors played a calming
+                 song over the film, the swearing one told the film off twice); false - listens then too
      "emotion":  a run of an emotion instead of one phrase (absent/null - a phrase listener):
                  {"label": "angry"|"sad"|"positive"|"neutral",
                   "window":    s looked back (300),
@@ -119,29 +122,30 @@ def save(items):
     os.replace(tmp, FILE)
 
 
-def feed(item, name, known, child, label=None, near=None, kid=False):
+def feed(item, name, known, child, label=None, near=None, kid=False, media=False):
     """Every logged phrase comes here (dialog.on_phrase); checked in a thread of
     its own so that the dialog never waits for a listener. `child`: the phrase is a child's;
-    `kid`: a child's voice is in its sound (PANNs) - a child near, whoever said the phrase."""
+    `kid`: a child's voice is in its sound (PANNs) - a child near, whoever said the phrase;
+    `media`: her music or a film on the TV was playing (listeners with media_quiet skip it)."""
     if item.get("heard_at") and item.get("speaker"):
         _voice_of[item["heard_at"]] = voice_text(item["speaker"])
         while len(_voice_of) > 300:
             _voice_of.popitem(last=False)
     try:
         _q.put_nowait(("p", item.get("heard_at") or time.time(), item.get("text", "").strip(), name, known, child, label, near,
-                       (item.get("audio") or "").split("#")[0] or None, kid))
+                       (item.get("audio") or "").split("#")[0] or None, kid, media))
     except queue.Full:
         pass
 
 
-def claims(text, name, known, child, label=None, near=None):
+def claims(text, name, known, child, label=None, near=None, media=False):
     """Will a music listener act on this phrase by its words alone (no model question, no emotion,
     no children check)? Then the dialog leaves it: the listener plays the track, Claude is not paid
     for the same words (2026-11-27 17:51: «включи сборку» played and also went to Sonnet)."""
     for x in load():
         if (x.get("enabled") and x.get("action") == "music" and x.get("_re") is not None and not x.get("emotion")
                 and not (x.get("prompt") or "").strip() and not x.get("children_within")
-                and _whose(x, text.strip(), name, known, child, label, near)):
+                and _whose(x, text.strip(), name, known, child, label, near, media)):
             # in its pause it will not play - then the phrase is the dialog's; "fired a moment ago"
             # is this very phrase (the listener's thread may be first)
             ago = time.time() - fired.last("listener", x, name)
@@ -206,8 +210,10 @@ def voice_text(sp):
                                                   if near else "")
 
 
-def _whose(x, text, name, known, child, label=None, near=None):
+def _whose(x, text, name, known, child, label=None, near=None, media=False):
     """The voice and the words: does this phrase concern the listener at all."""
+    if media and x.get("media_quiet", True) is not False:
+        return False
     on = x.get("on", "any")
     if (on == "known" and not known) or (on == "unknown" and known):
         return False
@@ -228,9 +234,9 @@ def _whose(x, text, name, known, child, label=None, near=None):
     return True
 
 
-def _match(x, ts, text, name, known, child, label=None, near=None):
+def _match(x, ts, text, name, known, child, label=None, near=None, media=False):
     """-> (fire?, children near) ; the cheap steps first."""
-    if not _whose(x, text, name, known, child, label, near):
+    if not _whose(x, text, name, known, child, label, near, media):
         return False, []
     kids = []
     if x.get("children_within"):
@@ -323,12 +329,13 @@ def _act(x, ts, text, name, kids, extra=None, why=None, kind="listener", context
         status(True, "passed to Eva (Claude)")
 
 
-def _try(x, ts, text, name, known, child, label=None, near=None, waited=False):
-    ok, kids = _match(x, ts, text, name, known, child, label, near)
+def _try(x, ts, text, name, known, child, label=None, near=None, waited=False, media=False):
+    ok, kids = _match(x, ts, text, name, known, child, label, near, media)
     if ok is None:
         if not waited:
             # no child heard yet: a child may answer right after - look again a bit later
-            _later.append((time.time() + float(x["children_within"]) / 4, ts, text, name, known, child, label, near, x["id"]))
+            _later.append((time.time() + float(x["children_within"]) / 4, ts, text, name, known, child, label, near, x["id"],
+                           media))
         return
     if not ok or not fired.ready("listener", x, name):
         return
@@ -349,10 +356,10 @@ def _try(x, ts, text, name, known, child, label=None, near=None, waited=False):
         log(f"listener {x['id']}: error: {e!r}")
 
 
-def _check(ts, text, name, known, child, label, near):
+def _check(ts, text, name, known, child, label, near, media=False):
     for x in load():
         if x.get("enabled") and not x.get("emotion"):
-            _try(x, ts, text, name, known, child, label, near)
+            _try(x, ts, text, name, known, child, label, near, media=media)
 
 
 def _emo_cfg(x):
@@ -363,7 +370,7 @@ def _emo_cfg(x):
 
 
 def _counts(x, p):
-    return _whose(x, p["text"], p["name"], p["known"], p["child"], p["label"], p["near"])
+    return _whose(x, p["text"], p["name"], p["known"], p["child"], p["label"], p["near"], p.get("media", False))
 
 
 def _run_of(x, now, who=None):
@@ -442,7 +449,7 @@ def _on_emotion(now, ev):
 _later = []                                   # phrases waiting for a child's voice after them
 
 
-def _on_phrase(ts, text, name, known, child, label, near, audio, kid=False):
+def _on_phrase(ts, text, name, known, child, label, near, audio, kid=False, media=False):
     g = _guess(near)
     # a child's short word left unsigned still counts as "a child near" when its voice is nearest
     RECENT.append((ts, name or (g["name"] if g else None), known, child or kid or bool(g and g.get("child")), text, label))
@@ -450,12 +457,13 @@ def _on_phrase(ts, text, name, known, child, label, near, audio, kid=False):
         RECENT.popleft()
     if audio and audio not in _by_audio:
         # waits for its emotion (a split phrase: the first part takes the clip's emotion)
-        p = {"ts": ts, "text": text, "name": name, "known": known, "child": child, "label": label, "near": near}
+        p = {"ts": ts, "text": text, "name": name, "known": known, "child": child, "label": label, "near": near,
+             "media": media}
         if audio in _early:
             _emo_add(p, _early.pop(audio)[1], ts)
         else:
             _by_audio[audio] = p
-    _check(ts, text, name, known, child, label, near)
+    _check(ts, text, name, known, child, label, near, media)
 
 
 def run():
@@ -477,10 +485,10 @@ def run():
             del _early[a]
         for w in [w for w in _later if w[0] <= now]:
             _later.remove(w)
-            _, ts, text, name, known, child, label, near, xid = w
+            _, ts, text, name, known, child, label, near, xid, media = w
             x = next((x for x in load() if x["id"] == xid and x.get("enabled")), None)
             if x:
-                _try(x, ts, text, name, known, child, label, near, waited=True)
+                _try(x, ts, text, name, known, child, label, near, waited=True, media=media)
 
 
 def start():

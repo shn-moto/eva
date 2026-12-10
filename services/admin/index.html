@@ -1507,6 +1507,7 @@ function lsRender() {
     <span>Слова</span><input data-k="words" value="${esc(x.words || "")}" placeholder="на какие слова: дружно|не ругайтесь (регулярное выражение; пусто — КАЖДАЯ фраза)" style="font-family:var(--mono);font-size:12px">
     <span>Дети рядом, с</span><input data-k="children_within" type="number" min="0" value="${x.children_within || 0}">
     <span class="full help">«Кто говорит» и «дети рядом» — по голосам семьи; дети рядом — голос ребёнка в пределах N секунд до или после фразы (0 — не проверять).</span>
+    <label class="tog full" style="padding-left:130px" title="Голоса из фильма и песни — тоже голоса: без этой галочки слушатель реагирует и на них"><input type="checkbox" data-k="media_quiet"${x.media_quiet === false ? "" : " checked"}> молчит, пока играет музыка или фильм</label>
     <span>Вопрос модели</span><textarea data-k="prompt" placeholder="необязательно: вопрос да/нет локальной модели, например «Человек злится или ругается?»">${esc(x.prompt || "")}</textarea>
     <span>Действие</span><select data-k="action">${opts(LACT, x.action || "say")}</select>
     <span>Текст</span><textarea data-k="text" placeholder="что сказать / написать / поручить; подстановки {phrase} {who} {children}">${esc(x.text || "")}</textarea>

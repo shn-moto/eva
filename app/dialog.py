@@ -1271,6 +1271,12 @@ def film_command(words, item, addressed=False):
     if state.get("film_cmd") == action and time.time() - state.get("film_cmd_at", 0) < MUSIC_CMD_ONCE:
         log(f"film command again: {' '.join(core)!r} -> {action} (ignored)")
         return True
+    if state.get("music_cmd") == action and time.time() - state.get("music_cmd_at", 0) < MUSIC_CMD_ONCE:
+        # one «Ева, стоп» heard twice (the ear's spot of her name and the phrase): the first stopped the
+        # music a listener had put over the film, the second found no music and stopped the film
+        # (2026-12-10 00:46:43-44). One command acts on one thing - the one on top.
+        log(f"film command: {' '.join(core)!r} -> {action} already done on the music (ignored)")
+        return True
     state.update(film_cmd=action, film_cmd_at=time.time(), called_until=0.0)
     ui({"type": "hear", "state": "called", "text": " ".join(core)})
     to = None
@@ -1341,8 +1347,23 @@ def _to_listeners(item):
     top = (item.get("sound") or {}).get("top") or []
     kid = any(l.startswith("Child") and p >= 0.3 for l, p in top)
     child = child or (kid and not known)
-    listeners.feed(item, name, known, child, label if known else None, near, kid=kid)
-    return listeners.claims(item.get("text", ""), name, known, child, label if known else None, near)
+    media = _media_playing()
+    listeners.feed(item, name, known, child, label if known else None, near, kid=kid, media=media)
+    return listeners.claims(item.get("text", ""), name, known, child, label if known else None, near, media)
+
+
+def _media_playing():
+    """Her music or a film / video on the TV playing now (not paused): the listeners with media_quiet
+    (their default) take no phrase then - a film's actors are voices too (2026-12-10)."""
+    p = music.PLAYER
+    if p.playing and not p.paused:
+        return True
+    try:
+        import library
+        f = library.film()
+    except Exception:
+        return False
+    return bool(f and f.get("state") == "playing")
 
 
 def who_said(item):

@@ -405,9 +405,14 @@ def serve_remux(h, tok):
     if h.command == "HEAD":
         return
     aidx, _ = audio_track(p)
+    # A copied video starts at the keyframe the demuxer lands on, and ffmpeg lands earlier than the one
+    # we found (it moves the target ~0.13 s back for B-frames: before 2325.668 s -> 2319.46 s); the sound,
+    # decoded, was cut exactly at -ss - the stream began with 6 s of picture and no sound and the TV kept
+    # it silent to the end (2026-12-10, Toy Story 5 after a seek). -noaccurate_seek starts both together.
+    seek = ["-noaccurate_seek"] if vcodec[1] == "copy" and start > 0 else []
     # +genpts: an AVI has no timestamps - "first pts and dts value must be set", ffmpeg died at once
     # and the TV hung waiting for the stream (2026-12-02, an XviD + AC3 film)
-    ff = subprocess.Popen(["ffmpeg", "-v", "error", "-fflags", "+genpts", "-ss", f"{start:.2f}", "-i", p, "-map", "0:v:0",
+    ff = subprocess.Popen(["ffmpeg", "-v", "error", "-fflags", "+genpts", *seek, "-ss", f"{start:.2f}", "-i", p, "-map", "0:v:0",
                            "-map", f"0:{aidx}", *vcodec, "-c:a", "mp2", "-b:a", "256k", "-ac", "2",
                            "-ar", "48000", "-f", "mpegts", "pipe:1"], stdout=subprocess.PIPE, stderr=sys.stderr)
     err(f"remux from {start:.1f} s ({'exact, ' + vcodec[1] if vcodec[1] != 'copy' else 'copy'}): {os.path.basename(p)}")
