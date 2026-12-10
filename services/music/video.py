@@ -14,7 +14,11 @@ Settings: SETTINGS (json, written by the admin page «Ресурсы»):
     GET /video/t/<token>.ts          -> the film remuxed live: video as it is, the sound made MP2 (MPEG-TS),
                                         a start time by DLNA TimeSeekRange (npt=) or by a byte Range
     GET /dlna/renderers              -> [{"name","url"}]: MediaRenderers answering SSDP
-    GET /dlna/play?path=<p>[&all=1][&renderer=<url>]   -> a film, or the folder from it on, as a series
+    GET /dlna/play?path=<p>[&all=1][&renderer=<url>][&from=ask|resume|start]
+                                     -> a film, or the folder from it on, as a series. from=ask: a film (or a
+                                        series' episode) stopped midway is not started - {"ask": true, "title",
+                                        "pos", "dur"} comes back and the caller asks «продолжить или сначала»;
+                                        from=resume: from that place; start / absent: from the beginning
     GET /dlna/control?action=pause|resume|stop|next|previous|seek[&to=hh:mm:ss]
     GET /dlna/state                  -> {"state","title","index","count","pos","dur","renderer"}
     GET /dlna/profile[?renderer=<u>] -> the renderer's profile (renderers/*.json) and what it says about itself
@@ -55,6 +59,55 @@ COVERS = ("poster.jpg", "cover.jpg", "folder.jpg", "poster.png", "cover.png")
 
 def err(msg):
     print(time.strftime("%H:%M:%S"), "video:", msg, file=sys.stderr, flush=True)
+
+
+RESUME = os.path.join(os.path.dirname(SETTINGS), "resume.json")
+RESUME_MIN = 120          # stopped in the first minutes: nothing to continue
+RESUME_TAIL = 300         # in the last minutes (the credits): watched
+RESUME_BACK = 5           # resumed a few seconds before the place: the sentence cut by the stop is heard again
+RESUME_DAYS = 90
+_rlock = threading.Lock()
+
+
+def _resume_all():
+    try:
+        return json.load(open(RESUME, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def remember(path, pos, dur):
+    """Where a film stopped, kept on disk (it outlives a restart and a TV switched off mid-film): opened
+    again it is asked «продолжить или сначала», as players do (user, 2026-12-10: after a stop Clayface and
+    Toy Story 5 started from 0 and were wound on by hand). Saved while it plays, not only on «стоп»."""
+    if not path:
+        return
+    with _rlock:
+        r = _resume_all()
+        if pos < RESUME_MIN:
+            # started again from the beginning: the old place stays until this run passes it - a stray
+            # «сначала» must not lose it
+            return
+        if not (dur and pos > dur - RESUME_TAIL):
+            r[path] = {"pos": round(pos), "dur": round(dur or 0), "at": round(time.time())}
+        elif r.pop(path, None) is None:
+            return
+        cut = time.time() - RESUME_DAYS * 86400
+        r = dict(sorted(((k, v) for k, v in r.items() if v.get("at", 0) > cut), key=lambda kv: kv[1]["at"])[-300:])
+        try:
+            tmp = RESUME + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(r, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, RESUME)
+        except OSError as e:
+            err(f"resume not saved: {e}")
+
+
+def resume_point(q):
+    """-> (index in the queue, {"pos","dur"}) of the film to continue: the newest stop among them."""
+    r = _resume_all()
+    best = max(((i, r[f]) for i, f in enumerate(q) if f in r), key=lambda x: x[1]["at"], default=None)
+    return best if best else (None, None)
 
 
 def settings():
@@ -1006,7 +1059,7 @@ def _start(i, at=0.0):
     err(f"play {i + 1}/{len(S['queue'])}: {p}")
 
 
-def play(path, all_=False, renderer=None):
+def play(path, all_=False, renderer=None, from_=None):
     p = inside(path)
     if not p:
         raise ValueError("нет такого файла или папки")
@@ -1022,16 +1075,39 @@ def play(path, all_=False, renderer=None):
             q, i = [p], 0
         if not q:
             raise ValueError("в папке нет видео")
+        at = 0.0
+        if from_ in ("ask", "resume"):
+            # a series opened as a folder continues its last episode; a film from its list - that film
+            ri, rp = resume_point(q if os.path.isdir(p) else [q[i]])
+            if ri is not None and os.path.isdir(p):
+                i = ri
+            if rp and from_ == "ask":
+                f = q[i]
+                return {"ask": True, "title": os.path.splitext(os.path.basename(f))[0], "path": f,
+                        "pos": rp["pos"], "dur": rp["dur"]}
+            if rp:
+                at = max(0.0, rp["pos"] - RESUME_BACK)
+        if S["queue"] and S["state"] != "idle":
+            remember(S["queue"][S["index"]], _place(), S["dur"])     # another film replaces this one
         CHOSEN.clear()          # a film started anew plays its usual track (Russian), not the one picked last time
+        if at and not needs_remux(q[i]):
+            # a file the TV plays as it is starts only at 0 (its own Seek right after Play is refused):
+            # remuxed, it starts at the place, like after our pause
+            CHOSEN[q[i]] = audio_track(q[i])[0]
         S.update(renderer=_renderer(renderer), queue=q)
         try:
-            _start(i)
+            _start(i, at=at)
         except OSError:
             # a failed start leaves no queue: the watch polled a dead address every 3 s for
             # a day (15k log lines, 2026-12-02)
             S.update(queue=[], state="idle")
             raise
     return state()
+
+
+def _place():
+    """Where the film is now: a seek waiting counts, our pause's place, else the TV's."""
+    return _restart["at"] if _restart["at"] is not None else S["held"] if S.get("held") is not None else S["pos"]
 
 
 def control(action, to=None):
@@ -1068,6 +1144,7 @@ def control(action, to=None):
             else:
                 soap(S["renderer"], "Play", "<Speed>1</Speed>")
         elif action == "stop":
+            remember(S["queue"][S["index"]], _place(), S["dur"])
             S["held"] = None
             S["stopped_by_us"] = True
             soap(S["renderer"], "Stop")
@@ -1186,10 +1263,14 @@ def watch():
                 S["state"] = {"PLAYING": "playing", "PAUSED_PLAYBACK": "paused"}.get(st, "starting")
                 if pos:
                     S["pos"] = pos
+                    if st == "PLAYING" and time.time() - S.get("saved", 0) > 30:
+                        S["saved"] = time.time()
+                        remember(S["queue"][S["index"]], _place(), S["dur"])
                 continue
             if st in ("STOPPED", "NO_MEDIA_PRESENT") and S["seen_play"] and not S["stopped_by_us"]:
                 dur = S["dur"] or _secs(_tag(pi, "TrackDuration"))
                 ended = dur and S["pos"] >= dur - 90
+                remember(S["queue"][S["index"]], dur if ended else S["pos"], dur)
                 if ended and S["index"] + 1 < len(S["queue"]):
                     try:
                         _start(S["index"] + 1)
@@ -1390,7 +1471,8 @@ def route(h, path, q):
         if path == "/dlna/renderers":
             return h._json(200, renderers()) or True
         if path == "/dlna/play":
-            return h._json(200, play(q.get("path", ""), q.get("all") in ("1", "true"), q.get("renderer"))) or True
+            return h._json(200, play(q.get("path", ""), q.get("all") in ("1", "true"), q.get("renderer"),
+                                     q.get("from"))) or True
         if path == "/dlna/control":
             return h._json(200, control(q.get("action", ""), q.get("to"))) or True
         if path == "/dlna/state":

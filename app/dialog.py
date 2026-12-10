@@ -456,8 +456,9 @@ def local(text, person, r):
                 screen.present(out.show)
             result = getattr(out, "text", out)
             r["_call"] = call
-            # the tiles say it; a film / a track starts silently; a failure is told
-            reply = None if (getattr(out, "show", None) or result.startswith("Включила")) else result
+            # the tiles say it; a film / a track starts silently; a failure is told; «продолжить или сначала» asked
+            reply = getattr(out, "say", None) or (None if (getattr(out, "show", None) or result.startswith("Включила"))
+                                                  else result)
         elif intent == "video_control":
             import library
             r["_call"] = ("video_control", {"action": r.get("action") or "pause"})
@@ -797,7 +798,7 @@ def on_phrase(item):
             else:
                 _listen_finish("his phrase ended")
             return
-    if music_command(words, item) or film_command(words, item):
+    if music_command(words, item) or film_command(words, item) or resume_answer(text, words, item):
         _remember_command(text, item)
         return
     named = bool(NAME.search(text))
@@ -1287,6 +1288,43 @@ def film_command(words, item, addressed=False):
         log(f"film command: {' '.join(core)!r} -> {action} {to or ''}: {r.get('error') or r.get('volume', r.get('state'))}")
     except (OSError, ValueError) as e:
         log(f"film command {action}: {e}")
+    return True
+
+
+RESUME_START = re.compile(r"\b(сначала|с начала|заново|начало|нет)\b")
+RESUME_GO = re.compile(r"\b(продолж\w*|дальше|с того места|с места|где остановил\w*|да|досмотр\w*)\b")
+
+
+def resume_answer(text, words, item):
+    """The answer to «продолжить или сначала?» asked when a film stopped midway was opened (library._ASK),
+    within its 90 s, a short phrase, her name not needed - the question was hers. True if it was one."""
+    import library
+    a = library.ask_pending()
+    if not a or VOICE.speaking():
+        return False
+    core = [w for w in words if not NAME.fullmatch(w)]
+    if not 1 <= len(core) <= 4:
+        return False
+    j = " ".join(core)
+    frm = "start" if RESUME_START.search(j) else "resume" if RESUME_GO.search(j) else None
+    if not frm:
+        return False
+    label, _, known = who_said(item)
+    person = identity.from_voice(label, known)
+    args = {"path": a["path"], "all": a["all"], "from": frm}
+    out = library.play(args, person)
+    result = getattr(out, "text", out)
+    log(f"film resume answer: {j!r} -> {frm}: {result[:80]!r}")
+    ui({"type": "hear", "state": "called", "text": j})
+    # the action as a real call in the history (she would open it again otherwise)
+    tid = f"toolu_local{int(time.time() * 1000)}"
+    history.append({"role": "user", "content": f"[{ru_now()}] [{person.name or 'голос не узнан'}] {text}"})
+    history.append({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "library_play", "input": args}]})
+    history.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
+                                                 "content": "[выполнено сразу по команде, без тебя] " + result}]})
+    history.append({"role": "assistant", "content": "(сделано)"})
+    llm.trim(history)
+    save_history()
     return True
 
 

@@ -33,6 +33,47 @@ def _target(args):
     return args.get("path") or "", None, args.get("kind") or "video"
 
 
+def _tile(args):
+    """The tile the request names by its number, or {}."""
+    n, p = args.get("n"), screen.state.get("p") or {}
+    items = (p.get("items") or []) if p.get("kind") == "library" else []
+    return items[n - 1] if n and 1 <= n <= len(items) else {}
+
+
+# A film stopped midway and opened again: «продолжить или сначала», as players ask (user, 2026-12-10).
+# The music service keeps the places; the answer comes by voice (dialog.resume_answer) or by a tile.
+_ASK = {"path": None, "all": False, "at": 0.0}
+ASK_S = 90
+
+
+def _ru_upto(t):
+    """«до 1 часа 11 минут» - the place in words: the TTS reads «1:11:17» badly."""
+    h, m = int(t) // 3600, int(t) % 3600 // 60
+    gen = lambda n, one, many: f"{n} {one if n % 10 == 1 and n % 100 != 11 else many}"
+    return "до " + " ".join(x for x in (gen(h, "часа", "часов") if h else "", gen(m, "минуты", "минут") if m or not h else "") if x)
+
+
+def ask_pending():
+    return dict(_ASK) if _ASK["path"] and __import__("time").time() - _ASK["at"] < ASK_S else None
+
+
+def _ask_show(r, all_):
+    import os
+    import time
+    path = r["path"]
+    _ASK.update(path=path, all=all_, at=time.time())
+    src = music.SERVICE + "/library/poster?kind=video&path=" + urllib.parse.quote(path)
+    tiles = [{"name": f"Продолжить с {_hms(r['pos'])}", "path": path, "folder": False, "src": src, "from": "resume",
+              "all": all_},
+             {"name": "С начала", "path": path, "folder": False, "src": src, "from": "start", "all": all_}]
+    pres = {"kind": "library", "lib": "video", "title": r.get("title"), "dir": os.path.dirname(path),
+            "parent": os.path.dirname(path), "items": tiles}
+    out = Result(f"{r.get('title')} был остановлен на {_hms(r['pos'])} из {_hms(r.get('dur'))}. Спросила, продолжить "
+                 f"или сначала; на экране: 1. продолжить, 2. с начала. Если ответить больше нечего - ответь <молчу>.", pres)
+    out.say = f"Досмотрели {_ru_upto(r['pos'])}. Продолжить или сначала?"
+    return out
+
+
 def _show(r, kind, title):
     items = r.get("items") or []
     tiles = [{"name": it["name"], "path": it["path"], "folder": it["folder"], "count": it.get("count"),
@@ -75,9 +116,15 @@ def play(args, person):
         if not path:
             return "Что включить? Назови номер на экране или путь."
         if kind == "video":
-            r = _get(f"/dlna/play?path={urllib.parse.quote(path)}&all={'1' if args.get('all') else '0'}", 60)
+            tile = _tile(args)
+            frm = args.get("from") or tile.get("from") or "ask"
+            all_ = args.get("all") or tile.get("all")
+            r = _get(f"/dlna/play?path={urllib.parse.quote(path)}&all={'1' if all_ else '0'}&from={frm}", 60)
             if r.get("error"):
                 return f"Не получилось: {r['error']}"
+            if r.get("ask"):
+                return _ask_show(r, bool(all_))
+            _ASK["path"] = None
             screen.act("close")        # the TV shows the film now, not her tiles
             send_remote(person, r.get("title"))
             series = f", серия {r['index']} из {r['count']}, следующие пойдут сами" if r.get("count", 1) > 1 else ""
