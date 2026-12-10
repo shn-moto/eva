@@ -353,11 +353,16 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 .sp-c .hb { cursor: default; }
 /* eyes */
 #ey-cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; padding: 12px 14px;
-  overflow: auto; flex: 1; min-height: 0; align-content: start; }
+  overflow: auto; flex: 1; min-height: 0; align-content: start;
+  /* auto rows were squeezed to the window's height and cut off the cards' switches (2026-12-10) */
+  grid-auto-rows: max-content; }
 #ey-cams[hidden], #ey-log[hidden] { display: none; }
 .ey-cam.gone { display: none; }
-.ey-cam .live .max { position: absolute; right: 6px; top: 6px; border: 0; border-radius: 5px; background: rgba(0,0,0,.55); color: #fff;
+.ey-cam .live .max, .ey-cam .live .bin { position: absolute; right: 6px; top: 6px; border: 0; border-radius: 5px; background: rgba(0,0,0,.55); color: #fff;
   font-size: 16px; line-height: 1; padding: 5px 7px; cursor: pointer; }
+.ey-cam .live .bin { right: 44px; font-size: 14px; padding: 6px 7px; }
+.ey-cam .live .bin:hover { background: rgba(179,64,46,.9); }
+.ey-cam .live.big .bin { display: none; }
 .ey-cam .live img { cursor: zoom-in; }
 .ey-cam .live.big { position: fixed; inset: 0; z-index: 62; aspect-ratio: auto; }
 .ey-cam .live.big img { cursor: zoom-out; }
@@ -496,7 +501,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <label class="tog" title="Выключено: камеры только показывают картинку — ни событий, ни лиц, ни сценариев"><input type="checkbox" id="ey-motion-on"> движение</label>
       <label class="tog" title="Искать лица и узнавать по базе photolib"><input type="checkbox" id="ey-faces-on"> лица</label>
       <label class="tog" title="Не показывать выключенные камеры и те, с которыми нет связи"><input type="checkbox" id="ey-hide"> скрыть неактивные</label><span class="help" id="ey-hidden"></span>
-      <span style="flex:1"></span><button class="btn" id="ey-add">Добавить камеру</button><button class="btn primary" id="ey-save">Сохранить</button>
+      <span style="flex:1"></span><button class="btn" id="ey-add">Добавить камеру</button>
       <button class="btn" id="ey-close">Закрыть</button></div>
     <div class="bar"><button class="btn on" id="ey-tc">Камеры</button><button class="btn" id="ey-tj">Журнал</button><button class="btn" id="ey-tw">Сценарии</button>
       <span id="ey-jbar" style="display:none"><button class="btn" id="ey-prev">‹</button><input type="date" id="ey-day"><button class="btn" id="ey-next">›</button>
@@ -504,7 +509,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <label class="tog"><input type="checkbox" id="ey-people"> только с лицами</label>
       <span class="help" id="ey-count"></span></span>
       <span id="ey-wbar" style="display:none"><button class="btn" id="ew-new">Новый</button>
-        <span class="help">что делать, когда камера что-то видит — те же действия, что у слушателей; «Сохранить» вверху сохраняет и камеры, и сценарии</span></span></div>
+        <span class="help">что делать, когда камера что-то видит — те же действия, что у слушателей; всё сохраняется сразу</span></span></div>
     <div id="ey-cams"></div>
     <div id="ey-log" hidden></div>
     <div id="ey-w" hidden><div id="ew-list"></div><div id="ew-edit"></div></div>
@@ -1949,7 +1954,7 @@ function eyRender() {
   $("#ey-cams").innerHTML = EY.cams.map((c, i) => {
     const s = eyStatus(c.id);
     return `<div class="ey-cam" data-i="${i}">
-      <div class="live"><img data-id="${esc(c.id)}" alt="" title="Развернуть на всё окно (Esc — назад)"><span class="st ${s.cls}">${esc(s.txt)}</span><button class="max" title="Развернуть на всё окно (Esc — назад)">⤢</button></div>
+      <div class="live"><img data-id="${esc(c.id)}" alt="" title="Развернуть на всё окно (Esc — назад)"><span class="st ${s.cls}">${esc(s.txt)}</span><button class="bin" title="Удалить камеру">🗑</button><button class="max" title="Развернуть на всё окно (Esc — назад)">⤢</button></div>
       <div class="hb" title="Здоровье камеры — нажми, чтобы открыть журнал сбоев"><i></i><span></span></div>
       <div class="form">
         <span>Название</span><input type="text" data-k="name" value="${esc(c.name)}" placeholder="кабинет, детская, зал">
@@ -1960,15 +1965,18 @@ function eyRender() {
         <span></span><span><label class="tog" title="Подключаться к камере (картинка)"><input type="checkbox" data-k="on" ${c.on !== false ? "checked" : ""}> камера</label>
           <label class="tog" title="Следить за движением: события, журнал, сценарии"><input type="checkbox" data-k="watch" ${c.watch !== false ? "checked" : ""}> движение</label>
           <label class="tog" title="Искать и узнавать лица"><input type="checkbox" data-k="faces" ${c.faces !== false ? "checked" : ""}> лица</label></span>
-        <span></span><span><button class="btn sm" data-a="probe">Проверить</button> <button class="btn sm" data-a="del" style="color:var(--danger)">Удалить</button>
-          <span class="help" data-r></span></span>
+        <span></span><span><button class="btn sm" data-a="probe">Проверить</button>
+          <span class="help" data-r>${c.saved ? "" : "не сохранена — впиши адрес"}</span></span>
       </div></div>`;
   }).join("") || '<div class="help">Камер нет — «Добавить камеру».</div>';
   document.querySelectorAll("#ey-cams .ey-cam").forEach(el => {
     const c = EY.cams[+el.dataset.i];
+    // every change is saved at once - there is no common «Сохранить» any more (user, 2026-12-10)
     el.querySelectorAll("[data-k]").forEach(inp => inp.onchange = () => {
       const k = inp.dataset.k;
       c[k] = inp.type === "checkbox" ? inp.checked : k === "motion" ? (parseFloat(inp.value.replace(",", ".")) || 1) / 100 : inp.value.trim();
+      if (k === "id") c.id = inp.value = c.id.toLowerCase();
+      eySave(el);
     });
     el.querySelector("[data-a=probe]").onclick = async () => {
       const r = el.querySelector("[data-r]"); r.textContent = "проверяю…";
@@ -1977,9 +1985,13 @@ function eyRender() {
     };
     const live = el.querySelector(".live");
     live.querySelector("img").onclick = live.querySelector(".max").onclick = () => eyMax(live);
-    el.querySelector("[data-a=del]").onclick = () => {
-      if (!confirm(`Убрать камеру «${c.name || c.id}»? Журнал её событий останется. (Сохранить — чтобы применить)`)) return;
-      EY.cams.splice(+el.dataset.i, 1); eyRender();
+    live.querySelector(".bin").onclick = async () => {
+      if (!confirm(`Удалить камеру «${c.name || c.id}»? Журнал её событий останется.`)) return;
+      const keep = EY.cams;
+      EY.cams = EY.cams.filter(x => x !== c);
+      if (!c.saved) { eyRender(); return; }
+      if (!await eySave()) { EY.cams = keep; }
+      eyRender(); toast(`Камера «${c.name || c.id}» удалена`);
     };
   });
   eyStates(); eyFrames();
@@ -2095,22 +2107,27 @@ $("#ey-add").onclick = () => {
   let n = EY.cams.length + 1; while (EY.cams.some(c => c.id === "cam" + n)) n++;
   EY.cams.push({ id: "cam" + n, name: "", url: "", on: true, watch: true, motion: 0.01, faces: true }); eyRender();
 };
-$("#ey-save").onclick = async () => {
-  if (document.activeElement) document.activeElement.blur();
-  try {
-    const r = await api("/api/eyes/cameras", { cameras: EY.cams, rev: EY.rev });
-    EY.rev = r.rev;
-    EY.cams = r.cameras.map(c => ({ ...c, saved: true })); eyRender();
-    // the scenarios too: two «Сохранить» buttons and a scenario was never saved (2026-11-27)
-    if (EW.loaded) {
-      ewGrab();
-      const w = await api("/api/watchers", { watchers: EW.items });
-      EW.items = w.watchers; EW.log = w.log || {}; ewRender();
-    }
-    toast(EW.loaded ? "Сохранено: камеры и сценарии" : "Сохранено — глаза подхватят за пару секунд");
-    setTimeout(eyPoll, 3500);
-  } catch (e) { toast("Не сохранилось: " + e.message); }
-};
+// one save at a time, in order: each needs the rev the previous one returned
+function eyValid(c) { return /^[a-z0-9_-]+$/.test(c.id || "") && /^(https?|rtsps?|gopro|gopro-usb):\/\//.test(c.url || ""); }
+function eySave(el) {
+  EY.chain = (EY.chain || Promise.resolve()).then(async () => {
+    // a new camera goes to the file once its address is there; the others stay as they are
+    const send = EY.cams.filter(c => c.saved || eyValid(c)), fresh = send.filter(c => !c.saved);
+    const r0 = el && el.querySelector("[data-r]"), cam = el && EY.cams[+el.dataset.i];
+    if (cam && !cam.saved && !eyValid(cam)) { if (r0) r0.textContent = "не сохранена — впиши адрес (rtsp://, http://…)"; return true; }
+    try {
+      const r = await api("/api/eyes/cameras", { cameras: send.map(({ saved, ...c }) => c), rev: EY.rev });
+      EY.rev = r.rev;
+      send.forEach(c => { c.saved = true; });
+      if (fresh.length) eyRender();              // the id field locks, the label goes
+      else if (r0) { r0.textContent = "сохранено"; setTimeout(() => { if (r0.textContent === "сохранено") r0.textContent = ""; }, 1500); }
+      $("#ey-cam").innerHTML = '<option value="">все камеры</option>' + EY.cams.filter(c => c.saved).map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
+      setTimeout(eyPoll, 3500);
+      return true;
+    } catch (e) { toast("Не сохранилось: " + e.message); return false; }
+  });
+  return EY.chain;
+}
 $("#ey-close").onclick = () => { $("#ey").hidden = true; clearTimeout(EY.timer); clearTimeout(EY.logTimer); };
 
 // ---- the switches for all cameras (eyes.json motion_on / faces_on) ----
@@ -2144,7 +2161,21 @@ async function ewLoad() {
   const [r] = await Promise.all([api("/api/watchers").catch(e => ({ watchers: [], log: {}, error: e.message })), loadFamily(), spLoad()]);
   EW.items = r.watchers; EW.log = r.log || {}; EW.loaded = !r.error; EW.cur = Math.min(EW.cur, Math.max(0, EW.items.length - 1)); ewRender();
 }
+async function ewSave() {
+  // every change of a scenario is saved at once (user, 2026-12-10); the editor is not redrawn, the focus stays
+  ewGrab();
+  EW.chain = (EW.chain || Promise.resolve()).then(async () => {
+    try {
+      const r = await api("/api/watchers", { watchers: EW.items });
+      EW.log = r.log || {}; ewList();
+    } catch (e) { toast("Сценарий не сохранился: " + e.message); }
+  });
+  return EW.chain;
+}
 function ewRender() {
+  ewList(); ewEdit();
+}
+function ewList() {
   $("#ew-list").innerHTML = EW.items.map((x, i) =>
     `<div class="li${i === EW.cur ? " on" : ""}${x.enabled ? "" : " off"}" data-i="${i}"><span>${x.enabled ? "●" : "○"} ${esc(x.name || x.id)}</span>
       <button class="del" title="Удалить сценарий">🗑</button></div>`).join("")
@@ -2163,6 +2194,8 @@ function ewRender() {
       ewRender(); toast("Сценарий удалён");
     } catch (er) { toast("Не удалилось: " + er.message); }
   });
+}
+function ewEdit() {
   const x = EW.items[EW.cur];
   if (!x) { $("#ew-edit").innerHTML = ""; return; }
   const ST = { ok: ["✓", "ok"], error: ["✗", "err"], pending: ["…", "pend"], skip: ["–", "skip"] };
@@ -2204,8 +2237,8 @@ function ewRender() {
      ["w-tg", act === "telegram"], ["w-mu", act === "music"], ["w-sy", act === "say"]].forEach(([c, v]) =>
       document.querySelectorAll("#ew-edit ." + c).forEach(e => e.style.display = v ? "" : "none"));
   };
-  document.querySelector('#ew-edit [data-k="on"]').onchange = vis;
-  document.querySelector('#ew-edit [data-k="action"]').onchange = vis; vis();
+  document.querySelectorAll("#ew-edit [data-k]").forEach(e => e.onchange = () => { vis(); ewSave(); });
+  vis();
   $("#ew-find").onclick = async () => {
     const ta = document.querySelector('#ew-edit [data-k="text"]'), q = ta.value.trim();
     if (!q) { toast("Напиши в «Текст», что искать, или вставь ссылку"); return; }
@@ -2217,7 +2250,7 @@ function ewRender() {
     document.querySelectorAll("#ew-hits .hit button").forEach(b => b.onclick = () => {
       const h = hits[+b.closest(".hit").dataset.i];
       ta.value = h.url; x.track = (h.title || "") + (h.artist ? " — " + h.artist : ""); x.trackUrl = h.url;
-      $("#ew-track").textContent = "выбран: " + x.track + " (сохрани)"; $("#ew-hits").innerHTML = "";
+      $("#ew-track").textContent = "выбран: " + x.track; $("#ew-hits").innerHTML = ""; ewSave();
       if (/^https?:/.test(h.url)) fetch("/api/music/prefetch?url=" + encodeURIComponent(h.url)).catch(() => {});
     });
   };
@@ -2918,7 +2951,7 @@ $("#ew-new").onclick = () => {
   ewGrab();
   EW.items.push({ id: "w" + Date.now().toString(36), name: "Новый сценарий", enabled: false, camera: "any", on: "unknown",
                   who: "any", unknown_count: 2, quiet_min: 10, hours: "", action: "telegram", text: "Незнакомое лицо: {camera}, {time}", to: "", cooldown: 600 });
-  EW.cur = EW.items.length - 1; ewRender();
+  EW.cur = EW.items.length - 1; ewRender(); ewSave();
 };
 
 </script>
