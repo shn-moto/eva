@@ -122,7 +122,7 @@ INTENTS = {
     "library_open": "открыть свою медиатеку на экране: args.lib - video (видеотека, фильмы, мультики, кино, сериалы) или music (своя музыка, музыкальная медиатека)",
     "video_control": "фильм на телевизоре (идёт видео, не музыка): args.action - pause, resume, stop, next (следующая серия), previous",
     "screen_close": "убрать всё с экрана, вернуться к лицу / на главный экран",
-    "avatar": "сменить её вид на экране: args.mode - ascii (лицо из символов), image (аниме лицо, картинка), eq (эквалайзер, без лица), live2d (живая модель)",
+    "avatar": "сменить её вид (аватар, лицо) на экране: args.mode - ascii (лицо из символов, символьное лицо, символы), image (аниме лицо, картинка), eq (эквалайзер, без лица), live2d (живая модель)",
     "panel": "показать/скрыть панель на экране: args.panel - chat (окно чата) или stats (панель статуса: её собственные траты на API, токены), args.show true/false. Семейные расходы, деньги, траты по месяцам - это claude",
     "time": "который час / какое сегодня число / день недели",
     "device_wake": "включить (разбудить) компьютер: args.query - какой, как сказано (комп, компьютер, пк, ноутбук)",
@@ -172,6 +172,19 @@ SCHEMA = {
     "required": ["to_eva", "intent"],
 }
 
+# Said with no name and out of a talk, the model put to_eva false before it looked at what was asked:
+# «переключи аватар на символы» was "not for Eva" three times (2026-12-09 23:33) - even its own
+# examples without a name came out false. Asked for the intent first (with no "ignore" to hide in) it
+# names the command right and still says to_eva false for room talk (150 of 150 real phrases).
+# Only her own look passes on that: nobody else in the house has an avatar or a chat panel.
+# to_eva goes last there, optional (llama.cpp puts required keys first): right after the intent it ended
+# the answer - «покажи живую модель» came without its mode. Left out it counts as false.
+SCHEMA_NO_NAME = dict(SCHEMA, required=["intent"], properties={
+    "intent": {"type": "string", "enum": [k for k in INTENTS if k != "ignore"]},
+    **{k: v for k, v in SCHEMA["properties"].items() if k not in ("intent", "to_eva")},
+    "to_eva": SCHEMA["properties"]["to_eva"]})
+OWN_LOOK = {"avatar", "panel"}
+
 SYSTEM = ("Ты классификатор фраз для домашнего голосового помощника Евы. Фраза распознана из речи "
           "и может содержать ошибки. Выбери ровно один intent и заполни нужные поля.\n\nIntents:\n"
           + "\n".join(f"- {k}: {v}" for k, v in INTENTS.items()) + """
@@ -179,7 +192,8 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 Правила:
 - Сначала to_eva: обращена ли фраза к Еве. Если обращения по имени нет и разговора с Евой нет - to_eva
   почти всегда false: в доме люди говорят друг с другом, с детьми, по телефону, работает телевизор.
-  Исключение: явная команда помощнику (включи/выключи музыку, громче, тише, следующую песню).
+  Исключение: явная команда помощнику (включи/выключи музыку, громче, тише, следующую песню) и смена её
+  собственного вида на экране - аватар, её лицо, чат, панель статуса (avatar, panel): так говорят только ей.
 - Если к Еве обратились по имени или идёт разговор с ней - to_eva true.
 - to_eva false -> intent ignore.
 - Если сомневаешься между простой командой и claude - claude.
@@ -221,6 +235,8 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "хорошо можешь вернуться на главный экран" -> {"to_eva":true,"intent":"screen_close"}
 "спасибо верни главный экран" -> {"to_eva":true,"intent":"screen_close"}
 "покажи аниме лицо" -> {"to_eva":true,"intent":"avatar","mode":"image"}
+"покажи живую модель" -> {"to_eva":true,"intent":"avatar","mode":"live2d"}
+"поставь эквалайзер вместо лица" -> {"to_eva":true,"intent":"avatar","mode":"eq"}
 "убери чат" -> {"to_eva":true,"intent":"panel","panel":"chat","show":false}
 "покажи панель статуса" -> {"to_eva":true,"intent":"panel","panel":"stats","show":true}
 "покажи расходы на продукты за октябрь" -> {"to_eva":true,"intent":"claude"}
@@ -298,6 +314,9 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "ты должна немножко понимать" -> {"to_eva":false,"intent":"ignore"}
 "а ты что будешь" -> {"to_eva":false,"intent":"ignore"}
 "кто такая ольга" -> {"to_eva":false,"intent":"ignore"}
+"переключи аватар на символы" -> {"to_eva":true,"intent":"avatar","mode":"ascii"}
+"включи символьное лицо" -> {"to_eva":true,"intent":"avatar","mode":"ascii"}
+"убери чат" -> {"to_eva":true,"intent":"panel","panel":"chat","show":false}
 "выключи музыку" -> {"to_eva":true,"intent":"music_stop"}""")
 
 
@@ -316,7 +335,7 @@ def route(text, named=False, in_dialog=False, music_on=False, screen=None, last_
     body = {"messages": [{"role": "system", "content": SYSTEM},
                          {"role": "user", "content": "\n".join(ctx) + f"\nФраза: «{text}»"}],
             "temperature": 0, "max_tokens": 80, "cache_prompt": True,
-            "response_format": {"type": "json_object", "schema": SCHEMA}}
+            "response_format": {"type": "json_object", "schema": SCHEMA if named or in_dialog else SCHEMA_NO_NAME}}
     t = time.time()
     try:
         req = urllib.request.Request(URL, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
@@ -327,7 +346,7 @@ def route(text, named=False, in_dialog=False, music_on=False, screen=None, last_
         return None
     if out.get("intent") not in INTENTS:
         return None
-    if not out.get("to_eva") and not (named or in_dialog):
+    if not out.get("to_eva") and not (named or in_dialog) and out["intent"] not in OWN_LOOK:
         out["intent"] = "ignore"
     out["ms"] = int(1000 * (time.time() - t))
     return out
