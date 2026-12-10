@@ -82,6 +82,10 @@ Reasons and measurements: `docs/EAR-AUDIT-2026-11-26.md` (the end). In short:
   mics permuted, two "mics" = silent taps, reference silent - directions flip 180°, one reader's phrases
   cut by "direction", five days blamed on the GPU STT. `ear_stream.SlotGuard` re-frames it by itself
   (`slots:` in the stt log); places marked and the null made in such a period are wrong - re-mark them.
+- **«Ева», pause, request** (2026-12-10): a short head + 0.35 s of silence is read at once (`ear_stream._call`,
+  raw mics too); her name alone -> `name` event `call` -> the brain lights the ring (`dialog.called_by_ear`) and
+  the phrase waits up to 5 s for the request. hear.py reads the raw mics' head when the canceller's text has no
+  name (`raw_name`); pieces dropped before STT go to `stt-log/<day>/dropped.jsonl`.
 - Voice prints: re-make the correction prints after any change of the chain
   (`tools/reprint_voices.py`); enroll / auto / cluster prints have no clip link.
 
