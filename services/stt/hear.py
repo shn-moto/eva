@@ -178,6 +178,16 @@ def emotion_later(seg, audio, text, label, emit=None):
     threading.Thread(target=run, daemon=True).start()
 
 
+def bird_over_voice(sound):
+    """A canary louder than the voice: the phrase goes on (people talk over the canary - 98 of 163 such
+    clips in December were speech), but its print is the bird's and teaches nothing: 2026-12-10 14:48 a
+    5 s song read as «о» (bird 0.64, voice 0.44) became a new guest, «Неизвестный 326»."""
+    if not sound:
+        return False
+    bird = (sound.get("kinds") or {}).get("bird", 0)
+    return bird >= 0.3 and bird > sound.get("voice", 0)
+
+
 def mark_sound(audio, sound):
     """The verdict into the clip's json: the admin page shows «шум» / «плач» / «смех»."""
     p = os.path.join(S().LOG_DIR, audio.split("#")[0] + ".json")
@@ -790,7 +800,8 @@ class Hearing:
             n, s, lead = vb.nearest(v)
             # a mixed phrase teaches nothing (mixed_at), nor one from a muted place: it is only recognised
             label, sim, known = vb.identify(v, meta.get("dur", 0),
-                                            learn=not self.dry and meta.get("mixed") is None and not muted)
+                                            learn=not self.dry and meta.get("mixed") is None and not muted
+                                            and not bird_over_voice(meta.get("sound")))
             meta["speaker"] = {"label": label, "sim": sim, "known": known}
             if n == label:
                 meta["speaker"]["lead"] = round(lead, 3)

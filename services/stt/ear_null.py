@@ -39,6 +39,9 @@ EPS = float(os.environ.get("EAR_NULL_EPS", "0.1"))
 TOL = 12.0                                    # degrees: a block points at the place
 DAYS = 14                                     # how far back clips are taken from
 MIN_FRAMES = 1500                             # ~24 s of the place's sound at least
+# the family's speech from elsewhere may lose this much at most (2026-12-10 14:49: the toilet's place
+# removed, the three left were made again - place -13.1 dB, speech -11.2 dB - and the ear ran on them)
+SPEECH_MIN_DB = float(os.environ.get("EAR_NULL_SPEECH_MIN", "-3"))
 
 STATE = {"null": None}
 
@@ -211,6 +214,16 @@ def recalibrate(places, family, wanted=None, since=""):
         null = STATE["null"]
         if W is None:
             log(f"not calibrated: {info}")
+            return
+        if info["speech_db"] < SPEECH_MIN_DB:
+            # weights that take the family's speech down with the place are worse than none: the plain
+            # mono, nothing saved (a restart would load them) - the page reads why from the json
+            info["rejected"] = f"speech {info['speech_db']} dB under {SPEECH_MIN_DB} dB"
+            with open(NULL_FILE[:-4] + ".json", "w", encoding="utf-8") as f:
+                json.dump(info, f, ensure_ascii=False)
+            if null is not None and (wanted is None or wanted()):
+                plain()
+            log(f"not applied, it eats speech: {info}")
             return
         np.savez(NULL_FILE + ".tmp.npz", W=W, info=json.dumps(info, ensure_ascii=False))
         os.replace(NULL_FILE + ".tmp.npz", NULL_FILE)
