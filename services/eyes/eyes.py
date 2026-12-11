@@ -4,7 +4,7 @@ The cameras are in EYES_DIR/eyes.json, edited on the admin page «Глаза»:
 
     {"cameras": [{"id": "cam1", "name": "кабинет", "url": "http://<cam>:8080/stream", "on": true,
                   "motion": 0.01, "faces": true}],
-     "fps": 5, "quiet_s": 8, "id_threshold": 0.5, "id_floor": 0.45, "min_face": 28}
+     "fps": 5, "quiet_s": 8, "id_threshold": 0.5, "id_floor": 0.45, "id_margin": 0.03, "min_face": 28}
 
     url      MJPEG over HTTP (multipart/x-mixed-replace), a JPEG snapshot URL (polled), rtsp://, or
              gopro://<ip> (a GoPro on its own Wi-Fi: preview started over its HTTP API, UDP 8554), or
@@ -163,26 +163,42 @@ def _multipart(field, name, data, ctype="image/jpeg"):
     return body, f"multipart/form-data; boundary={b}"
 
 
-def identify(jpg, threshold, floor=None):
+ID_TOP = 60     # faces asked from photolib per crop
+ID_K = 3        # a person's score: the mean of their best ID_K faces (fewer count as zeros)
+
+
+def identify(jpg, threshold, floor=None, margin=0.03):
     """A face crop -> (person_id, name, similarity) by photolib's face base, or (None, None, best).
-    A match: the top named face >= threshold, or >= floor with 3 faces of that person among the top 5.
+    Each person near the crop gets a score: the mean of their best ID_K faces among the top ID_TOP.
+    A match: the best-scored person, whose own top face >= threshold or score >= floor, AND whose score
+    leads the next person's by >= margin - else «?».
     Measured on «детская» (28-30 px profile faces across the room, 2026-11-28): the user at 0.47-0.53,
-    a miss at 0.44 - threshold 0.5, floor 0.45."""
+    a miss at 0.44 - threshold 0.5, floor 0.45.
+    Why per person (2026-12-11: the younger sister shown as the elder): the old rule took the single top face and a
+    top-5 vote, and the elder sister has 4x the faces in photolib - near 0.45 the more photographed
+    sister won by numbers. A mean of three needs several close faces, and a near tie between two
+    people is a «?», not the bigger set (on 1877 crops of детская/зал: no name flipped, ~13 % of the
+    sisters' names became «?»)."""
     floor = threshold - 0.05 if floor is None else floor
     body, ctype = _multipart("file", "face.jpg", jpg)
-    req = urllib.request.Request(f"{PHOTOLIB}/search/face?top_k=5&similarity_threshold=0.3",
+    req = urllib.request.Request(f"{PHOTOLIB}/search/face?top_k={ID_TOP}&similarity_threshold=0.25",
                                  data=body, headers={"Content-Type": ctype})
     with urllib.request.urlopen(req, timeout=15) as r:
         res = json.loads(r.read()).get("results") or []
-    named = [x for x in res if x.get("person_id")]
-    if not named:
-        return None, None, (res[0]["similarity"] if res else None)
-    best = named[0]
-    # the top named face decides; a second face of the same person near it makes a weak match count
-    votes = sum(1 for x in named if x["person_id"] == best["person_id"] and x["similarity"] >= floor - 0.03)
-    if best["similarity"] >= threshold or (votes >= 3 and best["similarity"] >= floor):
-        return best["person_id"], best.get("person_name"), round(best["similarity"], 3)
-    return None, None, round(best["similarity"], 3)
+    per = {}
+    for x in res:                      # photolib returns them best first
+        if x.get("person_id"):
+            per.setdefault(x["person_id"], []).append(x)
+    if not per:
+        return None, None, (round(res[0]["similarity"], 3) if res else None)
+    score = {pid: sum(f["similarity"] for f in fs[:ID_K]) / ID_K for pid, fs in per.items()}
+    ranked = sorted(score, key=score.get, reverse=True)
+    pid = ranked[0]
+    top = per[pid][0]
+    lead = score[pid] - (score[ranked[1]] if len(ranked) > 1 else 0.0)
+    if (top["similarity"] >= threshold or score[pid] >= floor) and lead >= margin:
+        return pid, top.get("person_name"), round(top["similarity"], 3)
+    return None, None, round(top["similarity"], 3)
 
 
 # ---- events out (GET /events, SSE): the brain's camera scenarios (app/core/watchers.py) ----
@@ -651,7 +667,8 @@ class Eye(threading.Thread):
 
     def _identify(self, ev, fid, jpg, track, faces=1):
         try:
-            pid, name, sim = identify(jpg, float(self.g.get("id_threshold", 0.5)), float(self.g.get("id_floor", 0.45)))
+            pid, name, sim = identify(jpg, float(self.g.get("id_threshold", 0.5)), float(self.g.get("id_floor", 0.45)),
+                                     float(self.g.get("id_margin", 0.03)))
         except Exception as e:
             log(f"{self.id}: photolib:", e)
             self.reader.note("warn", f"photolib не ответил: {e}")
