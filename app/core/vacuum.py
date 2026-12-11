@@ -658,12 +658,38 @@ def chain():
     _chain_save()
 
 
+def _after_map(where):
+    """A start asked while the robot gets its reference map back after a run (a reboot, ~1.5 min): kept and done
+    when the map is in - not refused (2026-12-11: «пропылесось ковер» 4 s before the map loaded got «через пару минут
+    можно» and was lost). The zones are planned then, on the loaded map; any command meanwhile drops it."""
+    if where and not targets(where) and not room(where)[1]:
+        known = ", ".join(k for k in (conf().get("zones") or {}) if not k.startswith("_"))
+        return f"Не знаю, где у пылесоса «{where}»." + (f" Знаю: {known}." if known else "")
+    vacrescue.cancel()
+    asked = time.time()
+
+    def later():
+        t0 = time.time()
+        while (vacmapbak.RESTORING[0] or vacmapbak.AFTER[0]) and time.time() - t0 < 360:
+            time.sleep(2)
+        time.sleep(3)
+        if vacrescue._job["cmd_at"] > asked:
+            log(f"vacuum: the start asked while it recalled its map dropped: another command since")
+            return
+        log(f"vacuum: the start asked while it recalled its map: {act('start', where)}")
+    threading.Thread(target=later, daemon=True, name="vacuum-after-map").start()
+    log(f"vacuum: start ({where or 'all'}) waits for the map")
+    return f"Пылесос как раз вспоминает карту после уборки, через минуту-две сам поедет убирать: {where or 'всю квартиру'}."
+
+
 def act(action, where=""):
     """-> a line for the person. Repeats are guarded: start while it cleans, home while it is home."""
     if not url():
         return "Пылесос мне не настроен."
     if action not in ACTIONS:
         action = "status"
+    if action == "start" and (vacmapbak.RESTORING[0] or vacmapbak.AFTER[0]):
+        return _after_map(where)
     try:
         s = state()
         st = s.get("status")
@@ -673,8 +699,6 @@ def act(action, where=""):
             _call("/capabilities/LocateCapability", {"action": "locate"})
             return "Пылесос подал голос."
         vacrescue.cancel()              # a person drives it now: a rescue in progress steps aside
-        if action == "start" and vacmapbak.RESTORING[0]:
-            return "Пылесос сейчас вспоминает карту, через пару минут можно."
         if action == "start":
             if where:
                 ts, jobs, why = plan_jobs(where)
