@@ -850,6 +850,14 @@ def _control(desc_url, svc="AVTransport"):
     return _desc[(desc_url, svc)]
 
 
+class DlnaError(OSError):
+    """A renderer's refusal: its UPnP code and words, not a bare "HTTP Error 500" (2026-12-11: the code
+    was in the body nobody read, and the TV's 501 had to be dug out by hand)."""
+    def __init__(self, action, code, text):
+        super().__init__(f"{action}: UPnP {code} {text}".strip())
+        self.code = code
+
+
 def soap(desc_url, action, args="", svc="AVTransport", timeout=10):
     body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
             's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
@@ -857,8 +865,12 @@ def soap(desc_url, action, args="", svc="AVTransport", timeout=10):
             f'</u:{action}></s:Body></s:Envelope>')
     req = urllib.request.Request(_control(desc_url, svc), data=body.encode(), headers={
         "Content-Type": 'text/xml; charset="utf-8"', "SOAPACTION": f'"urn:schemas-upnp-org:service:{svc}:1#{action}"'})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode(errors="replace")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        x = e.read().decode(errors="replace")
+        raise DlnaError(action, _tag(x, "errorCode") or f"HTTP {e.code}", _tag(x, "errorDescription") or "") from None
 
 
 def volume(desc_url, to):
@@ -1052,8 +1064,17 @@ def _start(i, at=0.0):
         soap(S["renderer"], "Stop")
     except OSError:
         pass
-    soap(S["renderer"], "SetAVTransportURI", f"<CurrentURI>{escape(url)}</CurrentURI><CurrentURIMetaData>{escape(didl)}</CurrentURIMetaData>")
-    soap(S["renderer"], "Play", "<Speed>1</Speed>")
+    try:
+        soap(S["renderer"], "SetAVTransportURI", f"<CurrentURI>{escape(url)}</CurrentURI><CurrentURIMetaData>{escape(didl)}</CurrentURIMetaData>")
+        soap(S["renderer"], "Play", "<Speed>1</Speed>")
+    except OSError as e:
+        err(f"start {p}: {e!r}")
+        # the TV's player hung after a cold start (2026-12-11 23:32): the first film timed out, then every
+        # file got 501 at once, also one that had played that day; Exit did not wake it. Nothing here can
+        # (off by the network is easy, on is not) - so she says what to do, not «HTTP Error 500»
+        if isinstance(e, TimeoutError) or getattr(e, "code", None) == "501":
+            raise OSError("плеер телевизора завис и не принимает видео. Выключи телевизор, включи снова и повтори") from None
+        raise
     S.update(index=i, state="starting", pos=float(at or 0), dur=duration(p), seen_play=False, stopped_by_us=False,
              at=time.time(), base=float(at or 0), base_mode="add" if at else None, held=None, woke=False)
     err(f"play {i + 1}/{len(S['queue'])}: {p}")
