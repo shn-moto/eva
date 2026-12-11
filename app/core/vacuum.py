@@ -94,6 +94,30 @@ def state():
     return out
 
 
+BASIC = "/capabilities/BasicControlCapability"
+
+
+def _pause_then(st):
+    """Pause first where the firmware refuses the next command (gen1, seen in its state machine 2026-12-11):
+    in Zoning it ignores Home («Invalid Event RE_App_Home for current state [Zoning]»), in BackToDock it ignores
+    Stop - Pause is taken in both, and from Pause both a zone and Home are. -> the status after the pause."""
+    if st not in ("cleaning", "moving", "returning"):
+        return st
+    _call(BASIC, {"action": "pause"})
+    for _ in range(8):
+        time.sleep(1)
+        st = state().get("status")
+        if st in ("paused", "idle", "docked", "error"):
+            break
+    return st
+
+
+def send_home():
+    """Home from any state: a zone ignores a bare Home and kept cleaning (2026-12-11, tried live) - paused first."""
+    _pause_then(state().get("status"))
+    _call(BASIC, {"action": "home"})
+
+
 def _say_state(s):
     line = f"Пылесос {STATUS.get(s.get('status'), s.get('status') or 'молчит')}"
     if s.get("status") == "error" and s.get("error"):
@@ -518,14 +542,16 @@ def chain_resume(status):
         _chain_go()
 
 
-def _job_start(jobs):
-    """Send the first of `jobs` [(name, rects)] to the robot, the rest wait for chain()."""
+def _job_start(jobs, verify=True):
+    """Send the first of `jobs` [(name, rects)] to the robot, the rest wait for chain(). verify: the 30 s check
+    with its Telegram line - off where chain() checks the start itself and has a way on after a failure."""
     name, z = jobs[0]
     body = _zone_rects(z)
     _call("/capabilities/ZoneCleaningCapability", body)
     vacslip.zone(z, name)
     log(f"vacuum: zones for {name}: {z}" + (f"; then {', '.join(n for n, _ in jobs[1:])}" if jobs[1:] else ""))
-    vacrescue.verify_start(name, again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
+    if verify:
+        vacrescue.verify_start(name, again=lambda: _call("/capabilities/ZoneCleaningCapability", body))
     _chain.update(jobs=list(jobs[1:]), at=time.time())
     _chain_save()
     _chain_go()
@@ -534,16 +560,12 @@ def _job_start(jobs):
 def _next_room(jobs, st):
     """Send the next room while the robot heads home: the firmware refuses a zone in BackToDock and Valetudo still
     says ok (2026-12-09: «Invalid Event RE_App_ZonedClean for current state [BackToDock]», the kitchen never
-    started) - it is stopped first, and the start is checked. -> True when it cleans."""
+    started). It is paused first - Stop is refused in BackToDock too (2026-12-10: the hall never started after
+    the corridor, the stop did nothing), Pause is taken and a zone from Pause starts (tried live 2026-12-11).
+    -> True when it cleans; the start is checked here, so the 30 s check only from the dock."""
     for _ in range(2):
-        if st == "returning":
-            _call("/capabilities/BasicControlCapability", {"action": "stop"})
-            for _ in range(10):
-                time.sleep(1.5)
-                st = state().get("status")
-                if st != "returning":
-                    break
-        _job_start(jobs)
+        st = _pause_then(st)
+        _job_start(jobs, verify=st == "docked")
         for _ in range(10):
             time.sleep(2)
             st = state().get("status")
@@ -559,7 +581,7 @@ def chain():
     after all: the next room after the reference map is back (vacmapbak.after_run). Dropped on anybody's command
     (vacrescue.cancel), a low battery (it went to charge), the robot standing idle / in error for long, or after
     an error: a trip home then is the rescue's, not the room's end."""
-    bad, stood = False, None
+    bad, stood, from_dock = False, None, False
     while _chain["jobs"]:
         time.sleep(2)
         left = ", ".join(n for n, _ in _chain["jobs"])
@@ -578,6 +600,8 @@ def chain():
             if (s.get("battery") or 0) < profile.tune("vacuum.chain_battery", 30):
                 log(f"vacuum: rooms left undone, battery {s.get('battery')}%: {left}")
                 break
+            if st == "returning" and from_dock:
+                continue                # sent home for the next room: it starts from the dock
             if st == "docked":
                 # after_run keeps the run and puts the reference back (a reboot): the next room waits for it
                 time.sleep(40)
@@ -587,18 +611,30 @@ def chain():
                 if vacrescue._job["cmd_at"] > _chain["at"] or state().get("status") != "docked":
                     log(f"vacuum: rooms left undone, it did not stay on the dock: {left}")
                     break
-            jobs = _chain["jobs"]
+            jobs = list(_chain["jobs"])
             try:
                 ok = _next_room(jobs, st)
             except Exception as e:
                 log(f"vacuum: next room {jobs[0][0]}: {e}")
                 ok = False
+            if not ok and st != "docked" and not from_dock:
+                # not taken on its way: home, and the room from the dock once the reference map is back in its
+                # head - one way more before giving up (2026-12-10: the hall dropped at the first refusal)
+                _chain.update(jobs=jobs)
+                _chain_save()
+                from_dock = True
+                try:
+                    send_home()
+                    log(f"vacuum: next room {jobs[0][0]} from the dock instead")
+                    continue
+                except Exception as e:
+                    log(f"vacuum: home for the next room: {e}")
             if not ok:
                 vacrescue._tell(f"{conf().get('name') or 'Пылесос'} не поехал убирать {left}.")
                 break
-            bad, stood = False, None
+            bad, stood, from_dock = False, None, False
             continue
-        if st in ("idle", "error"):
+        if st in ("idle", "error", "paused"):
             # idle in the middle: a way out (vacslip) hands it back in seconds; error: the rescue's
             bad = bad or st == "error"
             stood = stood or time.time()
@@ -689,7 +725,7 @@ def act(action, where=""):
                 return "Пылесос и так на базе."
             if st == "returning":
                 return "Пылесос уже едет на базу."
-            _call("/capabilities/BasicControlCapability", {"action": "home"})
+            send_home()
             log("vacuum: home")
             return "Пылесос поехал на базу."
         if action in ("pause", "stop"):

@@ -392,12 +392,12 @@ def _resume(was):
         if rest:
             vac._call("/capabilities/ZoneCleaningCapability", vac._zone_rects(rest))
             return f"the rest of the zone sent ({len(rest)} of {len(z)} rects: {rest})"
-        vac._call("/capabilities/BasicControlCapability", {"action": "home"})
+        vac.send_home()
         return "the zone was swept already - sent home"
     if st == "paused":
         vac._call("/capabilities/BasicControlCapability", {"action": "start"})
         return "resumed"
-    vac._call("/capabilities/BasicControlCapability", {"action": "home"})
+    vac.send_home()
     return f"sent home ({st}: a plain start would make a new map)"
 
 
@@ -464,7 +464,7 @@ def escape(was):
         if was == "cleaning":       # caught here before: _resume leaves the spot out (_holes)
             how = _resume(was)
         else:
-            vac._call("/capabilities/BasicControlCapability", {"action": "home"})
+            vac.send_home()
             how = "sent home"
         log(f"vacuum slip: out by a turn of {out:+d}°, {how}")
         _rescue()._note(f"[пылесос: буксовал на месте, Ева вывела его поворотом на {out:+d}° и отъездом; {how}]")

@@ -266,7 +266,7 @@ def _run(why):
                     time.sleep(5)
                     if _attrs().get("status") != "moving":
                         break
-            v._call("/capabilities/BasicControlCapability", {"action": "home"})
+            v.send_home()
         except Exception as e:
             log(f"vacuum rescue: try {k}: {e}")
         log(f"vacuum rescue: try {k}/{TRIES}: {how}" + (f" (in {room})" if room else ""))
