@@ -2866,13 +2866,18 @@ async function vcPoll() {
   $("#vc-map").classList.remove("loading");
   VC.polling = true; vcPaint(); VC.polling = false; vcLog(); vcCopyUi();
   if (copy) return;                        // a copy does not change: no polling until the live map is chosen again
+  const st = (VC.map && VC.map.state || {}).status;
+  if (st !== VC.lastSt) {                  // docked after a run: its copy is kept ~20 s later, the reference back ~2 min
+    if (st === "docked" && VC.lastSt) { setTimeout(vcHist, 30000); setTimeout(vcHist, 150000); }   // later (2026-12-11:
+    VC.lastSt = st;                        // the nursery's run missing from the list until the page was reopened)
+  }
   VC.timer = setTimeout(vcPoll, VC.err ? 10000 : VC.map && ["cleaning", "returning", "moving"].includes((VC.map.state || {}).status) ? 2500 : 6000);
 }
 $("#vc-open").onclick = async () => {
   $("#vc").hidden = false; $("#vc-map").innerHTML = `<div class="help">загружаю план…</div>`;
   try { VC.home = WS.home || await api("/api/sense/home"); VC.page = await api("/api/vacuum/page"); VC.page.places = VC.page.places || []; VC.page.areas = VC.page.areas || [];
     VC.pairs = []; VC.pend = null; VC.preview = null; VC.draft = []; VC.zone = null;
-    VC.logTop = null; VC.copy = null; VC.allz = null; VC.cache = {}; vcRender(); vcPoll(); vcLog(true); vcHist(); vcAllZones(); } catch (e) { toast(e.message); $("#vc-map").innerHTML = `<div class="help">План дома не загрузился: ${esc(e.message)}</div>`; }
+    VC.logTop = null; VC.copy = null; VC.allz = null; VC.cache = {}; VC.lastSt = null; vcRender(); vcPoll(); vcLog(true); vcHist(); vcAllZones(); } catch (e) { toast(e.message); $("#vc-map").innerHTML = `<div class="help">План дома не загрузился: ${esc(e.message)}</div>`; }
 };
 $("#vc-close").onclick = () => { $("#vc").hidden = true; clearTimeout(VC.timer); };
 $("#vc-hist").onchange = e => { VC.copy = e.target.value || null; VC.preview = null; VC.pairs = []; vcCopyUi(); vcPoll(); };
