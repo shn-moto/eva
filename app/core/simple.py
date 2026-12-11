@@ -89,6 +89,30 @@ def _say_time(t):
     return f"{day}{t.hour}:{t.minute:02d}"
 
 
+def said_time(text):
+    """A time said in the phrase -> a datetime ahead, or None: «в 5:00», «в 5 утра», «в 7 часов вечера», «завтра в 6:30»,
+    «через 20 минут», «через час». A bare «в 5» is not taken (a number of something). A vacuum start with a time
+    goes to the calendar (2026-12-10: «Отправь максима убирать зал в 5:00» started it at 23:50 at once)."""
+    low = (text or "").lower()
+    m = re.search(r"через\s+(\d+|полчаса|час)\s*(мин\w*|час\w*|ч(?!\w))?", low)
+    if m:
+        g, unit = m.group(1), m.group(2) or ""
+        mins = 30 if g == "полчаса" else 60 if g == "час" else int(g) * (60 if unit.startswith("ч") else 1)
+        return when({"minutes": mins})
+    for m in re.finditer(r"(?<!\w)(?:в|к|на)\s+(\d{1,2})(?:[:.](\d{2})|(\s*час\w*))?(?:\s+(утра|ночи|дня|вечера))?(?!\w)", low):
+        if not (m.group(2) or m.group(3) or m.group(4)):
+            continue
+        h, mi, part = int(m.group(1)), int(m.group(2) or 0), m.group(4)
+        if part in ("дня", "вечера") and h < 12:
+            h += 12
+        elif part == "ночи" and h == 12:
+            h = 0
+        if h > 23 or mi > 59:
+            continue
+        return when({"time": f"{h}:{mi:02d}", "day": "tomorrow" if "завтр" in low else None, "_text": low})
+    return None
+
+
 class NotSimple(Exception):
     """The phrase lacks what a rule needs (no time, nothing to remind of): Claude's, not a question back -
     «напомни Маше купить хлеб» came as remind without a time, and it is a reminder for someone else."""
@@ -121,6 +145,10 @@ def run(intent, r, person, ask=False):
         if inp["action"] not in ("status", "locate") and not person.may("known"):
             out = "Пылесосом командую только для семьи."
             return out, ("vacuum", inp, out)
+        t = said_time(r.get("_text")) if inp["action"] == "start" else None
+        if t:
+            from core import cmdplan
+            return cmdplan.vacuum_at(t, inp.get("room", ""), person)
         out = vacuum.act(inp["action"], inp.get("room", ""))
         return out, ("vacuum", inp, out)
     if intent == "weather":

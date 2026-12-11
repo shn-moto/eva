@@ -246,6 +246,8 @@ if __name__ == "__main__":
     threading.Thread(target=screen.watch, daemon=True).start()
     from core import calendar          # the scheduler: reminders, alarms, birthdays (skills/calendar)
     calendar.start()
+    from core import cmdplan           # short commands at a time / one after another: its calendar action, waits
+    cmdplan.start()
     from core import listeners         # rules over every logged phrase (the admin page edits them)
     listeners.start()
     from core import commands          # short commands of Telegram (the admin page «Команды»)

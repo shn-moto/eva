@@ -1336,7 +1336,7 @@ window.addEventListener("hashchange", () => { const d = location.hash.slice(1); 
 // ---- calendar (the brain's app/core/calendar.py) ----
 const CAL = { data: { events: [], birthdays: [] }, month: new Date(), sel: null };
 const CWD = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
-const ACT = { remind: "напомнить", music: "музыка", alarm: "будильник", task: "поручение" };
+const ACT = { remind: "напомнить", music: "музыка", alarm: "будильник", task: "поручение", command: "команда" };
 const EVERY = { day: "каждый день", weekdays: "по будням", weekend: "по выходным", week: "по дням", month: "каждый месяц", year: "каждый год" };
 const isoDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 function occurs(e, day) {               // does a (repeating) event fall on this day (yyyy-mm-dd)?

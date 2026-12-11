@@ -146,7 +146,7 @@ def _repeat_text(r):
 
 
 def _line(t, e):
-    what = {"remind": "напомнить", "music": "музыка", "alarm": "будильник", "task": "задание"}[e["action"]]
+    what = SHORT.get(e["action"], e["action"])
     extra = e.get("query") or e.get("text") or ""
     return (f"{DAYS[t.weekday()][:2]} {t:%d.%m %H:%M} - {what}: {e.get('title')}"
             + (f" ({extra})" if extra and extra != e.get("title") else "")
@@ -194,7 +194,7 @@ def remove(args, person):
     return f"Удалила: «{e.get('title')}» ({_repeat_text(e.get('repeat'))})." if e else f"Нет события {args['id']}."
 
 
-SHORT = {"remind": "напомнить", "music": "музыка", "alarm": "будильник", "task": "задание"}
+SHORT = {"remind": "напомнить", "music": "музыка", "alarm": "будильник", "task": "задание", "command": "команда"}
 
 
 def day_brief(day="tomorrow"):
@@ -205,7 +205,7 @@ def day_brief(day="tomorrow"):
     occ = [(t, e) for t, e in cal.upcoming(span[1] + 2) if span[0] <= (t.date() - today).days <= span[1]]
 
     def item(t, e):
-        what = SHORT[e["action"]]
+        what = SHORT.get(e["action"], e["action"])
         extra = e.get("text") or e.get("title") or ""
         s = f"в {t.hour}:{t.minute:02d} {what}" + (f": {extra}" if extra and extra != what else "")
         return s + (f", для {e['who']}" if e.get("who") else "")

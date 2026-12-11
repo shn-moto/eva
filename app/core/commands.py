@@ -8,6 +8,7 @@
                            the next message is it
     @# вопрос              Claude, even while the paid API is switched off (/smart in the menu); bare - she asks for it
     @  /help               the list
+    (5:00)@V зал -> @1 Максим закончил   at a time and / or one after another: core/cmdplan.py
 
 /var/lib/eva/commands.json, edited on the admin page «Команды» (made here from the speakers if missing):
     {"commands": [{"id": "say_kitchen", "key": "2", "title": "Сказать на кухне", "action": "say",
@@ -147,6 +148,20 @@ def _parse(text):
     return ("unknown", key)
 
 
+def resolve(line):
+    """One command line -> (command, its text); ValueError - nothing one can run as it is (core/cmdplan.py)."""
+    p = _parse(line.strip())
+    if p is None:
+        raise ValueError("не команда")
+    if p[0] == "help":
+        raise ValueError("это список команд")
+    if p[0] == "unknown":
+        raise ValueError(f"команды @{p[1]} нет")
+    if p[0] == "where":
+        return {"action": "where", "key": p[1] + "?", "title": "", "target": p[1]}, ""
+    return p[1], p[2]
+
+
 def _ago(t):
     from skills.home import _ago as ago
     day = "" if time.strftime("%j", time.localtime(t)) == time.strftime("%j") else time.strftime("%d.%m ", time.localtime(t))
@@ -256,6 +271,9 @@ def _simple(c, text, person):
             a, where = vacuum.parse(said)
             if a == "start":
                 where = vacuum.where_from(where, said)
+            elif a == "status" and said and vacuum.targets(said):
+                # rooms alone are a start: «@V зал, кухня» (2026-12-11, the user's own syntax)
+                a, where = "start", vacuum.where_from(said, said)
         r = {"action": a, "query": where}
     elif act == "index":
         r = {"action": arg if arg in ("start", "status", "stop") else
@@ -281,6 +299,10 @@ def handle(text, person, key):
     waiting, until = _pending.pop(key, (None, 0))
     if waiting:
         _pending_save()
+    from core import cmdplan            # «(5:00)@V зал», «@V зал -> @1 готово»
+    planned = cmdplan.handle(text, person, key)
+    if planned:
+        return planned
     p = _parse(text)
     if p is None:
         if not waiting or time.time() > until or text.startswith("/") or "[прислан файл:" in text:

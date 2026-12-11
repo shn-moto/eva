@@ -513,7 +513,7 @@ def _from_dock(st, what, go):
     return f"Пылесос поехал убирать: {what}."
 
 
-_chain = {"jobs": [], "at": 0.0, "thread": None}
+_chain = {"jobs": [], "at": 0.0, "thread": None, "ended": None}     # ended: (when, [rooms left undone])
 CHAIN = "/var/lib/eva/vacuum-chain.json"    # the rooms still to go: a brain restart mid-run keeps them
 
 
@@ -524,6 +524,11 @@ def _chain_save():
         os.replace(CHAIN + ".tmp", CHAIN)
     except OSError as e:
         log(f"vacuum: {e}")
+
+
+def chain_busy():
+    """Rooms still to go, or the chain deciding on the next one (core/cmdplan.py waits for the run's end)."""
+    return bool(_chain["jobs"]) or bool(_chain["thread"] and _chain["thread"].is_alive())
 
 
 def _chain_go():
@@ -643,6 +648,7 @@ def chain():
                 break
         else:
             stood = None
+    _chain["ended"] = (time.time(), [n for n, _ in _chain["jobs"]])
     _chain["jobs"] = []
     _chain_save()
 
