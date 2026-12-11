@@ -264,6 +264,7 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "ева буди меня по будням в семь" -> {"to_eva":true,"intent":"claude"}
 "ева напомни в шесть позвонить бабушке" -> {"to_eva":true,"intent":"remind","query":"позвонить бабушке","time":"06:00"}
 "напомни выключить суп через час" -> {"to_eva":true,"intent":"remind","query":"выключить суп","minutes":60}
+"напомни через 5 минут проверить духовку" -> {"to_eva":true,"intent":"remind","query":"проверить духовку","minutes":5}
 "ева напомни маше купить хлеб" -> {"to_eva":true,"intent":"claude"}
 "засеки десять минут" -> {"to_eva":true,"intent":"timer","minutes":10}
 "ева запусти индексацию" -> {"to_eva":true,"intent":"photo_indexing","action":"start"}
@@ -286,6 +287,7 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "ева убери на кухне пылесосом" -> {"to_eva":true,"intent":"vacuum","query":"кухня","action":"start"}
 "ева пропылесось вокруг стола в зале" -> {"to_eva":true,"intent":"vacuum","query":"вокруг стола в зале","action":"start"}
 "ева пусть максим уберёт детскую" -> {"to_eva":true,"intent":"vacuum","query":"детская","action":"start"}
+"отправь максима убирать кухню через 5 минут" -> {"to_eva":true,"intent":"vacuum","query":"кухня","action":"start"}
 "ева отправь максима домой" -> {"to_eva":true,"intent":"vacuum","action":"home"}
 "ева отправь пылесос на базу" -> {"to_eva":true,"intent":"vacuum","action":"home"}
 "поставь пылесос на паузу" -> {"to_eva":true,"intent":"vacuum","action":"pause"}

@@ -40,6 +40,12 @@ def _hm(s):
 
 
 def when(r, nearest=False):
+    """The time said in the phrase itself when it is plain there (said_time), else the router's: it read «через 5
+    минут» as 300 minutes (2026-12-11). -> a datetime in the future, or None."""
+    return said_time(r.get("_text")) or _when(r, nearest)
+
+
+def _when(r, nearest=False):
     """The router's time -> a datetime in the future, or None.
     minutes: from now; time "HH:MM" (+ day tomorrow): the next such moment. nearest: «в шесть» is the
     nearer of 6:00 and 18:00 (a reminder); an alarm keeps the hour as said («в 7» = 7:00)."""
@@ -98,7 +104,7 @@ def said_time(text):
     if m:
         g, unit = m.group(1), m.group(2) or ""
         mins = 30 if g == "полчаса" else 60 if g == "час" else int(g) * (60 if unit.startswith("ч") else 1)
-        return when({"minutes": mins})
+        return _when({"minutes": mins})
     for m in re.finditer(r"(?<!\w)(?:в|к|на)\s+(\d{1,2})(?:[:.](\d{2})|(\s*час\w*))?(?:\s+(утра|ночи|дня|вечера))?(?!\w)", low):
         if not (m.group(2) or m.group(3) or m.group(4)):
             continue
@@ -109,8 +115,20 @@ def said_time(text):
             h = 0
         if h > 23 or mi > 59:
             continue
-        return when({"time": f"{h}:{mi:02d}", "day": "tomorrow" if "завтр" in low else None, "_text": low})
+        return _when({"time": f"{h}:{mi:02d}", "day": "tomorrow" if "завтр" in low else None, "_text": low})
     return None
+
+
+def _vacuum_said(text):
+    """The phrase is to the vacuum, not a reminder: it names the robot (by its name in the profile, or «пылесос»)
+    and asks nothing to be reminded."""
+    low = (text or "").lower()
+    if not low or re.search(r"напомн|не забуд", low):
+        return False
+    from core import vacuum
+    name = (vacuum.conf().get("name") or "").lower()
+    words = re.findall(r"\w+", low)
+    return bool(re.search(r"пылес", low) or (len(name) >= 4 and any(w.startswith(name[:5]) for w in words)))
 
 
 class NotSimple(Exception):
@@ -181,6 +199,10 @@ def run(intent, r, person, ask=False):
         else:
             out = photos.index({"action": action}, person)
         return out, ("photo_indexing", {"action": action}, out)
+    if intent == "remind" and _vacuum_said(r.get("_text")):
+        # «Отправь Максима убирать кухню через 5 минут» came as a reminder «убирать кухню» (2026-12-11)
+        log(f"simple: remind names the vacuum, no «напомни» - vacuum")
+        return run("vacuum", dict(r, action="start"), person, ask)
     if intent in ("alarm_set", "remind", "timer"):
         from skills import calendar
         if not person.may("known"):
