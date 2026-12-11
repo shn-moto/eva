@@ -39,6 +39,8 @@ def chat_person(req):
     return identity.GUEST
 
 
+_COPIES = {}      # the admin page's map copies: name -> (map, its fit, the fit drawn, anchors)
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -74,19 +76,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self._json(200, {"copies": vacmapbak.copies(), "restoring": vacmapbak.RESTORING[0]})
                 if u.path == "/vacuum/map":
                     copy = q.get("copy")
-                    if copy:                    # a copy from the robot's history (vacmapbak), drawn with its own fit
-                        from core import vacmapbak
-                        raw, cal = vacmapbak.copy_map(copy)
-                        d = vacmap.decode(raw)
+                    hit = _COPIES.get(copy) if copy else None
+                    if hit:                     # a copy never changes: the robot is not asked twice (2026-12-11)
+                        d, cal, al, anc = hit
                     else:
-                        d = vacmap.decode(vacuum._call("/state/map", timeout=8))
+                        if copy:                # a copy from the robot's history (vacmapbak), drawn with its own fit
+                            from core import vacmapbak
+                            raw, cal = vacmapbak.copy_map(copy)
+                            d = vacmap.decode(raw)
+                        else:
+                            d = vacmap.decode(vacuum._call("/state/map", timeout=8))
+                        al, anc = (cal or vacuum.align()) if copy else vacuum.align(), []
+                        if al and not d["default"] and vacuum.home():
+                            try:
+                                anc = vacmap.anchors(vacuum.home(), d, al)
+                            except Exception as e:
+                                log(f"vacuum: anchors: {e}")
+                        if copy and cal:        # drawn with the fit in use it follows that fit: not kept
+                            while len(_COPIES) >= 12:
+                                _COPIES.pop(next(iter(_COPIES)))
+                            _COPIES[copy] = (d, cal, al, anc)
                     st = vacuum.state()
-                    al, anc = (cal or vacuum.align()) if copy else vacuum.align(), []
-                    if al and not d["default"] and vacuum.home():
-                        try:
-                            anc = vacmap.anchors(vacuum.home(), d, al)
-                        except Exception as e:
-                            log(f"vacuum: anchors: {e}")
                     from core import vacslip      # the zone Eva gave it (the page draws it while it cleans one)
                     zone = None if copy or not vacslip._st["zone"] else {"rects": vacslip._st["zone"], "name": vacslip._st.get("zone_name") or ""}
                     return self._json(200, dict(d, state=st, align=al, anchors=anc, copy=copy or None, zone=zone,

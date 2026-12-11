@@ -296,13 +296,29 @@ def verify_start(what, after=30, again=None):
     said it went). A failed start goes to vacuum.notify in Telegram, with the robot's own reason.
     `again`: the same start, sent once more when the robot lost its map at the dock and Eva gave it back its newest
     good copy (core/vacmapbak.py; user, 2026-12-07: «ева должна возвращать ему в голову самый свежий бэкап карты»)."""
+    asked = time.time()
+
     def run():
         time.sleep(after)
         try:
             st = _attrs()
         except Exception:
             return
-        if st.get("status") in ("cleaning", "moving", "returning", "paused"):
+        span = after                    # how far back its own sounds belong to this start
+        if st.get("status") == "returning":
+            # no zone is done in half a minute: going home already is a refusal (2026-12-11: «канарейки», a zone
+            # wholly outside its map - docked -> returning in 20 s, the check took it for a start, nobody was told)
+            t0 = time.time()
+            while st.get("status") == "returning" and time.time() - t0 < 150:
+                time.sleep(5)
+                try:
+                    st = _attrs()
+                except Exception:
+                    return
+            if st.get("status") != "docked" or _job["cmd_at"] > asked:     # sent home by somebody: not a refusal
+                return
+            span = after + time.time() - t0
+        elif st.get("status") in ("cleaning", "moving", "paused"):
             return
         out = _ssh("cut -d' ' -f1 /proc/uptime; grep -a 'DoSpeaker' /run/shm/EVENTTASK_normal.log | tail -4") or ""
         lines = out.split("\n")
@@ -311,12 +327,12 @@ def verify_start(what, after=30, again=None):
             up = float(lines[0]) * 1000
             for ln in lines[1:]:
                 f = ln.split()
-                if f and f[0].isdigit() and up - int(f[0]) < (after + 15) * 1000:
+                if f and f[0].isdigit() and up - int(f[0]) < (span + 15) * 1000:
                     snd = ln.rsplit("/", 1)[-1].split(".wav")[0]
                     reason = WHY_NOT.get(snd, reason)
         except ValueError:
             pass
-        if again and st.get("status") == "docked" and lost_map(lines, after):
+        if again and st.get("status") == "docked" and lost_map(lines, span):
             from core import vacmapbak
             name = vacmapbak.restore()
             if name:
@@ -329,11 +345,42 @@ def verify_start(what, after=30, again=None):
                 except Exception as e:
                     log(f"vacuum: start again: {e}")
             reason = "не понял, где он; вернуть ему сохранённую карту не вышло, поможет полная уборка от базы"
+        if not reason or reason == WHY_NOT["zone_failed"]:
+            reason = _off_map() or reason
         line = f"{_vac().conf().get('name') or 'Пылесос'} не поехал убирать {what}: {reason or 'сразу вернулся'}."
         log(f"vacuum: start failed: {line}")
         _note(f"не поехал убирать {what}: {reason or 'сразу вернулся'}")
         _tell(line)
     threading.Thread(target=run, daemon=True, name="vacuum-verify").start()
+
+
+def _off_map():
+    """The zone just refused lies off the map in its head -> why, said plainly; else None. The reference map is the
+    one it starts with (core/vacmapbak.py): a room it never saw there is unknown space, and a zone wholly in it it
+    may refuse (2026-12-11: «канарейки» in the kids' room, the reference made with that door shut; on 12-08 a
+    zone of the whole room, touching the corridor's floor, went)."""
+    try:
+        from core import vacslip
+        rects = vacslip._st.get("zone")
+        if not rects:
+            return None
+        d = vacmap.decode(_vac()._call("/state/map", timeout=10))
+        px = d["px"]
+        floor = {(x + k, y) for x, y, n in d["floor"] for k in range(n)}
+        cells = seen = 0
+        for x1, y1, x2, y2 in rects:
+            for cx in range(int(min(x1, x2) // px), int(max(x1, x2) // px)):
+                for cy in range(int(min(y1, y2) // px), int(max(y1, y2) // px)):
+                    cells += 1
+                    seen += (cx, cy) in floor
+    except Exception as e:
+        log(f"vacuum: zone on the map: {e}")
+        return None
+    if not cells or seen / cells > 0.05:
+        return None
+    log(f"vacuum: the refused zone is off its map ({seen} of {cells} cells on its floor)")
+    return ("этого места нет на его карте — эталон снят, когда он туда не заезжал. Убери эту комнату целиком "
+            "при открытой двери, а потом сделай ту карту эталоном (страница «Пылесос», список карт)")
 
 
 def lost_map(lines, after):

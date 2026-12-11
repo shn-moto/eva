@@ -317,6 +317,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 #vc-body > div { min-height: 0; min-width: 0; }
 #vc-map { padding: 14px; display: flex; align-items: center; justify-content: center; }
 #vc-map svg { width: 100%; height: 100%; max-height: 78vh; user-select: none; }
+#vc-map.loading svg { opacity: .4; transition: opacity .15s; }
 #vc-side { border-left: 1px solid var(--line); padding: 12px 14px; font-size: 13px; overflow: auto; }
 #vc-side .big { font-size: 22px; font-weight: 600; margin: 2px 0 8px; }
 #vc-side .kv { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 3px 0; border-bottom: 1px solid var(--line); }
@@ -539,7 +540,6 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <button class="btn" id="ws-rec" style="display:none" title="Ходи по этой комнате полторы минуты: запомнится, какие линии от этого шевелятся">Я тут, запомни</button>
       <button class="btn" id="ws-add" style="display:none" title="Новое место на плане">+ место</button>
       <button class="btn" id="ws-label" style="display:none" title="Подпись комнаты">+ подпись</button>
-      <button class="btn primary" id="ws-save">Сохранить план</button>
       <button class="btn" id="ws-close">Закрыть</button></div>
     <div id="ws-body"><div id="ws-map"></div><div id="ws-side"></div></div>
   </div>
@@ -555,7 +555,6 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <label class="tog" title="Где он проехал за эту уборку"><input type="checkbox" id="vc-track" checked> путь</label>
       <label class="tog" title="Зона, которую он убирает сейчас (комната или область, разрезанная на прямоугольники)"><input type="checkbox" id="vc-zone" checked> зона</label>
       <label class="tog" title="Зоны всех комнат и своих областей — прямоугольники, которые он получит по слову «убери …»"><input type="checkbox" id="vc-zones"> зоны комнат</label>
-      <button class="btn" id="vc-save">Сохранить</button>
       <button class="btn" id="vc-close">Закрыть</button></div>
     <div id="vc-body"><div id="vc-map"></div><div id="vc-side"></div></div>
     <div id="vc-log"></div>
@@ -571,7 +570,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 <div id="cm" class="modal" hidden>
   <div class="rs-box" style="width:min(1250px,100%)">
     <div class="bar"><span class="title">Команды</span><span class="sub">в Телеграме боту: «@1 перезвони», «@Имя?» — где человек, «@» — список; без Claude</span>
-      <span style="flex:1"></span><button class="btn" id="cm-add">Добавить</button><button class="btn primary" id="cm-save">Сохранить</button>
+      <span style="flex:1"></span><span class="help" style="margin-right:8px">всё сохраняется сразу</span><button class="btn" id="cm-add">Добавить</button>
       <button class="btn" id="cm-close">Закрыть</button></div>
     <div id="cm-list"></div>
   </div>
@@ -579,7 +578,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 <div id="sp" class="modal" hidden>
   <div class="rs-box" style="width:min(1000px,100%)">
     <div class="bar"><span class="title">Динамики</span><span class="sub">где Ева говорит вслух: «скажи на кухне…», «скажи на всех…»</span>
-      <span style="flex:1"></span><button class="btn" id="sp-add">Добавить динамик</button><button class="btn primary" id="sp-save">Сохранить</button>
+      <span style="flex:1"></span><span class="help" style="margin-right:8px">всё сохраняется сразу</span><button class="btn" id="sp-add">Добавить динамик</button>
       <button class="btn" id="sp-close">Закрыть</button></div>
     <div id="sp-list"></div>
   </div>
@@ -595,7 +594,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <div><b>Папки с музыкой</b> <span class="help">по одной в строке</span><textarea id="rc-music" rows="3"></textarea></div>
       <div><b>Телевизор для фильмов</b> <span class="help">DLNA-плеер: фильм играет он сам, колонка не участвует</span>
         <select id="rc-dmr"><option value="">— не выбран —</option></select> <button class="btn" id="rc-find">Найти в сети</button>
-        <div style="margin-top:8px"><button class="btn primary" id="rc-save">Сохранить</button> <span class="help" id="rc-now"></span></div></div>
+        <div style="margin-top:8px"><span class="help">сохраняется сразу</span> <span class="help" id="rc-now"></span></div></div>
     </div>
     <div class="bar" style="border-top:1px solid var(--line)"><button class="btn" id="rc-tv">Видео</button><button class="btn" id="rc-tm">Музыка</button>
       <span id="rc-path" class="sub" style="margin-left:10px"></span><span style="flex:1"></span>
@@ -607,7 +606,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 <div id="ls" class="modal" hidden>
   <div class="rs-box">
     <div class="bar"><span class="title">Слушатели</span><span class="sub">правила на каждую фразу, которую Ева записала в лог</span><span style="flex:1"></span>
-      <button class="btn" id="ls-new">Новый</button><button class="btn primary" id="ls-save">Сохранить</button><button class="btn" id="ls-close">Закрыть</button></div>
+      <span class="help" style="margin-right:8px">всё сохраняется сразу</span><button class="btn" id="ls-new">Новый</button><button class="btn" id="ls-close">Закрыть</button></div>
     <div class="rs-note">Проверяется от дешёвого к дорогому: чей голос → слова (регулярное выражение) → дети рядом → вопрос локальной модели (бесплатно, на GPU) → действие.
       «Сказать» и «Телеграм» — без Claude. «Команда Еве»: простую (включи музыку, громче, распечатай) выполняет локальный роутер бесплатно, остальное — Claude.</div>
     <div id="ls-body"><div id="ls-list"></div><div id="ls-edit"></div></div>
@@ -1471,11 +1470,14 @@ async function loadFamily() {
 }
 const LACT = { say: "сказать вслух", music: "включить музыку (текст — слова для поиска или ссылка)", telegram: "в Телеграм", eva: "команда Еве (простая — бесплатно, сложная — Claude)", log: "только в лог" };
 const opts = (o, v) => Object.entries(o).map(([k, t]) => `<option value="${k}"${k === v ? " selected" : ""}>${t}</option>`).join("");
-function lsRender() {
+function lsList() {
   $("#ls-list").innerHTML = LS.items.map((x, i) =>
     `<div class="li${i === LS.cur ? " on" : ""}${x.enabled ? "" : " off"}" data-i="${i}">${x.enabled ? "●" : "○"} ${esc(x.name || x.id)}</div>`).join("")
     || '<div class="help">Слушателей нет.</div>';
   document.querySelectorAll("#ls-list .li").forEach(e => e.onclick = () => { lsGrab(); LS.cur = +e.dataset.i; lsRender(); });
+}
+function lsRender() {
+  lsList();
   const x = LS.items[LS.cur];
   if (!x) { $("#ls-edit").innerHTML = ""; return; }
   // firings with their status (admin.py _listener_events): a row opens what happened, the error's text too
@@ -1573,7 +1575,7 @@ function lsRender() {
     const r = await fetch("/api/media?name=" + encodeURIComponent(file.name), { method: "POST", body: file });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { toast("не загрузилось: " + (j.detail || r.status)); label(); return; }
-    ta.value = j.path; x.track = file.name; x.trackUrl = j.path; label(); $("#ls-track").textContent += " (сохрани)";
+    ta.value = j.path; x.track = file.name; x.trackUrl = j.path; label(); lsSave();
   };
   function lsHits(hits) {
     {
@@ -1598,7 +1600,7 @@ function lsRender() {
         au.pause();
         ta.value = h.url; x.track = h.folder ? "папка " + h.url.replace(/^\/media\//, "") + " (все треки)"
           : (h.title || "") + (h.artist ? " — " + h.artist : ""); x.trackUrl = h.url;
-        label(); $("#ls-track").textContent += " (сохрани)";
+        label(); lsSave();
         $("#ls-hits").innerHTML = "";
         // a YouTube track goes into the music service's cache now: the tag then starts without YouTube's wait
         if (/^https?:/.test(h.url)) fetch("/api/music/prefetch?url=" + encodeURIComponent(h.url)).catch(() => {});
@@ -1613,7 +1615,7 @@ function lsRender() {
     $("#ls-res").textContent = (r.words === null ? "слова: не заданы" : r.words ? `слова: «${r.words}» ✓` : "слова: нет совпадения ✗")
       + (r.model !== null ? ` · модель: ${r.model}` : "");
   };
-  $("#ls-del").onclick = () => { if (confirm("Удалить слушателя? (сохранится по «Сохранить»)")) { LS.items.splice(LS.cur, 1); LS.cur = 0; lsRender(); } };
+  $("#ls-del").onclick = () => { if (confirm(`Удалить слушателя «${x.name || x.id}»?`)) { LS.items.splice(LS.cur, 1); LS.cur = 0; lsRender(); lsSave(`«${x.name || x.id}» удалён`, true); } };
 }
 function lsGrab() {                     // the form into the current listener
   const x = LS.items[LS.cur];
@@ -1826,14 +1828,15 @@ $("#rc-find").onclick = async () => {
     `<option value="${esc(d.url)}"${d.url === cur ? " selected" : ""}>${esc(d.name)} — ${esc(new URL(d.url).host)}</option>`).join("");
   toast(list.length ? `найдено: ${list.length}` : "DLNA-плееров не нашлось (телевизор включён?)");
 };
-$("#rc-save").onclick = async () => {
+async function rcSave() {                 // on each change of a field (user, 2026-12-11: no common «Сохранить»)
   const sel = $("#rc-dmr"), o = sel.options[sel.selectedIndex];
   try {
     await api("/api/resources", { video_roots: $("#rc-video").value.split("\n"), music_roots: $("#rc-music").value.split("\n"),
       renderer: sel.value ? { url: sel.value, name: o.textContent.split(" — ")[0] } : null });
     toast("Сохранено"); rcList("");
-  } catch (e) { toast("ошибка: " + e.message); }
-};
+  } catch (e) { toast("Не сохранилось: " + e.message); }
+}
+$("#rc-video").onchange = $("#rc-music").onchange = $("#rc-dmr").onchange = rcSave;
 $("#rc-tv").onclick = () => { RC.kind = "video"; rcList(""); };
 $("#rc-tm").onclick = () => { RC.kind = "music"; rcList(""); };
 $("#rc-q").onkeydown = e => { if (e.key === "Enter") rcList("", $("#rc-q").value.trim()); };
@@ -1935,13 +1938,18 @@ $("#ls-new").onclick = () => {
   lsGrab();
   LS.items.push({ id: "l" + Date.now().toString(36), name: "Новый слушатель", enabled: false, on: "any", who: "any",
                   words: "", children_within: 0, prompt: "", action: "log", text: "", to: "", cooldown: 600 });
-  LS.cur = LS.items.length - 1; lsRender();
+  LS.cur = LS.items.length - 1; lsRender(); lsSave("Новый слушатель сохранён (выключен)");
 };
-$("#ls-save").onclick = async () => {
-  lsGrab();
-  try { const r = await api("/api/listeners", { listeners: LS.items }); LS.items = r.listeners; LS.log = r.log; lsRender(); toast("Сохранено — Ева подхватит сразу"); }
-  catch (e) { toast("Не сохранилось: " + e.message); }
-};
+function lsSave(msg, gone) {               // every change at once (user, 2026-12-11); the form is not redrawn, the focus stays
+  if (!gone) lsGrab();
+  LS.chain = (LS.chain || Promise.resolve()).then(async () => {
+    try { const r = await api("/api/listeners", { listeners: LS.items }); LS.log = r.log || LS.log; lsList(); toast(msg || "Сохранено — Ева подхватит сразу"); }
+    catch (e) { toast("Не сохранилось: " + e.message); }
+  });
+  return LS.chain;
+}
+// any field of the form saves (the test phrase and the file picker do not: the upload saves itself)
+$("#ls-edit").addEventListener("change", e => { if (!e.target.closest("#ls-sample, #ls-up, #ls-hits")) lsSave(); });
 
 // ---- «Глаза»: the cameras (admin.py /api/eyes/* -> services/eyes/eyes.py) and their journal ----
 const EY = { cams: [], state: {}, timer: 0, logTimer: 0 };
@@ -2348,16 +2356,16 @@ function wsRender() {
       const c = q.matrixTransform(svg.getScreenCTM().inverse()), o = g.dataset.s != null ? p.spots[+g.dataset.s] : p.items[+g.dataset.i];
       o.x = c.x / WSW; o.y = c.y / wsH(); g.setAttribute("transform", `translate(${c.x},${c.y})`);
     };
-    g.onpointerup = () => { g.onpointermove = g.onpointerup = null; WS.drag = null; };
+    g.onpointerup = () => { g.onpointermove = g.onpointerup = null; WS.drag = null; wsSave(); };
   });
   WS.num = byNum;
   $("#ws-add").style.display = $("#ws-label").style.display = edit ? "" : "none";
   if (edit) document.querySelectorAll("#ws-map [data-i]").forEach(g => g.ondblclick = () => {
     const i = p.items[+g.dataset.i]; if (i.kind !== "room" && i.kind !== "thing") return;
     const v = prompt("Подпись (пусто — убрать):", i.name); if (v === null) return;
-    if (v.trim()) i.name = v.trim(); else p.items.splice(+g.dataset.i, 1); wsRender(); });
+    if (v.trim()) i.name = v.trim(); else p.items.splice(+g.dataset.i, 1); wsRender(); wsSave(); });
   if (edit) document.querySelectorAll("#ws-map [data-s]").forEach(g => g.ondblclick = () => {
-    const s = p.spots[+g.dataset.s]; if (confirm(`Убрать место «${s.name}»? (сохранится по «Сохранить план»)`)) { p.spots.splice(+g.dataset.s, 1); wsRender(); } });
+    const s = p.spots[+g.dataset.s]; if (confirm(`Убрать место «${s.name}»?`)) { p.spots.splice(+g.dataset.s, 1); wsRender(); wsSave(); } });
 }
 // ---- the home in 3D: its model (walls cut at the waist, as a doll's house), the boards, the person ----
 async function ws3d() {
@@ -2561,12 +2569,24 @@ $("#ws-close").onclick = () => { $("#ws").hidden = true; clearTimeout(WS.timer);
 $("#ws-3d").onchange = () => { if (WS.plan) wsRender(); };
 $("#ws-edit").onchange = () => { if (WS.plan) wsRender(); };
 $("#ws-truth").onchange = () => { WS.errs = []; };
-$("#ws-save").onclick = async () => { try { WS.plan = await api("/api/sense/plan", WS.plan); if (WS.t3) { WS.t3.stop(); WS.t3 = null; } wsRender(); await api("/api/sense/train", {}); toast("План сохранён, карта пересчитывается (минуту-две)"); } catch (e) { toast(e.message); } };
-$("#ws-label").onclick = () => { const n = prompt("Название комнаты:"); if (n && n.trim()) { WS.plan.items.push({ id: "r" + Date.now().toString(36), name: n.trim(), kind: "room", x: .5, y: .5 }); wsRender(); } };
-$("#ws-add").onclick = () => { const n = prompt("Название места (диван, полка…)"); if (n && n.trim()) { WS.plan.spots.push({ name: n.trim(), x: .5, y: .5, f: null }); wsRender(); } };
+function wsSave() {
+  // each move, label or place saved at once (user, 2026-12-11: no common «Сохранить план»); the rooms' map is
+  // retrained once the plan has rested 20 s - a training takes a minute or two, not one per dragged board
+  WS.chain = (WS.chain || Promise.resolve()).then(async () => {
+    try {
+      const r = await api("/api/sense/plan", WS.plan);
+      WS.plan.rev = r.rev; toast("План сохранён");
+      clearTimeout(WS.trainT);
+      WS.trainT = setTimeout(() => api("/api/sense/train", {}).then(() => toast("План сохранён, карта пересчитывается (минуту-две)")).catch(e => toast(e.message)), 20000);
+    } catch (e) { toast("Не сохранилось: " + e.message); }
+  });
+  return WS.chain;
+}
+$("#ws-label").onclick = () => { const n = prompt("Название комнаты:"); if (n && n.trim()) { WS.plan.items.push({ id: "r" + Date.now().toString(36), name: n.trim(), kind: "room", x: .5, y: .5 }); wsRender(); wsSave(); } };
+$("#ws-add").onclick = () => { const n = prompt("Название места (диван, полка…)"); if (n && n.trim()) { WS.plan.spots.push({ name: n.trim(), x: .5, y: .5, f: null }); wsRender(); wsSave(); } };
 $("#ws-rec").onclick = async () => {
   const name = $("#ws-spot").value, b = $("#ws-rec"), old = b.textContent; if (!name) return;
-  if (!WS.plan.spots.some(s => s.name === name)) return toast("Сначала сохрани план с этим местом");
+  if (!WS.plan.spots.some(s => s.name === name)) return toast("Такого места на плане нет");
   const alone = confirm(`«${name}»: полторы минуты ходи по всей комнате, к стенам и углам, из неё не выходи.\n\nОК — в остальном доме сейчас никто не ходит.\nОтмена — ходят (учту только датчик этой комнаты).`);
   b.disabled = true;
   try {
@@ -2682,7 +2702,7 @@ function vcSide(statusOnly) {             // a poll redraws only the status: the
   const help = { view: "Синий — его путь, красное — стены, как он их видит. Совмещение он делает сам после каждой уборки, так что базу можно переставлять.",
     place: "Нажми на план — новое место (стол, диван). «Ева, пропылесось вокруг стола» убирает квадрат вокруг него.",
     area: "Нажимай углы, двойной щелчок или «Готово» — замкнуть. Своя область важнее комнаты плана с тем же именем (кухня внутри зала).",
-    move: "Тяни карту мышью, колесо — повернуть (с Shift — крупнее), кнопки ниже — на четверть градуса. Получилось — «Взять» и «Сохранить». Взятое держится до его новой уборки.",
+    move: "Тяни карту мышью, колесо — повернуть (с Shift — крупнее), кнопки ниже — на четверть градуса. Получилось — «Взять» (сохраняется сразу). Взятое держится до его новой уборки.",
     pair: VC.pend ? "Теперь эту же точку на плане." : "Нажми точку на красной карте (угол стены), потом её же на плане. Двух пар хватит, три лучше." }[mode];
   const st_html = `
     <div class="big">${VC.err ? "нет связи" : esc(VCS[st.status] || st.status || "…")}</div>
@@ -2701,8 +2721,8 @@ function vcSide(statusOnly) {             // a poll redraws only the status: the
       <button class="btn" id="vc-fit" title="Положить его стены на стены плана сейчас (секунд 5–10)">Совместить сам</button>
       ${mode === "move" ? `<button class="btn" data-rot="-1">↺ 1°</button><button class="btn" data-rot="-0.25">↺ ¼°</button><button class="btn" data-rot="0.25">↻ ¼°</button><button class="btn" data-rot="1">↻ 1°</button>` : ""}
       ${VC.pairs.length || VC.preview ? `<button class="btn" id="vc-unpair">Отменить</button>` : ""}
-      ${VC.preview ? `<button class="btn primary" id="vc-apply" title="Запомнить это совмещение (сохранится по «Сохранить»)">Взять</button>` : ""}</div>`;
-  const S = $("#vc-side"), dirty = () => { VC.dirty = true; $("#vc-save").classList.add("primary"); };
+      ${VC.preview ? `<button class="btn primary" id="vc-apply" title="Запомнить это совмещение (сохраняется сразу)">Взять</button>` : ""}</div>`;
+  const S = $("#vc-side");
   const on = (id, f) => { const e = S.querySelector(id); if (e) e.onclick = f; };
   if (!statusOnly || !S.querySelector("#vc-st")) S.innerHTML = `<div id="vc-st"></div><div id="vc-ed"></div>`;
   S.querySelector("#vc-st").innerHTML = st_html;
@@ -2713,7 +2733,7 @@ function vcSide(statusOnly) {             // a poll redraws only the status: the
     VC.preview = null; await vcPoll(); } catch (e) { toast(e.message); } });
   on("#vc-unpair", () => { VC.pairs = []; VC.pend = null; VC.preview = null; vcPaint(); });
   on("#vc-apply", () => { const a = VC.preview; VC.page.align = { m: a.m, t: a.t, at: Date.now() / 1000, pairs: VC.pairs.map(p => ({ plan: p.p, robot: p.r })), map: VC.map && VC.map.nonce };
-    VC.map.align = { m: a.m, t: a.t }; VC.preview = null; VC.pairs = []; dirty(); toast("Совмещение взято — нажми «Сохранить»"); vcPaint(); });
+    VC.map.align = { m: a.m, t: a.t }; VC.preview = null; VC.pairs = []; vcSave("Совмещение взято и сохранено", true); vcPaint(); });
   if (statusOnly && S.querySelector("#vc-ed").innerHTML) return;
   S.querySelector("#vc-ed").innerHTML = `
     <h4 style="margin:12px 0 4px">Проверить фразу</h4>
@@ -2726,11 +2746,15 @@ function vcSide(statusOnly) {             // a poll redraws only the status: the
     ${(pg.areas || []).map((a, i) => `<div class="kv"><input data-an="${i}" value="${esc(a.name)}" style="flex:1;min-width:0"><a class="del" data-ad="${i}" style="cursor:pointer">×</a></div>`).join("") || `<div class="help">нет — комнаты берутся с плана</div>`}
     ${mode === "area" && VC.draft.length ? `<div style="margin-top:6px"><button class="btn primary" id="vc-adone">Готово (${VC.draft.length} углов)</button> <button class="btn" id="vc-aundo">Убрать угол</button></div>` : ""}
     <div class="help" style="margin-top:12px">${help}</div>`;
-  S.querySelectorAll("[data-pn]").forEach(e => e.onchange = () => { VC.page.places[+e.dataset.pn].name = e.value.trim(); dirty(); vcPaint(); });
-  S.querySelectorAll("[data-pr]").forEach(e => e.onchange = () => { VC.page.places[+e.dataset.pr].r = Math.max(.2, Math.min(3, +e.value || .5)); dirty(); vcPaint(); });
-  S.querySelectorAll("[data-pd]").forEach(e => e.onclick = () => { VC.page.places.splice(+e.dataset.pd, 1); dirty(); vcPaint(); });
-  S.querySelectorAll("[data-an]").forEach(e => e.onchange = () => { VC.page.areas[+e.dataset.an].name = e.value.trim(); dirty(); vcPaint(); });
-  S.querySelectorAll("[data-ad]").forEach(e => e.onclick = () => { VC.page.areas.splice(+e.dataset.ad, 1); dirty(); vcPaint(); });
+  // every change is saved at once - no common «Сохранить» (user, 2026-12-10, for every view: 2026-12-11)
+  const named = (o, e) => { const v = e.value.trim(); if (!v) { e.value = o.name; return toast("Нужно имя"); } o.name = v; vcSave(); vcPaint(); };
+  S.querySelectorAll("[data-pn]").forEach(e => e.onchange = () => named(VC.page.places[+e.dataset.pn], e));
+  S.querySelectorAll("[data-pr]").forEach(e => e.onchange = () => { VC.page.places[+e.dataset.pr].r = Math.max(.2, Math.min(3, +e.value || .5)); vcSave(); vcPaint(); });
+  S.querySelectorAll("[data-pd]").forEach(e => e.onclick = () => { const p = VC.page.places[+e.dataset.pd];
+    if (!confirm(`Убрать место «${p.name}»?`)) return; VC.page.places.splice(+e.dataset.pd, 1); vcSave(`Место «${p.name}» убрано`); vcSide(); vcPaint(); });
+  S.querySelectorAll("[data-an]").forEach(e => e.onchange = () => named(VC.page.areas[+e.dataset.an], e));
+  S.querySelectorAll("[data-ad]").forEach(e => e.onclick = () => { const a = VC.page.areas[+e.dataset.ad];
+    if (!confirm(`Убрать область «${a.name}»?`)) return; VC.page.areas.splice(+e.dataset.ad, 1); vcSave(`Область «${a.name}» убрана`); vcSide(); vcPaint(); });
   on("#vc-show-z", vcZone);
   on("#vc-go", () => { const w = $("#vc-where").value.trim(); if (w && confirm(`Убрать «${w}» сейчас?`)) vcAct("start", w); });
   on("#vc-adone", vcAreaDone);
@@ -2751,7 +2775,7 @@ function vcAreaDone() {
   if (VC.draft.length < 3) return toast("Нужно хотя бы 3 угла");
   const name = prompt("Как она называется (так её и говорить: «кухня», «прихожая»)?", ""); if (!name || !name.trim()) return;
   VC.page.areas = VC.page.areas || []; VC.page.areas.push({ name: name.trim(), poly: VC.draft.map(p => [+p[0].toFixed(3), +p[1].toFixed(3)]) });
-  VC.draft = []; VC.dirty = true; $("#vc-save").classList.add("primary"); vcPaint();
+  VC.draft = []; vcSave(`Область «${name.trim()}» сохранена`); vcSide(); vcPaint();
 }
 // the map moved by hand: robot = M plan + t; moved by δ on the plan -> t - Mδ; turned by φ round c -> M R(-φ), t + M(c - R(-φ)c)
 function vcBase() { const a = vcAlign(); return VC.preview || (VC.preview = { m: a.m.slice(), t: a.t.slice() }); }
@@ -2776,7 +2800,7 @@ function vcClick(e) {
   if (mode === "place") {
     const room = vcInRoom(x, y), name = prompt(`Новое место${room ? " (" + room + ")" : ""}: как его называть? («стол», «диван»)`, ""); if (!name || !name.trim()) return;
     VC.page.places = VC.page.places || []; VC.page.places.push({ name: name.trim(), room, x: +x.toFixed(3), y: +y.toFixed(3), r: .6 });
-    VC.dirty = true; $("#vc-save").classList.add("primary");
+    vcSave(`Место «${name.trim()}» сохранено`); vcSide();
   } else if (mode === "area") VC.draft.push([x, y]);
   else if (mode === "pair") {
     if (!VC.pend) VC.pend = vcS2R(vcAlign(), c.x, c.y);
@@ -2817,7 +2841,7 @@ async function vcHist() {                  // the robot's map copies (app/core/v
   sel.innerHTML = `<option value="">живая карта</option>` + VC.copies.map(c =>
     `<option value="${esc(c.name)}"${c.map ? "" : " disabled"}>${esc(vcCopyLabel(c))}</option>`).join("");
   sel.value = VC.copies.some(c => c.name === cur) ? cur : "";
-  vcCopyUi();
+  vcCopyUi(); vcPrefetch();
 }
 function vcCopyUi() {
   const c = (VC.copies || []).find(x => x.name === VC.copy);
@@ -2826,11 +2850,20 @@ function vcCopyUi() {
   $("#vc-sub").textContent = c ? `копия из истории: ${vcCopyLabel(c)}` + (VC.map && VC.map.copy === c.name && VC.map.copy_fit === false ? " — совмещение текущего эталона" : "")
     : "его карта на плане дома";
 }
+function vcCopyGet(name) {                 // a copy never changes: fetched once per opening of the page
+  VC.cache = VC.cache || {};
+  return VC.cache[name] || (VC.cache[name] = api(`/api/vacuum/map?copy=${encodeURIComponent(name)}`).catch(e => { delete VC.cache[name]; throw e; }));
+}
+async function vcPrefetch() {              // all copies in the background, one by one: choosing one then draws at once (2026-12-11)
+  for (const c of VC.copies || []) { if ($("#vc").hidden) return; if (c.map) await vcCopyGet(c.name).catch(() => {}); }
+}
 async function vcPoll() {
   clearTimeout(VC.timer);
   const copy = VC.copy;
-  try { VC.map = await api(copy ? `/api/vacuum/map?copy=${encodeURIComponent(copy)}` : "/api/vacuum/map"); VC.err = ""; } catch (e) { VC.err = e.message; }
+  $("#vc-map").classList.toggle("loading", !!copy && !(VC.cache && VC.cache[copy] && VC.cache[copy].done));
+  try { VC.map = copy ? await vcCopyGet(copy) : await api("/api/vacuum/map"); VC.err = ""; if (copy) VC.cache[copy].done = true; } catch (e) { VC.err = e.message; }
   if ($("#vc").hidden || copy !== VC.copy) return;
+  $("#vc-map").classList.remove("loading");
   VC.polling = true; vcPaint(); VC.polling = false; vcLog(); vcCopyUi();
   if (copy) return;                        // a copy does not change: no polling until the live map is chosen again
   VC.timer = setTimeout(vcPoll, VC.err ? 10000 : VC.map && ["cleaning", "returning", "moving"].includes((VC.map.state || {}).status) ? 2500 : 6000);
@@ -2838,10 +2871,10 @@ async function vcPoll() {
 $("#vc-open").onclick = async () => {
   $("#vc").hidden = false; $("#vc-map").innerHTML = `<div class="help">загружаю план…</div>`;
   try { VC.home = WS.home || await api("/api/sense/home"); VC.page = await api("/api/vacuum/page"); VC.page.places = VC.page.places || []; VC.page.areas = VC.page.areas || [];
-    VC.pairs = []; VC.pend = null; VC.preview = null; VC.draft = []; VC.zone = null; VC.dirty = false; $("#vc-save").classList.remove("primary");
-    VC.logTop = null; VC.copy = null; VC.allz = null; vcRender(); vcPoll(); vcLog(true); vcHist(); vcAllZones(); } catch (e) { toast(e.message); $("#vc-map").innerHTML = `<div class="help">План дома не загрузился: ${esc(e.message)}</div>`; }
+    VC.pairs = []; VC.pend = null; VC.preview = null; VC.draft = []; VC.zone = null;
+    VC.logTop = null; VC.copy = null; VC.allz = null; VC.cache = {}; vcRender(); vcPoll(); vcLog(true); vcHist(); vcAllZones(); } catch (e) { toast(e.message); $("#vc-map").innerHTML = `<div class="help">План дома не загрузился: ${esc(e.message)}</div>`; }
 };
-$("#vc-close").onclick = () => { if (VC.dirty && !confirm("Места и совмещение не сохранены. Закрыть?")) return; $("#vc").hidden = true; clearTimeout(VC.timer); };
+$("#vc-close").onclick = () => { $("#vc").hidden = true; clearTimeout(VC.timer); };
 $("#vc-hist").onchange = e => { VC.copy = e.target.value || null; VC.preview = null; VC.pairs = []; vcCopyUi(); vcPoll(); };
 $("#vc-approve").onclick = async () => {
   const c = (VC.copies || []).find(x => x.name === VC.copy); if (!c) return;
@@ -2860,12 +2893,18 @@ async function vcAllZones() {               // the zones of all rooms and areas,
 $("#vc-zones").checked = localStorage.getItem("vc-zones") === "1";
 $("#vc-zones").onchange = e => { localStorage.setItem("vc-zones", e.target.checked ? "1" : "0"); vcAllZones(); };
 $("#vc-zone").onchange = e => { localStorage.setItem("vc-zone", e.target.checked ? "1" : "0"); vcPaint(); };
-$("#vc-save").onclick = async () => {
-  if (VC.page.places.some(p => !p.name) || VC.page.areas.some(a => !a.name)) return toast("У каждого места и области нужно имя");
-  try { VC.page = await api("/api/vacuum/page", { places: VC.page.places, areas: VC.page.areas, align: VC.page.align, names: VC.page.names, rev: VC.page.rev });
-    VC.page.places = VC.page.places || []; VC.page.areas = VC.page.areas || []; VC.dirty = false; $("#vc-save").classList.remove("primary"); toast("Сохранено"); vcPoll(); vcAllZones();
-  } catch (e) { toast(e.message); }
-};
+function vcSave(msg, fit) {               // places, areas and the manual fit to /brain/vacuum.json, one save at a time
+  VC.chain = (VC.chain || Promise.resolve()).then(async () => {
+    const pg = VC.page;
+    try {
+      const r = await api("/api/vacuum/page", { places: pg.places, areas: pg.areas, align: pg.align, names: pg.names, rev: pg.rev });
+      pg.rev = r.rev;                          // the page's own save: its next one stays valid
+      toast(msg || "Сохранено"); vcAllZones(); if (fit) vcPoll();
+      return true;
+    } catch (e) { toast("Не сохранилось: " + e.message); return false; }
+  });
+  return VC.chain;
+}
 document.addEventListener("keydown", e => { if ($("#vc").hidden || e.target.matches("input, textarea")) return;
   if (e.key === "Escape") { e.stopPropagation(); VC.draft = []; VC.pend = null; vcPaint(); }
   else if (["Delete", " ", "ArrowUp", "ArrowDown"].includes(e.key) || /^Key[EK]$/.test(e.code)) e.stopPropagation(); }, true);
@@ -2901,21 +2940,23 @@ function cmRender() {
       <td class="c"><input type="checkbox" data-k="menu"${c.menu ? " checked" : ""}></td>
       <td class="c">${c.action === "say" ? `<input type="checkbox" data-k="relay"${c.relay ? " checked" : ""}>` : ""}</td>
       <td class="c"><input type="checkbox" data-k="on"${c.on ? " checked" : ""}></td>
-      <td class="c"><button class="btn" data-a="del" title="Удалить команду">🗑</button></td></tr>`).join("") + "</table>";
+      <td class="c">${c.saved ? "" : '<span class="help" title="сохранится сама, когда заполнены команда, название и «где / кому»">не сохранена</span> '}<button class="btn" data-a="del" title="Удалить команду">🗑</button></td></tr>`).join("") + "</table>";
   document.querySelectorAll("#cm-list tr[data-i]").forEach(tr => {
     const c = CM.items[+tr.dataset.i];
     tr.querySelectorAll("[data-k]").forEach(e => e.onchange = () => {
       c[e.dataset.k] = e.type === "checkbox" ? e.checked : e.value.trim();
       if (e.dataset.k === "action") { c.target = c.action === "index" ? "start" : ""; cmRender(); }
       if (e.dataset.k === "on") tr.className = c.on ? "" : "off";
+      cmSave("", c);                             // each change at once (user, 2026-12-11: «по событию, а не по общей кнопке»)
     });
     tr.querySelector('[data-a="del"]').onclick = () => {
-      if (confirm(`Удалить @${c.key}? (сохранится по «Сохранить»)`)) { CM.items.splice(CM.items.indexOf(c), 1); cmRender(); } };
+      if (!confirm(`Удалить ${c.key ? "@" + c.key : "эту строку"}?`)) return;
+      CM.items.splice(CM.items.indexOf(c), 1); cmRender(); if (c.saved) cmSave(`@${c.key} удалена`); };
   });
 }
 $("#cm-open").onclick = async () => {
   $("#cm").hidden = false;
-  try { const [r] = await Promise.all([api("/api/commands"), loadFamily()]); CM.items = r.commands; CM.places = r.places; cmRender(); }
+  try { const [r] = await Promise.all([api("/api/commands"), loadFamily()]); CM.items = r.commands.map(c => ({ ...c, saved: true })); CM.places = r.places; cmRender(); }
   catch (e) { toast(e.message); }
 };
 $("#cm-close").onclick = () => { $("#cm").hidden = true; };
@@ -2923,10 +2964,23 @@ $("#cm-add").onclick = () => {
   let n = CM.items.length + 1; while (CM.items.some(c => c.id === "cmd" + n)) n++;
   CM.items.push({ id: "cmd" + n, key: "", title: "", action: "say", target: "", text: "", relay: false, menu: true, on: true }); cmRender();
 };
-$("#cm-save").onclick = async () => {
-  try { const r = await api("/api/commands", { commands: CM.items }); CM.items = r.commands; CM.places = r.places; cmRender();
-    toast("Сохранено — меню бота обновится за минуту"); } catch (e) { toast(e.message); }
-};
+function cmValid(c) {                      // = admin.py commands_post: a new row goes to the file once it is whole
+  return /^[a-z][a-z0-9_]{0,30}$/.test(c.id || "") && /^[^\s@/?]{1,20}$/.test((c.key || "").replace(/^@+/, "")) && !!c.title
+    && (!["say", "telegram"].includes(c.action) || !!c.target);
+}
+function cmSave(msg, row) {                // row: the one changed - a new one not whole yet waits, nothing is sent
+  if (row && !row.saved && !cmValid(row)) return Promise.resolve();
+  CM.chain = (CM.chain || Promise.resolve()).then(async () => {
+    const send = CM.items.filter(c => c.saved || cmValid(c)), fresh = send.some(c => !c.saved);
+    try {
+      await api("/api/commands", { commands: send.map(({ saved, ...c }) => c) });
+      send.forEach(c => { c.saved = true; });
+      if (fresh) cmRender();
+      toast(msg || "Сохранено — меню бота обновится за минуту");
+    } catch (e) { toast("Не сохранилось: " + e.message); }
+  });
+  return CM.chain;
+}
 // ---- «Динамики» (admin.py /api/outputs -> app/core/speakers.py) ----
 const SP = { main: "Станция", items: [], live: {}, timer: 0 };
 async function spLoad() {
@@ -2954,6 +3008,7 @@ function spRender() {
       <span><button class="btn" data-a="test"${s.saved ? "" : " disabled"}>Проверить</button> <button class="btn" data-a="del" title="Убрать динамик">🗑</button></span>
       </div><div class="hb"><i></i><span></span></div></div>`).join("");
   $("#sp-main").oninput = e => { SP.main = e.target.value; };
+  $("#sp-main").onchange = () => spSave();
   document.querySelectorAll("#sp-list .sp-c[data-i]").forEach(el => {
     const s = SP.items[+el.dataset.i];
     el.querySelectorAll("[data-k]").forEach(e => e.oninput = () => {
@@ -2961,8 +3016,11 @@ function spRender() {
       if (e.type === "range") el.querySelector(".v").textContent = e.value;
       if (e.dataset.k === "kind") spRender();
     });
+    // saved on change, not on each keystroke or slider step (user, 2026-12-11: every view saves by itself)
+    el.querySelectorAll("[data-k]").forEach(e => e.onchange = () => spSave("", s));
     el.querySelector('[data-a="del"]').onclick = () => {
-      if (confirm(`Убрать «${s.name || s.id}»? (сохранится по «Сохранить»)`)) { SP.items.splice(SP.items.indexOf(s), 1); spRender(); } };
+      if (!confirm(`Убрать «${s.name || s.id}»?`)) return;
+      SP.items.splice(SP.items.indexOf(s), 1); spRender(); if (s.saved) spSave(`«${s.name || s.id}» убран`); };
     el.querySelector('[data-a="test"]').onclick = async () => {
       try { await api("/api/outputs/test", { id: s.id, volume: s.volume, lead_ms: s.lead_ms }); toast(s.kind === "vacuum" ? "Пылесос скажет свою фразу «найди меня»" : "Два гудка отправлены"); } catch (e) { toast(e.message); } };
   });
@@ -2986,12 +3044,21 @@ $("#sp-add").onclick = () => {
   let n = SP.items.length + 1; while (SP.items.some(s => s.id === "sp" + n)) n++;
   SP.items.push({ id: "sp" + n, name: "", url: "", kind: "speaker", on: true, volume: 80, lead_ms: 700, delay_ms: 0 }); spRender();
 };
-$("#sp-save").onclick = async () => {
-  try {
-    const r = await api("/api/outputs", { main: SP.main, speakers: SP.items });
-    SP.main = r.main; SP.items = r.speakers.map(s => ({ ...s, saved: true })); spRender(); spPoll(); toast("Сохранено — Ева подхватит сразу");
-  } catch (e) { toast(e.message); }
-};
+function spValid(s) { return !!(s.name || "").trim() && !!(s.url || "").trim(); }
+function spSave(msg, row) {                // = admin.py speakers_post; a new speaker goes to the file once it has a name and an address
+  if (row && !row.saved && !spValid(row)) return Promise.resolve();
+  SP.chain = (SP.chain || Promise.resolve()).then(async () => {
+    const send = SP.items.filter(s => s.saved || spValid(s)), fresh = send.some(s => !s.saved);
+    try {
+      const r = await api("/api/outputs", { main: SP.main, speakers: send.map(({ saved, ...s }) => s) });
+      SP.main = r.main;
+      r.speakers.forEach(x => { const s = SP.items.find(y => y.id === x.id); if (s) { s.url = x.url; s.saved = true; } });
+      if (fresh) spRender();
+      spPoll(); toast(msg || "Сохранено — Ева подхватит сразу");
+    } catch (e) { toast("Не сохранилось: " + e.message); }
+  });
+  return SP.chain;
+}
 $("#ew-new").onclick = () => {
   ewGrab();
   EW.items.push({ id: "w" + Date.now().toString(36), name: "Новый сценарий", enabled: false, camera: "any", on: "unknown",

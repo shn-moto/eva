@@ -13,7 +13,8 @@ last_map), `align.json` (its fit on the plan, the one the plan was checked again
 `valetudo_map.json` (Valetudo's map then: the admin page draws a copy from it, «Карты»). It is changed
 only by hand (user: «перетирать бэкап только вручную»): approve() makes a run's copy the new reference, the old one
 stays. Eva never deletes or edits an approved copy.
-- after every run that ends on the dock: the run's files go to <stamp>-run (the newest 3 kept, for approve()), the
+- after every run that ends on the dock: the run's files go to <stamp>-run (for approve(): the newest 3 kept, and up
+  to 6 more that saw more than the reference - a room it lacks, 5 m2 more floor: _prune), the
   reference is put back, the robot reboots on its dock (user: «с базы он должен всегда стартовать с эталонной картой
   в голове»), the reference fit is pinned on the page (vacuum.fit_now no longer replaces it);
 - a start from the dock checks in_head() first and puts the reference back if it is not (vacuum.act);
@@ -104,12 +105,51 @@ def _stash(fit=None, cov=None):
     out = (_ssh(f"""set -e; D={B}/$(date +%Y%m%d-%H%M%S)-run; mkdir -p $D
 for f in {FILES}; do [ -f {R}/$f ] && cp -p {R}/$f $D/; done
 md5sum < $D/last_map | cut -c1-32 > $D/md5; echo '{note}' > $D/ok; echo '{al}' > $D/align.json; sync
-ls -1d {B}/*-run | sort | head -n -3 | xargs -r rm -rf; echo $D""") or "").strip()
+echo $D""") or "").strip()
     if out:
         vm = _valetudo()
         if vm:
             _ssh(f"cat > {out}/valetudo_map.json", data=vm)
+        _prune()
     return out.rsplit("/", 1)[-1] if out else None
+
+
+def _wider(note, ref):
+    """Did a run see more than the reference: a room it lacks, or 5 m2 more floor?"""
+    rooms, floor = set(note.get("rooms") or []), note.get("floor_m2") or 0
+    return bool(rooms - set(ref.get("rooms") or [])) or floor > (ref.get("floor_m2") or 0) + 5
+
+
+def _prune(keep=3, wide=6):
+    """The run copies kept: the newest `keep`, and the newest `wide` of those that saw more than the reference.
+    (2026-12-11: the one run that had the kids' room, 12-08, was pushed out by three ordinary runs before the user
+    could make it the reference - only the newest 3 were kept.)"""
+    out = _ssh(f"""{REF}; echo "REF|$(head -c 600 $G/ok 2>/dev/null | tr -d '\\n|')"
+for d in $(ls -1d {B}/*-run 2>/dev/null | sort -r); do echo "${{d##*/}}|$(head -c 600 $d/ok 2>/dev/null | tr -d '\\n|')"; done""")
+    if not out:
+        return
+    ref, runs = {}, []
+    for ln in out.splitlines():
+        name, _, note = ln.partition("|")
+        try:
+            note = json.loads(note) if note.startswith("{") else {}
+        except ValueError:
+            note = {}
+        if name == "REF":
+            ref = note
+        elif NAME.match(name):
+            runs.append((name, note))
+    drop, wides = [], 0
+    for i, (name, note) in enumerate(runs):            # newest first
+        if i < keep:
+            continue
+        if _wider(note, ref) and wides < wide:
+            wides += 1
+            continue
+        drop.append(name)
+    if drop:
+        _ssh("rm -rf " + " ".join(f"{B}/{n}" for n in drop))
+        log(f"vacuum map: old run copies dropped: {', '.join(drop)}")
 
 
 def after_run():
@@ -182,11 +222,16 @@ def _restore():
         al = json.dumps((v._jread(v.AUTO, {}).get("align") or v.align() or {}))
     except Exception:
         al = "{}"
+    # the map replaced is kept as <stamp>-lost only when no copy has it: after a run it is that run's copy, saved
+    # a second earlier (2026-12-11: every run listed twice on the page, «заезд» and «вытеснена», the same map)
     out = (_ssh(f"""set -e; {REF}; [ -n "$G" ] || exit 4
+M=$(md5sum < {R}/last_map | cut -c1-32)
+if cat {B}/*/md5 2>/dev/null | grep -qx "$M"; then cat > /dev/null; else
 L={B}/$(date +%Y%m%d-%H%M%S)-lost; mkdir -p $L
 cat > $L/valetudo_map.json; [ -s $L/valetudo_map.json ] || rm $L/valetudo_map.json
 for f in {FILES}; do [ -f {R}/$f ] && cp -p {R}/$f $L/; done
 echo '{al}' > $L/align.json; [ -s $L/last_map ] && md5sum < $L/last_map | cut -c1-32 > $L/md5
+fi
 for f in {FILES}; do [ -f $G/$f ] && cp -p $G/$f {R}/; done; sync
 ls -1d {B}/*-lost | sort | head -n -3 | xargs -r rm -rf
 [ "$(md5sum < {R}/last_map | cut -c1-32)" = "$(cat $G/md5)" ] && echo $G && cat $G/align.json""", data=vm or b"") or "").strip().split("\n")
