@@ -457,6 +457,11 @@ def watch():
                         + f", battery {s.get('battery')}%")
                     vacslip.recover(st)
                     chain_resume(st)
+                    if st == "docked" and vacmapbak.in_head() is False:
+                        # came home while the brain was down (a deploy): the run's end on the dock was never done
+                        # - the reference map would not be in its head at the next start (2026-12-11)
+                        log("vacuum: docked without the reference map at the brain's start - the run's end done now")
+                        vacmapbak.after_run()
                 # paused / idle off its dock with nobody's command: a red line on the page (2026-12-07: a brain
                 # deploy left it paused mid-carpet and the journal said nothing)
                 if st in ("paused", "idle"):
@@ -491,7 +496,7 @@ def watch():
 def busy():
     """Eva drives the robot now (out of a slip) or reboots it with its map put back: brain /health "busy", so a
     deploy waits (2026-12-07: a brain deploy cut an escape off the carpet halfway, the robot left paused)."""
-    return bool(vacslip._st.get("busy") or vacmapbak.RESTORING[0])
+    return bool(vacslip._st.get("busy") or vacmapbak.RESTORING[0] or vacmapbak.AFTER[0])
 
 
 def _from_dock(st, what, go):

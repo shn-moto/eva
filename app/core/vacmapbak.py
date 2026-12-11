@@ -31,6 +31,7 @@ FILES = "last_map ChargerPos.data StartPos.data slam_info.cfg appproxy.map"
 REF = f'G=$(ls -1d {B}/*/approved 2>/dev/null | sort | tail -1); G=${{G%/approved}}'   # shell: the reference's dir
 NAME = re.compile(r"^\d{8}-\d{4,6}(-(run|lost|zone))?$")
 RESTORING = [False]           # brain /health "busy": a deploy must not cut a reboot of the robot halfway
+AFTER = [False]               # ... nor the run's end on the dock before it (2026-12-11: a deploy 6 s after docking cut it)
 
 
 def _vac():
@@ -116,6 +117,7 @@ def after_run():
     import threading
 
     def run():
+        AFTER[0] = True
         time.sleep(20)                  # its own SaveMap ~0.3 s after docking: ours come after it
         try:
             v = _vac()
@@ -131,6 +133,9 @@ def after_run():
                 restore()
         except Exception as e:
             log(f"vacuum map: after the run: {e}")
+        finally:
+            AFTER[0] = False
+    AFTER[0] = True
     threading.Thread(target=run, daemon=True, name="vacuum-mapbak").start()
 
 
