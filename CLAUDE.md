@@ -179,6 +179,9 @@ service log or `eva_log`. Say plainly what could not be checked live (e.g. no sp
   and let the model reason; writes to the smart home are forbidden. **One exception** (user, 2026-12-06):
   the robot vacuum (`core/vacuum.py`, Valetudo) - start / pause / stop / home / locate on a direct command
   (voice, Telegram, Claude's tool) or a scenario. Nothing else in the house is driven.
+- **The admin page saves on each change** (user, 2026-12-10 for the eyes, 2026-12-11 for every view): no common
+  «Сохранить» button; a field, a drag, a bin saves at once (chained, rev-checked where the file has a rev); a new row
+  that is not whole yet waits on the page with a note. A new view follows the same rule.
 - **Admin corrections are enrollment**: a speaker fixed on the admin page trains the voice
   base automatically; never ask a child to enroll by voice.
 - Before writing audio/ML code ourselves, look for a ready-made part first.
