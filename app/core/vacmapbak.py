@@ -18,7 +18,8 @@ stays. Eva never deletes or edits an approved copy.
   reference is put back, the robot reboots on its dock (user: «с базы он должен всегда стартовать с эталонной картой
   в голове»), the reference fit is pinned on the page (vacuum.fit_now no longer replaces it);
 - a start from the dock checks in_head() first and puts the reference back if it is not (vacuum.act);
-- relocate_failed at the dock: the same, and the start is sent again once (core/vacrescue.py verify_start).
+- relocate_failed at the dock: the same, and the start is sent again once; zone_failed: the zone sent again from the
+  dock up to vacuum.zone_retries times once the reference is back (core/vacrescue.py verify_start).
 """
 import json
 import re

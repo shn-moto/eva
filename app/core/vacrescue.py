@@ -32,6 +32,8 @@ from core.util import log
 
 EVERY = profile.tune("vacuum.retry_every", 180)        # s between tries
 TRIES = profile.tune("vacuum.retry_max", 5)
+ZONE_TRIES = profile.tune("vacuum.zone_retries", 3)      # zone_failed: sent again this many times
+ZONE_WATCH = profile.tune("vacuum.zone_watch", 120)      # s past the first look to wait for its zone_failed
 # Roborock codes a new try can help with: bumper stuck, wheel blocked, stuck among obstacles; a lifted robot,
 # a full bin or a wound brush need hands (error3, 9, 5...)
 RETRY_ERRORS = {"2", "7", "8"}
@@ -290,12 +292,16 @@ WHY_NOT = {"relocate_failed": "не понял, где он: его карта �
            "error3": "колёса в воздухе (ошибка 3)", "error9": "нет контейнера (ошибка 9)", "error5": "щётка (ошибка 5)"}
 
 
-def verify_start(what, after=30, again=None):
+def verify_start(what, after=30, again=None, n=0):
     """Eva said «поехал» right away; half a minute later she looks whether it did (2026-12-07: a zone from the dock,
     the robot lost in a map from an earlier boot said relocate_failed and was charging again in 10 s - and she had
     said it went). A failed start goes to vacuum.notify in Telegram, with the robot's own reason.
     `again`: the same start, sent once more when the robot lost its map at the dock and Eva gave it back its newest
-    good copy (core/vacmapbak.py; user, 2026-12-07: «ева должна возвращать ему в голову самый свежий бэкап карты»)."""
+    good copy (core/vacmapbak.py; user, 2026-12-07: «ева должна возвращать ему в голову самый свежий бэкап карты»),
+    and up to vacuum.zone_retries times when it said zone_failed (`n`: the resends so far). Its route to a zone is
+    not the same each time: 2026-12-11 21:57 it stood a minute in the nursery's doorway, a wall of the reference
+    map (made with that door shut) in front of it, and gave up; sent again at 22:04 it took another way in
+    (user: «сделай чтоб ева отправляла его несколько раз при фэйле»)."""
     asked = time.time()
 
     def run():
@@ -304,7 +310,20 @@ def verify_start(what, after=30, again=None):
             st = _attrs()
         except Exception:
             return
-        span = after                    # how far back its own sounds belong to this start
+        span, late = after, False       # span: how far back its own sounds belong to this start
+        if st.get("status") in ("cleaning", "moving", "paused"):
+            # it may try for a minute at a doorway first and give up then (2026-12-11 21:58: zone_failed at 61 s,
+            # the 30 s look saw «cleaning» and nobody was told): watched a little longer, for its own sound
+            t0 = time.time()
+            while st.get("status") in ("cleaning", "moving", "paused") and time.time() - t0 < ZONE_WATCH:
+                time.sleep(5)
+                try:
+                    st = _attrs()
+                except Exception:
+                    return
+            if st.get("status") not in ("returning", "docked") or _job["cmd_at"] > asked:
+                return
+            span, late = after + time.time() - t0, True
         if st.get("status") == "returning":
             # no zone is done in half a minute: going home already is a refusal (2026-12-11: «канарейки», a zone
             # wholly outside its map - docked -> returning in 20 s, the check took it for a start, nobody was told)
@@ -317,7 +336,7 @@ def verify_start(what, after=30, again=None):
                     return
             if st.get("status") != "docked" or _job["cmd_at"] > asked:     # sent home by somebody: not a refusal
                 return
-            span = after + time.time() - t0
+            span += time.time() - t0
         elif st.get("status") in ("cleaning", "moving", "paused"):
             return
         out = _ssh("cut -d' ' -f1 /proc/uptime; grep -a 'DoSpeaker' /run/shm/EVENTTASK_normal.log | tail -4") or ""
@@ -332,6 +351,8 @@ def verify_start(what, after=30, again=None):
                     reason = WHY_NOT.get(snd, reason)
         except ValueError:
             pass
+        if late and not reason:
+            return                      # a small zone done in a minute or two: home with no word of failure
         if again and st.get("status") == "docked" and lost_map(lines, span):
             from core import vacmapbak
             name = vacmapbak.restore()
@@ -345,13 +366,49 @@ def verify_start(what, after=30, again=None):
                 except Exception as e:
                     log(f"vacuum: start again: {e}")
             reason = "не понял, где он; вернуть ему сохранённую карту не вышло, поможет полная уборка от базы"
-        if not reason or reason == WHY_NOT["zone_failed"]:
-            reason = _off_map() or reason
-        line = f"{_vac().conf().get('name') or 'Пылесос'} не поехал убирать {what}: {reason or 'сразу вернулся'}."
+        off = _off_map() if not reason or reason == WHY_NOT["zone_failed"] else None
+        if again and reason == WHY_NOT["zone_failed"] and not off and n < ZONE_TRIES and _resend(what, asked, again, n):
+            return
+        reason = off or reason
+        tries = f" ({_tries(n + 1)})" if n else ""
+        line = f"{_vac().conf().get('name') or 'Пылесос'} не поехал убирать {what}: {reason or 'сразу вернулся'}{tries}."
         log(f"vacuum: start failed: {line}")
-        _note(f"не поехал убирать {what}: {reason or 'сразу вернулся'}")
+        _note(f"не поехал убирать {what}: {reason or 'сразу вернулся'}{tries}")
         _tell(line)
     threading.Thread(target=run, daemon=True, name="vacuum-verify").start()
+
+
+def _resend(what, asked, again, n):
+    """zone_failed: the same zone once more from the dock, when the run's end there is done (the run kept, the
+    reference map back in its head after a reboot: core/vacmapbak.py) and nobody gave it a command meanwhile.
+    Not while other rooms wait (vacuum.chain sends the next one). -> True when sent."""
+    from core import vacmapbak
+    v = _vac()
+    if v.chain_busy():
+        return False
+    time.sleep(40)                      # the watch notices the dock within its minute, after_run starts then
+    t0 = time.time()
+    while time.time() - t0 < 360 and (vacmapbak.AFTER[0] or vacmapbak.RESTORING[0] or vacmapbak.in_head() is False):
+        time.sleep(5)
+    try:
+        st = _attrs().get("status")
+    except Exception:
+        return False
+    if _job["cmd_at"] > asked or st != "docked" or v.chain_busy():
+        log(f"vacuum: zone refused, not sent again ({st}{', a command came' if _job['cmd_at'] > asked else ''})")
+        return False
+    if vacmapbak.in_head() is not True and not vacmapbak.restore():
+        log("vacuum: zone refused, not sent again: the reference map is not in its head")
+        return False
+    try:
+        again()
+    except Exception as e:
+        log(f"vacuum: zone again: {e}")
+        return False
+    log(f"vacuum: zone refused (zone_failed), sent again {n + 1}/{ZONE_TRIES}: {what}")
+    _note(f"не доехал до зоны «{what}»; отправила снова ({n + 1} из {ZONE_TRIES})")
+    verify_start(what, again=again, n=n + 1)
+    return True
 
 
 def _off_map():
