@@ -354,14 +354,33 @@ def _best(shots):
     return [s[1] for s in kept]
 
 
+def _wake(cid):
+    urllib.request.urlopen(urllib.request.Request(f"{API}/wake/{cid}", method="POST"), timeout=3).close()
+
+
+def keep_awake():
+    """While a round goes on, the eyes try the table's camera every 3 s, not every 30: the phone's app shuts its stream
+    when the phone is laid down, and back over the table it was not seen for half a minute (2026-12-12 18:30)."""
+    while True:
+        time.sleep(3)
+        if time.time() - STATE["moved"] < ROUND_S:
+            try:
+                _wake(conf()["table_camera"])
+            except (OSError, ValueError):
+                pass
+
+
 def burst():
     """The table now, as a series -> the best jpegs. Only frames that came after the question: the phone lay face down
     a second ago, and the eyes keep the last picture of a lost camera."""
     cid = conf()["table_camera"]
     asked, seen_at, shots = time.time(), 0.0, []
     try:
-        urllib.request.urlopen(urllib.request.Request(f"{API}/wake/{cid}", method="POST"), timeout=3).close()
+        woken = 0.0
         while True:
+            if not shots and time.time() - woken > 1.5:
+                woken = time.time()
+                _wake(cid)
             with urllib.request.urlopen(f"{API}/frame/{cid}.jpg?boxes=0", timeout=8) as r:
                 at, jpg = float(r.headers.get("X-Frame-At") or 0), r.read()
             now = time.time()
