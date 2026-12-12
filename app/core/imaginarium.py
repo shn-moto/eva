@@ -13,7 +13,14 @@ do all the rest (deal, shuffle, move the pieces, count). She does not know who t
     «Ева, почему?», «объясни свой выбор»   after a guess: why she voted for that card
     «Ева, угадали двое из четырёх», «никто не угадал», «ты угадала»   how the round ended, in any words: into the diary,
                                 so that the next riddle is plainer or darker (user, 2026-12-12). Rules only, no Claude call
+    «Ева, повтори», «что ты загадала?»   her last words of the game again
+    «Ева, на главный экран»     the page goes, the game is remembered: the next move brings it back
     «Ева, выходим из игры», «мы закончили играть»   the end: the memory of the game and its screen go
+
+While a game is on (on()) she does the game's commands only, and only said to her by name: the players talk over the
+cards all the time, and for 10 s after each answer their talk was taken for a conversation with her - she searched
+the photos for «ну пусть она загадывает» (user, 2026-12-12). No talk window, no router, no Claude, no listeners;
+anything else asked by name gets BUSY_SAY. The gates are in dialog.py. Reminders and Telegram work as ever.
 
 The game's page is the TV's home page (core/screen.py "home"): nothing but the end, «Ева, на главный экран» or GAME_S
 without a move takes it away (user, 2026-12-12). The round and the diary are kept on disk (STATE_FILE): a restart of
@@ -70,8 +77,18 @@ GAME_S = profile.tune("imaginarium.game_s", 3 * 3600)    # a diary untouched thi
 # riddle: the last one said by others; mine: her own card of this round - what it is, why, to which words, and the
 # table's frame where it was found (seen); vote: her last guess, for «почему?»; diary: her moves of this game, for the prompt
 # table: the round's shot of the table, already upright - a look() answer; nothing looks at the table again while it is there
-STATE = {"riddle": "", "at": 0.0, "mine": None, "vote": None, "table": None, "diary": [], "moved": 0.0, "await": 0.0}
+STATE = {"riddle": "", "at": 0.0, "mine": None, "vote": None, "table": None, "diary": [], "moved": 0.0, "await": 0.0, "said": ""}
 STATE_FILE = os.environ.get("EVA_IMAGINARIUM_STATE", "/var/lib/eva/imaginarium-game.json")
+
+
+BUSY_SAY = "Мы играем. Чтобы закончить, скажи: Ева, выходим из игры."
+
+
+def on():
+    """Is a game going on at the Station: its page is the TV's home and a move was made within the half-hour. A game
+    left without a word must not make her deaf to the house for the whole evening."""
+    from core import screen
+    return bool(screen.state.get("home")) and time.time() - STATE["moved"] < ROUND_S
 
 
 def _keep():
@@ -103,6 +120,8 @@ _NAME = r"(?:(?:эй|слушай|ну|так)\W+)?(?:(?:е|эв\w*|ев\w*|ив
 _GAME = r"(?:и|е|э)м\w{0,3}[дж]\w*[ие]н\w*"                # «имаджинариум» as the recogniser bends it
 _START = re.compile(_NAME + r"(?:(?:мы|с\s+нами|все|вместе)\W+)*(?:играем|поиграем|сыграем|играть|начинаем|начн[её]м|поехали)\W+"
                     r"(?:(?:играть|с\s+нами|новую|игру|партию|в)\W+)*" + _GAME, re.I)
+_MORE = re.compile(r"\bповтори(?:те)?\b|\bне\s+(?:рас|у)слышал\w*|\bчто\s+ты\s+(?:сейчас\s+)?(?:загадала|сказала)\b", re.I)
+_HIDE = re.compile(r"\bглавн\w+\s+экран|\b(?:убери|сверни|спрячь)\s+(?:игру|экран|с\s+экрана)", re.I)
 # the end of the game: only said to her by name and while a game is on
 _STOP = re.compile(r"\b(?:вы(?:йд\w*|ход\w*)|уход\w*|уйд\w*)\s+из\s+(?:этой\s+)?(?:игры|" + _GAME + r")"
                    r"|\b(?:закончи\w*|заканчива\w*|законче\w*|заверш\w*|закро\w*|закрыва\w*|выключ\w*|прекра\w*|оконч\w*|хватит|конец|стоп)\s+"
@@ -190,7 +209,7 @@ def _level(low):
 
 
 def parse(text, loose=False):
-    """A command of the game -> {"intent": "imaginarium", "action": start | make | put | guess | card | vote | ask | result | stop | await,
+    """A command of the game -> {"intent": "imaginarium", "action": start | make | put | guess | card | vote | ask | result | again | hide | stop | await,
     "query"}, or None. The whole phrase must be the command: «загадай загадку», «угадай, что я купил» are talk.
     loose: she was called by name - during a game the command may have other words around it."""
     t = (text or "").strip().strip(".!?… ")
@@ -209,6 +228,10 @@ def parse(text, loose=False):
     ago = time.time() - STATE["moved"]
     if loose and ago < GAME_S and _STOP.search(t) and not re.search(r"\b(?:не\s+(?:закан|закр|вых|уход|выкл)|музык|фильм|видео)", t, re.I):
         return r("stop")
+    if loose and on() and _HIDE.search(t):
+        return r("hide")
+    if loose and ago < ROUND_S and STATE["said"] and _MORE.search(t):
+        return r("again")
     if _AGAIN.fullmatch(t) and (known_riddle() or ago < ROUND_S):
         return r("guess", known_riddle())
     for rule, action in ((_CARD, "card"), (_VOTE, "vote")):
@@ -709,7 +732,7 @@ def _diary(line):
 
 def _start(r):
     """A new game. The eyes and the paid API are checked before the first move, not in the middle of it."""
-    STATE.update(riddle="", at=0.0, mine=None, vote=None, table=None, diary=[], moved=time.time(), **{"await": 0.0})
+    STATE.update(riddle="", at=0.0, mine=None, vote=None, table=None, diary=[], moved=time.time(), said="", **{"await": 0.0})
     cost.check()
     blind = []
     for which in ("hand", "table"):
@@ -736,6 +759,8 @@ def run(r, person):
         # the one way past the switch («Ева, будь умницей, загадывай»), for a family voice
         with cost.forced(bool(r.get("_smart")) and person.known):
             say, result = _move(action, riddle, r, on_tv=person.channel == "voice")
+        if action not in ("stop", "hide"):
+            STATE["said"] = say
     except cost.PaidOff:
         return PAID_OFF, None
     except cost.OverBudget:
@@ -803,9 +828,15 @@ def _move(action, riddle, r, on_tv=False):
 
     if action == "start":
         return _start(r)
+    if action == "again":
+        return STATE["said"] or "Мне пока нечего повторить.", "повторила: " + STATE["said"]
+    if action == "hide":
+        from core import screen
+        screen.leave()
+        return None, "экран игры убран по просьбе, партия помнится, следующий ход вернёт его"
     if action == "stop":
         from core import screen
-        STATE.update(riddle="", at=0.0, mine=None, vote=None, table=None, diary=[], moved=0.0, **{"await": 0.0})
+        STATE.update(riddle="", at=0.0, mine=None, vote=None, table=None, diary=[], moved=0.0, said="", **{"await": 0.0})
         screen.leave()
         return "Хорошо, игру закрыла. Спасибо, было весело!", "партия закончена, экран игры закрыт"
     if action == "result":

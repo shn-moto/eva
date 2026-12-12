@@ -24,9 +24,9 @@ SKILL = Skill(
                      "storyteller's; card - show and explain your own card after the vote; vote - why you guessed so; "
                      "ask - any question about the cards on the table in this round (riddle: the question): answered from "
                      "the shot made for the guess, never by looking with the eyes' tool - the camera may be put away; "
-                     "result - the players tell how the round ended (riddle: their words); stop - the game is over."),
+                     "result - the players tell how the round ended (riddle: their words); again - your last words of the game once more; stop - the game is over."),
         schema={"type": "object", "additionalProperties": False, "required": ["action"],
-                "properties": {"action": {"type": "string", "enum": ["start", "make", "put", "guess", "card", "vote", "ask", "result", "stop"]},
+                "properties": {"action": {"type": "string", "enum": ["start", "make", "put", "guess", "card", "vote", "ask", "result", "again", "stop"]},
                                "riddle": {"type": "string", "description": "the storyteller's phrase"}}},
         handler=move,
     )],

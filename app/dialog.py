@@ -848,6 +848,10 @@ def on_phrase(item):
             HEARD.pop(0)
         hit = [w for w in foreign if (STOP.fullmatch(w) and (w not in WEAK_STOP or len(foreign) <= 2))
                or LOOSE_NAME.fullmatch(w)]
+        if hit and imaginarium.on() and not any(LOOSE_NAME.fullmatch(w) for w in hit):
+            # «тихо», «подождите» are said to the children at the board, not to her (2026-12-12)
+            log(f"a game is on, a stop without her name: {text!r}")
+            return
         if hit:
             log(f"interrupted by: {text!r} ({' '.join(hit)})")
             VOICE.stop()
@@ -893,7 +897,8 @@ def on_phrase(item):
         log(f"the call, as recognised: {text!r}")
         words = ["ева"]
     began = item.get("speech_start") or time.time()
-    if introduction(text, item, label, sim, known, person,
+    game = imaginarium.on()
+    if not game and introduction(text, item, label, sim, known, person,
                     addressed=maybe_named or began < max(state["called_until"], dialog_end() + DIALOG_WINDOW)):
         return
     if CALL_ONLY.match(" ".join(words)):
@@ -920,7 +925,7 @@ def on_phrase(item):
     # second half was dropped as side talk (2026-11-23)
     with PENDING_LOCK:
         waiting = PENDING["text"] is not None
-    if waiting and not other:
+    if waiting and not other and not game:
         # the rest of a request she is still waiting with: one request
         log(f"the rest of the request: {text!r}")
         pend(text, person, None, open_end=False)
@@ -975,6 +980,16 @@ def on_phrase(item):
             return
         state.update(talker=person, talker_voice=item.get("voice"), talker_doa=item.get("doa"), asked_at=began)
         WORK.put((text, person, g))
+        return
+    if game:
+        # a board game is on: her moves only (core/imaginarium.py), the talk at the table is not for her
+        log(f"a game is on, not a move: {text!r}")
+        if person.known:
+            memory.write("user", text, speaker=person.profile, dialog=False, addressed=named, voice_sim=sim,
+                         dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"),
+                         at=item.get("heard_at"))
+        ui({"type": "hear", "state": "ignored", "text": text})
+        game_busy(text)
         return
     # the local router first (shn-linux GPU): not for her / a simple command
     # done here / Claude. Without it (down): Claude.
@@ -1396,9 +1411,22 @@ FILM_FILLER = {"фильм", "фильма", "кино", "мультик", "ви
                "ютуб", "ютюб", "ютуба", "ютюба"}
 
 
+_BUSY = {"at": 0.0}
+
+
+def game_busy(text):
+    """Asked for something else by name while a game is on: told once in a while how to leave it, never silently deaf."""
+    if re.match(r"^\W*(?:(?:эй|слушай|ну)\W+)?(?:ева|эва)\b", text, re.I) and time.time() - _BUSY["at"] > 30:
+        _BUSY["at"] = time.time()
+        VOICE.say(imaginarium.BUSY_SAY)
+
+
 def attention_until():
     """When her attention ends: a phrase before that is taken as meant for her
     without her name. -> (until, total) in seconds, or (0, 0)."""
+    if imaginarium.on():                # a board game: only her name opens her ears
+        until = state["called_until"]
+        return (until, CALL_WINDOW) if until > time.time() else (0.0, 0.0)
     if VOICE.speaking():
         return time.time() + DIALOG_WINDOW, DIALOG_WINDOW
     talk = dialog_end() + DIALOG_WINDOW
@@ -1421,6 +1449,8 @@ def attention_watch():
 
 def _to_listeners(item):
     """Every logged phrase to the listeners (core/listeners.py) - not her own voice."""
+    if imaginarium.on():
+        return                         # the players' talk starts nothing while a game is on (2026-12-12)
     if item.get("self_sim", 0) >= SELF_SIM and item["self_sim"] > item.get("fam_sim", 0) + SELF_MARGIN:
         return
     try:
@@ -1608,9 +1638,15 @@ def worker():
                 local(text, person, owner)
                 continue
             # a game command that came past on_phrase: said over her voice, or after «будь умницей»
-            g = None if text == CONTINUE else imaginarium.parse(text, loose=bool(NAME.search(text)))
+            g = None if text == CONTINUE or (SMART.match(text) and person.known) else imaginarium.parse(text, loose=bool(NAME.search(text)))
             if g:
                 local(text, person, g)
+                continue
+            if not (note and note[0]) and imaginarium.on() and paid_switch(text, False) is None \
+                    and not SMART.match(text):
+                log(f"a game is on, not a move: {text!r}")     # what cut her short; a scenario's task has a note
+                ui({"type": "stop"})
+                game_busy(text)
                 continue
             if not person.known and not UNKNOWN_TO_CLAUDE and text != CONTINUE:
                 unknown_voice(text)
@@ -1632,6 +1668,9 @@ def worker():
                 g = imaginarium.parse(text, loose=True)
                 if g:
                     local(text, person, dict(g, _smart=True))
+                    continue
+                if imaginarium.on() and not (note and note[0]):
+                    game_busy(text)
                     continue
             answer(text, person, owner, note[0] if note else None, smart)
         except Exception as e:
