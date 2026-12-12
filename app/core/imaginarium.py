@@ -734,7 +734,7 @@ def shoots(r):
     return r.get("action") == "guess" and bool(r.get("query"))
 
 
-SHOT_SAY = "Снято, думаю."
+SHOT_SAY = profile.tune("imaginarium.shot_say", "Угу.")      # unobtrusive: «Снято, думаю» was too much of a phrase
 
 
 def _move(action, riddle, r, on_tv=False):
@@ -743,7 +743,7 @@ def _move(action, riddle, r, on_tv=False):
             r["_shot"].set()
         if on_tv:
             from core import screen
-            screen.present(_picture(jpg, riddle, note="Снято. Думаю…"))
+            screen.present(_picture(jpg, riddle, note="Думаю…"))
 
     if action == "start":
         return _start(r)

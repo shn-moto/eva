@@ -337,7 +337,7 @@ if __name__ == "__main__":
     start_slideshow()
     # "секунду, посмотрю" must sound at once: its speech is made now, once, and cached
     # the fillers and the slow commands' first lines are made ahead: said while an action runs, never late
-    early = [x for x in dialog.EARLY_SAY.values() if x != "filler"]
+    early = [x for x in dialog.EARLY_SAY.values() if x != "filler"] + [imaginarium.SHOT_SAY]
     threading.Thread(target=lambda: [say.tts(f) for f in dialog.FILLERS + early], daemon=True).start()
     threading.Thread(target=speech.buttons, args=(dialog.VOICE,), daemon=True).start()
     threading.Thread(target=speech.volume_ring, daemon=True).start()
