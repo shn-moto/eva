@@ -19,7 +19,7 @@ import memory
 import music
 import say
 import voices
-from core import cost, hub_ear, identity, listeners, llm, profile, router, screen, simple
+from core import cost, hub_ear, identity, imaginarium, listeners, llm, profile, router, screen, simple
 from core.prompt import SILENT, system
 from core.speech import Voice, ui
 from core.util import log, ru_now
@@ -345,7 +345,7 @@ AVATAR_SAY = {"ascii": "Лицо из символов.", "image": "Аниме �
 EARLY_S = profile.tune("dialog.early_say_s", 0.7)
 EARLY_SAY = {"device_wake": "Включаю компьютер.", "print_screen": "Печатаю.", "weather": "filler",
              "calendar_day": "filler", "power": "filler", "photo_indexing": "filler",
-             "photo_search": "filler"}
+             "photo_search": "filler", "imaginarium": "Смотрю на карты."}
 EARLY_IF = {"device_wake": lambda p: p.may("adult"), "print_screen": lambda p: p.may("screen"),
             "calendar_day": lambda p: p.may("known"), "power": lambda p: p.may("adult"),
             "photo_indexing": lambda p: p.may("admin"), "photo_search": lambda p: p.may("search.text")}
@@ -951,6 +951,23 @@ def on_phrase(item):
         # Claude, no ducking for anything said without it
         log(f"music plays, no name: {text!r}")
         ui({"type": "hear", "state": "ignored", "text": text})
+        return
+    # the board game: fixed commands, by rules (core/imaginarium.py). Any voice: she does not know who plays
+    g = imaginarium.parse(text) if maybe_named or called else None
+    g = g or imaginarium.awaited(text)
+    if g:
+        log(f"imaginarium: {text!r} -> {g['action']} {g['query']!r}")
+        if person.known:
+            memory.write("user", text, speaker=person.profile, dialog=in_dialog, addressed=True, voice_sim=sim,
+                         dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"),
+                         at=item.get("heard_at"))
+        if g["action"] == "await":
+            # «Ева, загадано», a pause, then the phrase: the ear cut it in two - the next phrase is the riddle
+            imaginarium.wait_riddle()
+            ui({"type": "hear", "state": "called", "text": text})
+            return
+        state.update(talker=person, talker_voice=item.get("voice"), talker_doa=item.get("doa"), asked_at=began)
+        WORK.put((text, person, g))
         return
     # the local router first (shn-linux GPU): not for her / a simple command
     # done here / Claude. Without it (down): the old gate.
@@ -1570,6 +1587,11 @@ def worker():
             if isinstance(owner, dict):    # a command from the router's catalog: no Claude
                 local(text, person, owner)
                 continue
+            # a game command that came past on_phrase: said over her voice, or after «будь умницей»
+            g = None if text == CONTINUE else imaginarium.parse(text)
+            if g:
+                local(text, person, g)
+                continue
             if not person.known and not UNKNOWN_TO_CLAUDE and text != CONTINUE:
                 unknown_voice(text)
                 continue
@@ -1587,6 +1609,10 @@ def worker():
                 smart = smart_talk(person)             # she was interrupted: what cut in, or the rest of her answer
             if smart:
                 log(f"past the paid API's switch: {text!r}")
+                g = imaginarium.parse(text)
+                if g:
+                    local(text, person, dict(g, _smart=True))
+                    continue
             answer(text, person, owner, note[0] if note else None, smart)
         except Exception as e:
             log("answer failed:", e)

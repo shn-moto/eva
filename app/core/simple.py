@@ -15,6 +15,8 @@ fills the arguments; this module checks them and acts with the same tools Claude
     youtube_play     «включи на ютубе ...», «новое из моих подписок»  -> core/youtube.py, the TV's YouTube app
     youtube_stop     «выключи ютуб»
     youtube_link     «привяжи мой ютуб» (a sure voice or Telegram) / «отвяжи»
+    imaginarium      «загадывай», «загадано ...», «угадывай»  -> core/imaginarium.py: the one that is not the router's
+                     (fixed words, parse()) and does cost a Claude call, its own small one
     vacuum           «запусти пылесос», «убери зал», «пылесос на базу», «где пылесос»  -> core/vacuum.py (tool vacuum)
 
 A repeat («каждый день», «по будням»), a reminder for someone else, another city's weather: the router
@@ -28,7 +30,7 @@ from core import router
 from core.util import log
 
 INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing", "photo_search", "calendar_day",
-           "power", "youtube_play", "youtube_stop", "youtube_link", "vacuum")
+           "power", "youtube_play", "youtube_stop", "youtube_link", "vacuum", "imaginarium")
 TEXT_MAX = 200               # longer Telegram text is a conversation, never a standard command
 
 
@@ -169,6 +171,9 @@ def run(intent, r, person, ask=False):
             return cmdplan.vacuum_at(t, inp.get("room", ""), person)
         out = vacuum.act(inp["action"], inp.get("room", ""))
         return out, ("vacuum", inp, out)
+    if intent == "imaginarium":
+        from core import imaginarium
+        return imaginarium.run(r, person)
     if intent == "weather":
         from skills import weather
         day = r.get("day") if r.get("day") in ("today", "tomorrow", "week") else "today"
@@ -320,7 +325,8 @@ def route_text(text, person):
     t = text.strip()
     if not t or len(t) > TEXT_MAX or t.startswith(("/", "@")) or "[прислан файл:" in t:
         return None
-    r = router.route(t, named=True, in_dialog=True)
+    from core import imaginarium
+    r = imaginarium.parse(t) or router.route(t, named=True, in_dialog=True)
     if not r or r.get("intent") not in TEXT_OK:
         return None
     r["_text"] = t

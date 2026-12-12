@@ -8,6 +8,7 @@ A tool returns a presentation (data, not UI):
     {"kind": "picture", "file_id", "caption"}   a picture she drew (skill artist)
     {"kind": "library", "lib": "video"|"music", "title", "dir", "parent",
      "items": [{"name", "path", "folder", "count", "src"}]}   the media library's tiles (skill library)
+Any of them may carry "idle": s without a word before the face comes back, instead of IDLE_CLOSE.
 The brain keeps what is on screen (so «дальше», «открой третью» work for any
 presentation) and sends the page a ready-to-draw "view" event; the page only
 draws it, with the face in a corner. Images come through ui_server (/img, /face).
@@ -47,7 +48,7 @@ def _restore():
             s = json.load(f)
     except (OSError, ValueError):
         return
-    if s.get("p") and time.time() - s.get("touched", 0) < IDLE_CLOSE:
+    if s.get("p") and time.time() - s.get("touched", 0) < s["p"].get("idle", IDLE_CLOSE):
         state.update(s)
         log(f"screen: restored {s['p'].get('kind')} after a restart")
 
@@ -256,7 +257,7 @@ def watch():
     while True:
         time.sleep(5)
         with _lock:
-            if state["p"] is not None and time.time() - state["touched"] > IDLE_CLOSE:
+            if state["p"] is not None and time.time() - state["touched"] > state["p"].get("idle", IDLE_CLOSE):
                 state.update(p=None, open=None, page=0)
                 log("screen: closed (idle)")
                 _send()
