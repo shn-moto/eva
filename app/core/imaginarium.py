@@ -13,6 +13,11 @@ do all the rest (deal, shuffle, move the pieces, count). She does not know who t
     «Ева, почему?», «объясни свой выбор»   after a guess: why she voted for that card
     «Ева, угадали двое из четырёх», «никто не угадал», «ты угадала»   how the round ended, in any words: into the diary,
                                 so that the next riddle is plainer or darker (user, 2026-12-12). Rules only, no Claude call
+    «Ева, выходим из игры», «мы закончили играть»   the end: the memory of the game and its screen go
+
+The game's page is the TV's home page (core/screen.py "home"): nothing but the end, «Ева, на главный экран» or GAME_S
+without a move takes it away (user, 2026-12-12). The round and the diary are kept on disk (STATE_FILE): a restart of
+the brain in the middle of a game loses nothing.
 
 The table's camera may be a phone in somebody's hand (user, 2026-12-12): raised over the cards, «угадывай», and laid
 down after her answer. So a guess takes a burst of shots (burst) - the sharpest ones that differ go to the model, which
@@ -61,13 +66,34 @@ MODEL = profile.tune("imaginarium.model", "claude-opus-5-5")
 EFFORT = profile.tune("imaginarium.effort", "low")
 ROUND_S = profile.tune("imaginarium.round_s", 1800)      # a riddle older than this is another game's
 AWAIT_S = profile.tune("imaginarium.await_s", 12.0)      # «Ева, загадано» and a pause: the phrase that follows is the riddle
-PAGE_S = profile.tune("imaginarium.page_s", 1800)        # the game's screen stays for the round, not the usual 3 min
-
 GAME_S = profile.tune("imaginarium.game_s", 3 * 3600)    # a diary untouched this long is of another evening
 # riddle: the last one said by others; mine: her own card of this round - what it is, why, to which words, and the
 # table's frame where it was found (seen); vote: her last guess, for «почему?»; diary: her moves of this game, for the prompt
 # table: the round's shot of the table, already upright - a look() answer; nothing looks at the table again while it is there
 STATE = {"riddle": "", "at": 0.0, "mine": None, "vote": None, "table": None, "diary": [], "moved": 0.0, "await": 0.0}
+STATE_FILE = os.environ.get("EVA_IMAGINARIUM_STATE", "/var/lib/eva/imaginarium-game.json")
+
+
+def _keep():
+    """The game on disk after each move; the shot of the table goes as base64."""
+    try:
+        with open(STATE_FILE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(STATE, f, ensure_ascii=False, default=lambda b: {"_jpg": base64.b64encode(b).decode("ascii")})
+        os.replace(STATE_FILE + ".tmp", STATE_FILE)
+    except (OSError, TypeError) as e:
+        log("imaginarium: the game is not saved:", e)
+
+
+def restore():
+    """At the brain's start: the game that was going on."""
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            s = json.load(f, object_hook=lambda d: base64.b64decode(d["_jpg"]) if set(d) == {"_jpg"} else d)
+    except (OSError, ValueError):
+        return
+    if time.time() - s.get("moved", 0) < GAME_S:
+        STATE.update({k: v for k, v in s.items() if k in STATE})
+        log(f"imaginarium: the game goes on after a restart, {len(STATE['diary'])} moves in the diary")
 
 PAID_OFF = "Платный API выключен, без него я карты не разгляжу. Скажи: Ева, пожалуйста, будь умничкой."
 OVER = "На сегодня лимит на умные ответы исчерпан, доиграем завтра."
@@ -77,6 +103,11 @@ _NAME = r"(?:(?:эй|слушай|ну|так)\W+)?(?:(?:е|эв\w*|ев\w*|ив
 _GAME = r"(?:и|е|э)м\w{0,3}[дж]\w*[ие]н\w*"                # «имаджинариум» as the recogniser bends it
 _START = re.compile(_NAME + r"(?:(?:мы|с\s+нами|все|вместе)\W+)*(?:играем|поиграем|сыграем|играть|начинаем|начн[её]м|поехали)\W+"
                     r"(?:(?:играть|с\s+нами|новую|игру|партию|в)\W+)*" + _GAME, re.I)
+# the end of the game: only said to her by name and while a game is on
+_STOP = re.compile(r"\b(?:вы(?:йд\w*|ход\w*)|уход\w*|уйд\w*)\s+из\s+(?:этой\s+)?(?:игры|" + _GAME + r")"
+                   r"|\b(?:закончи\w*|заканчива\w*|законче\w*|заверш\w*|закро\w*|закрыва\w*|выключ\w*|прекра\w*|оконч\w*|хватит|конец|стоп)\s+"
+                   r"(?:(?:уже|эту|нашу|в|с)\s+)*(?:игр\w+|парти\w+|" + _GAME + r")"
+                   r"|\bигра\s+(?:окончена|закончена|закончилась|завершена)|\b(?:больше|уже)\s+не\s+играем|\b(?:доиграли|наигрались)\b", re.I)
 # a condition after «загадывай» is the cell's; «загадай загадку / число / желание» is not this game
 _MAKE = re.compile(_NAME + r"(?:(?:загадывай(?:те)?|загадай|(?:сейчас\s+)?твой\s+ход|ты\s+загадываешь)"
                    r"(?:\s+(?:карту|слово|ассоциацию|пожалуйста))*"
@@ -159,7 +190,7 @@ def _level(low):
 
 
 def parse(text, loose=False):
-    """A command of the game -> {"intent": "imaginarium", "action": start | make | put | guess | card | vote | ask | result | await,
+    """A command of the game -> {"intent": "imaginarium", "action": start | make | put | guess | card | vote | ask | result | stop | await,
     "query"}, or None. The whole phrase must be the command: «загадай загадку», «угадай, что я купил» are talk.
     loose: she was called by name - during a game the command may have other words around it."""
     t = (text or "").strip().strip(".!?… ")
@@ -176,6 +207,8 @@ def parse(text, loose=False):
         riddle = _clean(m.group(1))
         return r("put", riddle) if riddle else r("await")
     ago = time.time() - STATE["moved"]
+    if loose and ago < GAME_S and _STOP.search(t) and not re.search(r"\b(?:не\s+(?:закан|закр|вых|уход|выкл)|музык|фильм|видео)", t, re.I):
+        return r("stop")
     if _AGAIN.fullmatch(t) and (known_riddle() or ago < ROUND_S):
         return r("guess", known_riddle())
     for rule, action in ((_CARD, "card"), (_VOTE, "vote")):
@@ -578,7 +611,7 @@ def _question(question):
 def _screen(body, full):
     """A page of the game's screen on the TV (core/screen.py kind html). full: the whole screen; else her face stays
     in its column. Sizes in vw: the same layout in both."""
-    return {"kind": "html", "title": "Имаджинариум", "idle": PAGE_S, "full": full, "html": f"""<html><head><style>
+    return {"kind": "html", "title": "Имаджинариум", "home": True, "idle": GAME_S, "full": full, "html": f"""<html><head><style>
 body{{margin:0;width:100vw;height:100vh;overflow:hidden;background:radial-gradient(circle at 50% 30%,#1b1440,#05070d 75%);
 color:#fff;font-family:sans-serif;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center}}
 .dim{{color:#8fe9ff}}.big{{padding:0 4vw;line-height:1.15}}
@@ -640,7 +673,8 @@ def _picture(jpg, riddle, out=None, note="", label="Карта"):
 
 def _hello():
     rows = (("Мой ход", "Ева, загадывай"), ("Загадал другой", "Ева, загадано …"), ("Все выложили карты", "Ева, угадывай"),
-            ("Карты вскрыли", "Ева, объясни свою карту"), ("Итог круга", "Ева, угадали двое"))
+            ("Карты вскрыли", "Ева, объясни свою карту"), ("Итог круга", "Ева, угадали двое"),
+            ("Закончить", "Ева, выходим из игры"))
     return _screen('<div class="big" style="font-size:8vw;margin-bottom:3vw">Имаджинариум</div>' + "".join(
         f'<div style="font-size:3vw;margin:.7vw"><span class="dim">{a}:</span> «{b}»</div>' for a, b in rows), False)
 
@@ -664,9 +698,9 @@ def _start(r):
             frame(which)
         except Blind as e:
             blind.append(str(e))
-    if blind:
-        return " ".join(blind), "новая игра, но " + " ".join(blind)
     r["_show"] = _hello()
+    if blind:                                   # the table's phone may be off until the first «угадывай»
+        return "Играем! Только " + " ".join(b[0].lower() + b[1:] for b in blind), "новая игра, но " + " ".join(blind)
     return ("Играем! Свои карты и стол вижу. Мой ход - скажите: Ева, загадывай. Чужой - Ева, загадано, и саму фразу.",
             "началась новая партия в Имаджинариум, ты одна из игроков; ходы делаются сами по командам "
             "«загадывай», «загадано ...», «угадывай»")
@@ -692,6 +726,8 @@ def run(r, person):
     except Exception as e:                      # the API, a broken answer
         log(f"imaginarium {action} failed: {e!r}")
         return "Что-то я не разобралась с картами. Повтори, пожалуйста.", None
+    finally:
+        _keep()
     return say, ("imaginarium", inp, result)
 
 
@@ -743,10 +779,16 @@ def _move(action, riddle, r, on_tv=False):
             r["_shot"].set()
         if on_tv:
             from core import screen
-            screen.present(_picture(jpg, riddle, note="Думаю…"))
+            # over the last page, not instead of it: a move that fails must not leave «Думаю…» on the TV for good
+            screen.present(dict(_picture(jpg, riddle, note="Думаю…"), home=False, idle=40))
 
     if action == "start":
         return _start(r)
+    if action == "stop":
+        from core import screen
+        STATE.update(riddle="", at=0.0, mine=None, vote=None, table=None, diary=[], moved=0.0, **{"await": 0.0})
+        screen.leave()
+        return "Хорошо, игру закрыла. Спасибо, было весело!", "партия закончена, экран игры закрыт"
     if action == "result":
         words = " ".join(riddle.lower().split())
         kind = _outcome(words) or (STATE["mine"] and "card") or (STATE["vote"] and "vote")      # Claude's tool: any words

@@ -9,6 +9,9 @@ A tool returns a presentation (data, not UI):
     {"kind": "library", "lib": "video"|"music", "title", "dir", "parent",
      "items": [{"name", "path", "folder", "count", "src"}]}   the media library's tiles (skill library)
 Any of them may carry "idle": s without a word before the face comes back, instead of IDLE_CLOSE.
+"home": true - a page that takes the face's place (the board game's): «назад», «закрой», a photo or the weather
+shown over it and closed, all come back to it, not to the face, until leave() or its own idle time
+(2026-12-12: «отходи», not said to her, was taken for «назад» and threw the players out to the main screen).
 The brain keeps what is on screen (so «дальше», «открой третью» work for any
 presentation) and sends the page a ready-to-draw "view" event; the page only
 draws it, with the face in a corner. Images come through ui_server (/img, /face).
@@ -26,7 +29,7 @@ PER_PAGE = profile.tune("screen.per_page", 11)                # 4 x 3 grid on th
 IDLE_CLOSE = profile.tune("screen.idle_close", 180)             # s without a word about the screen: back to the face
 
 _lock = threading.Lock()
-state = {"p": None, "page": 0, "open": None, "touched": 0.0}
+state = {"p": None, "page": 0, "open": None, "touched": 0.0, "home": None, "home_at": 0.0}
 # what is on the TV survives a restart of the brain: the TV keeps showing it, and
 # «распечатай это» after a restart printed an old photo instead (2026-11-25)
 STATE_FILE = os.environ.get("EVA_SCREEN_STATE", "/var/lib/eva/screen.json")
@@ -48,12 +51,33 @@ def _restore():
             s = json.load(f)
     except (OSError, ValueError):
         return
-    if s.get("p") and time.time() - s.get("touched", 0) < s["p"].get("idle", IDLE_CLOSE):
+    if s.get("home") and time.time() - s.get("home_at", 0) >= s["home"].get("idle", IDLE_CLOSE):
+        s["home"] = None
+    if not (s.get("p") and time.time() - s.get("touched", 0) < s["p"].get("idle", IDLE_CLOSE)):
+        s.update(p=s.get("home"), page=0, open=None)
+    if s["p"]:
         state.update(s)
         log(f"screen: restored {s['p'].get('kind')} after a restart")
 
 
 _restore()
+
+
+def _away():
+    """What was on top is gone: the home page if there is one, else the face. Under _lock."""
+    state.update(p=state["home"], open=None, page=0)
+
+
+def leave():
+    """The home page is over (the game was left): the face again, if nothing else is shown over it."""
+    with _lock:
+        home, state["home"] = state["home"], None
+        if home and (state["p"] or {}).get("home"):
+            state.update(p=None, open=None, page=0)
+            log("screen: home page left")
+            _send()
+        elif home:
+            _save()
 
 
 def present(p):
@@ -62,6 +86,8 @@ def present(p):
         return
     with _lock:
         state.update(p=p, page=0, open=None, touched=time.time())
+        if p.get("home"):
+            state.update(home=p, home_at=time.time())
     log(f"screen: {p['kind']} {p.get('title') or p.get('name') or p.get('id')}")
     _send()
 
@@ -91,8 +117,11 @@ def _back():
 
 
 def back():
-    """For the slideshow when it stops: the player or the face."""
-    _back()
+    """For the slideshow when it stops: the page under it (the game's), the player or the face."""
+    if state["p"] is not None:
+        _send()
+    else:
+        _back()
 
 
 def music_closed():
@@ -223,16 +252,18 @@ def act(action, n=None):
         if state["p"] is None and action != "close":
             _back()                   # the player again, if music plays (else the face)
             return describe()
+        if (state["p"] or {}).get("home"):
+            return describe()         # nothing over the home page to close or to go back from
         state["touched"] = time.time()
         items = _items()
         pages = max(1, (len(items) + PER_PAGE - 1) // PER_PAGE)
         if action == "close":
-            state.update(p=None, open=None, page=0)
+            _away()
         elif action == "back":
             if state["open"] is not None:
                 state["open"] = None
             else:
-                state.update(p=None, page=0)
+                _away()
         elif action == "open" and state["p"]["kind"] == "library":
             return "Это медиатека: папку открывает library_browse(n), файл включает library_play(n)."
         elif action == "open":
@@ -257,7 +288,10 @@ def watch():
     while True:
         time.sleep(5)
         with _lock:
-            if state["p"] is not None and time.time() - state["touched"] > state["p"].get("idle", IDLE_CLOSE):
-                state.update(p=None, open=None, page=0)
+            p = state["p"]
+            if p is not None and time.time() - (state["home_at"] if p.get("home") else state["touched"]) > p.get("idle", IDLE_CLOSE):
+                if p.get("home"):
+                    state["home"] = None
+                _away()
                 log("screen: closed (idle)")
                 _send()

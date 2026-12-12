@@ -58,6 +58,8 @@ def panel(args, person):
 
 def act(args, person):
     n = args.get("n")
+    if args["action"] == "close":
+        screen.leave()                # asked for the face in words: the board game's page goes too
     return screen.act(args["action"], int(n) if isinstance(n, (int, float)) else None)
 
 

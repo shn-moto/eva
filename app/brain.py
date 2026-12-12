@@ -264,6 +264,7 @@ if __name__ == "__main__":
     commands.ensure()
     from core import imaginarium       # the board game: her cameras (the admin page «Имаджинариум»)
     imaginarium.ensure()
+    imaginarium.restore()
     from core import watchers          # camera scenarios over the eyes' events (the admin page «Глаза»)
     watchers.start()
     from core import vacuum

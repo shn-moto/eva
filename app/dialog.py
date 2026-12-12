@@ -474,6 +474,8 @@ def local(text, person, r):
                     library.film_control("stop")
                     r["_call"] = ("video_control", {"action": "stop"})
                     result = "YouTube на телевизоре закрыт, на экране снова Ева"
+            if intent == "screen_close" and NAME.search(text):
+                screen.leave()           # «Ева, на главный экран»: out of the game's page too; room talk never does that
             screen.act(intent[7:], r.get("n"))          # next | prev | open | back | close
             reply = None
         elif intent == "avatar":
