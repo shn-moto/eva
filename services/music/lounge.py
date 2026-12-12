@@ -84,7 +84,10 @@ def start(app_running):
         err(f"pyytlounge missing: {e}")
         return False
 
-    logging.getLogger("pyytlounge").setLevel(logging.CRITICAL)      # its tracebacks: we log the error ourselves
+    # its own tracebacks off, we log the error ourselves; it makes a Logger outside the logging tree,
+    # so one is handed over (getLogger("pyytlounge").setLevel did nothing, 2026-12-12)
+    quiet = logging.getLogger("pyytlounge")
+    quiet.setLevel(logging.CRITICAL)
 
     class Listener(EventListener):
         async def playback_state_changed(self, e):
@@ -111,7 +114,7 @@ def start(app_running):
 
     async def main():
         loop = asyncio.get_running_loop()
-        async with YtLoungeApi(NAME, Listener()) as api:
+        async with YtLoungeApi(NAME, Listener(), quiet) as api:
             _rt["api"] = api
             screen = json.load(open(SCREEN, encoding="utf-8"))
             try:
