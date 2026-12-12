@@ -262,6 +262,8 @@ if __name__ == "__main__":
     listeners.start()
     from core import commands          # short commands of Telegram (the admin page «Команды»)
     commands.ensure()
+    from core import imaginarium       # the board game: her cameras (the admin page «Имаджинариум»)
+    imaginarium.ensure()
     from core import watchers          # camera scenarios over the eyes' events (the admin page «Глаза»)
     watchers.start()
     from core import vacuum

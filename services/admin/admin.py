@@ -16,6 +16,7 @@ service logs, search, keep / delete.
     POST /api/backfill           link phrases written before the sound was stored to their STT-log clips
     GET/POST /api/eyes/cameras   the cameras (EYES_DIR/eyes.json); /api/eyes/live/* the eyes service;
                                  /api/eyes/days, /api/eyes/events?d= the eyes' journal (eye_events, eye_faces)
+    GET/POST /api/imaginarium    the board game: her cameras for the table and for her cards
 
 Home network only, like photolib: a request from the Cloudflare tunnel or a
 public address is refused - this is the family's voices.
@@ -2002,6 +2003,37 @@ async def commands_post(request: Request):
                     "menu": bool(x.get("menu")), "on": bool(x.get("on", True))})
     _jsave(CMDS, {"commands": out})
     return commands_get()
+
+
+# ---- «Имаджинариум»: the board game's eyes (app/core/imaginarium.py reads /brain/imaginarium.json before each move) ----
+IMG = os.path.join(BRAIN, "imaginarium.json")
+
+
+@app.get("/api/imaginarium")
+def imaginarium_get():
+    c = _jload(IMG, {})
+    return {"hand_camera": c.get("hand_camera", ""), "table_camera": c.get("table_camera", ""),
+            "hand_order": c.get("hand_order", "rtl"), "table_order": c.get("table_order", "ltr")}
+
+
+@app.post("/api/imaginarium")
+async def imaginarium_post(request: Request):
+    """Only the fields sent are changed: a page opened earlier does not write its old cameras back."""
+    b = await request.json()
+    c = _jload(IMG, {})
+    cams = {x.get("id") for x in _jload(EYES_CONF, {}).get("cameras", [])}
+    for k in ("hand_camera", "table_camera"):
+        if k in b:
+            if b[k] not in cams:
+                raise HTTPException(400, f"нет такой камеры: «{b[k]}»")
+            c[k] = b[k]
+    for k in ("hand_order", "table_order"):
+        if k in b:
+            if b[k] not in ("ltr", "rtl"):
+                raise HTTPException(400, "порядок карт: ltr или rtl")
+            c[k] = b[k]
+    _jsave(IMG, c)
+    return imaginarium_get()
 
 
 # ---- camera scenarios (app/core/watchers.py reads /brain/watchers.json) ----

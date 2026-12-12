@@ -352,6 +352,22 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 .sp-c .form { grid-template-columns: 110px 1fr; margin: 10px; }
 .sp-c .form input[type=text] { width: 100%; min-width: 0; }
 .sp-c .hb { cursor: default; }
+/* the board game: two cameras side by side */
+#im-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 12px; padding: 12px 14px; overflow: auto; align-content: start; }
+.im-c { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.im-c .live { position: relative; aspect-ratio: 16 / 9; background: #000; display: grid; place-items: center; color: #aaa; font-size: 13px; }
+.im-c .live img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.im-c .live img:not([src]) { display: none; }
+/* the order only, not the places of the cards: a close row at the top, the cards are below it */
+.im-c .nums { position: absolute; left: 0; right: 0; top: 8px; display: flex; justify-content: center; gap: 10px; pointer-events: none; }
+.im-c .live img:not([src]) + .nums { display: none; }
+.im-c .nums.rtl { flex-direction: row-reverse; }
+.im-c .nums b { width: 26px; height: 26px; line-height: 26px; text-align: center; border-radius: 50%; background: rgba(0,0,0,.65); color: #fff; font-size: 13px; }
+.im-c .form { grid-template-columns: 110px 1fr; margin: 10px; }
+.im-c .form select { width: 100%; min-width: 0; }
+.im-c .hb { cursor: default; }
+#im-warn { padding: 8px 14px 0; color: var(--danger); font-size: 13px; }
+#im-warn[hidden] { display: none; }
 /* eyes */
 #ey-cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; padding: 12px 14px;
   overflow: auto; flex: 1; min-height: 0; align-content: start;
@@ -451,6 +467,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <button id="ws-open" class="btn" title="Wi-Fi датчики: где человек в комнате">Датчики</button>
     <button id="vc-open" class="btn" title="Робот-пылесос на плане дома: где он, его путь, места и комнаты для уборки по словам">Пылесос</button>
     <button id="rc-open" class="btn" title="Медиатека: папки с видео и музыкой на хабе, телевизор для фильмов">Ресурсы</button>
+    <button id="im-open" class="btn" title="Настольная игра с Евой: какой камерой она видит стол, какой — свои карты">Имаджинариум</button>
     <span class="sep" title="дальше — ухо"></span>
     <button id="pl-open" class="btn" title="Отмеченные места: откуда звук слушать, а откуда нет">Места</button>
     <button id="bx-open" class="btn" title="Запись всего, что слышит ухо: 7 микрофонов, динамик, после AEC3">Чёрный ящик</button>
@@ -581,6 +598,15 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <span style="flex:1"></span><span class="help" style="margin-right:8px">всё сохраняется сразу</span><button class="btn" id="sp-add">Добавить динамик</button>
       <button class="btn" id="sp-close">Закрыть</button></div>
     <div id="sp-list"></div>
+  </div>
+</div>
+<div id="im" class="modal" hidden>
+  <div class="rs-box" style="width:min(1150px,100%)">
+    <div class="bar"><span class="title">Имаджинариум</span><span class="sub">какими глазами Ева играет: «Ева, играем в имаджинариум»</span>
+      <span style="flex:1"></span><span class="help" style="margin-right:8px">всё сохраняется сразу</span>
+      <button class="btn" id="im-close">Закрыть</button></div>
+    <div id="im-warn" hidden></div>
+    <div id="im-list"></div>
   </div>
 </div>
 <div id="ey-big" hidden><img alt=""></div>
@@ -3064,6 +3090,80 @@ function spSave(msg, row) {                // = admin.py speakers_post; a new sp
   });
   return SP.chain;
 }
+// ---- «Имаджинариум» (admin.py /api/imaginarium -> app/core/imaginarium.py): her two cameras in the board game ----
+const IM = { conf: null, cams: [], polled: false, timer: 0 };
+const IM_SIDES = [["table", "Стол", "Здесь Ева ищет загаданную карту, когда все выложены в ряд."],
+                  ["hand", "Карты Евы", "Её рука: стоит лицом к этой камере, игроки её не видят."]];
+function imOpts(cur) {
+  const o = IM.cams.map(c => [c.id, (c.name || c.id) + (c.off ? " (выключена)" : c.online ? "" : " (нет связи)")]);
+  // the saved camera stays in the list even when the eyes do not answer or it was removed
+  if (!o.some(([v]) => v === cur)) o.unshift([cur, !cur ? "— не выбрана —" : cur + (IM.polled ? " (нет такой камеры)" : "")]);
+  return o.map(([v, t]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(t)}</option>`).join("");
+}
+function imRender() {
+  $("#im-list").innerHTML = IM_SIDES.map(([k, title, help]) => `<div class="im-c" data-k="${k}">
+    <div class="live"><span></span><img alt=""><div class="nums">${[1, 2, 3, 4, 5].map(n => `<b>${n}</b>`).join("")}</div></div>
+    <div class="hb"><i></i><span></span></div>
+    <div class="form"><b class="full">${title}</b>
+      <span>Камера</span><select data-f="${k}_camera"></select>
+      <span>Номера карт</span><select data-f="${k}_order"><option value="ltr">слева направо</option><option value="rtl">справа налево</option></select>
+      <span class="full help">${help} Номера — как они идут на этой картинке.</span></div></div>`).join("");
+  document.querySelectorAll("#im-list select").forEach(e => e.onchange = () => imSave(e.dataset.f, e.value));
+  imPaint();
+}
+function imPaint() {
+  const c = IM.conf; if (!c) return;
+  document.querySelectorAll("#im-list .im-c").forEach(el => {
+    const k = el.dataset.k, id = c[k + "_camera"], cam = IM.cams.find(x => x.id === id);
+    const sel = el.querySelector(`[data-f="${k}_camera"]`), opts = imOpts(id);
+    // an open list is not redrawn under the mouse
+    if (sel.dataset.o !== opts && document.activeElement !== sel) { sel.innerHTML = opts; sel.dataset.o = opts; }
+    if (sel.value !== id && document.activeElement !== sel) sel.value = id;
+    el.querySelector(`[data-f="${k}_order"]`).value = c[k + "_order"];
+    el.querySelector(".nums").className = "nums " + c[k + "_order"];
+    const h = (cam && cam.health) || { level: IM.polled ? "red" : "off", why: !IM.polled ? "проверяю…" : id ? "глаза не видят эту камеру" : "камера не выбрана" };
+    el.querySelector(".hb").className = "hb " + h.level; el.querySelector(".hb span").textContent = el.querySelector(".hb").title = h.why;
+    const on = !!(cam && cam.online), img = el.querySelector("img");
+    el.querySelector(".live span").textContent = on || !IM.polled ? "" : cam && cam.off ? "камера выключена — включи её в «Глазах»" : "нет картинки";
+    // the next frame is asked for only after this one came; another camera starts a new loop, the old one ends by its id
+    if (!on) { img.removeAttribute("src"); img.dataset.cam = ""; }
+    else if (img.dataset.cam !== id) { img.dataset.cam = id; imFrames(img, id); }
+  });
+  const same = c.table_camera && c.table_camera === c.hand_camera;
+  $("#im-warn").hidden = !same;
+  $("#im-warn").textContent = same ? "На стол и на карты Евы выбрана одна камера: стол и свою руку она не различит." : "";
+}
+function imFrames(img, id) {
+  const go = d => setTimeout(() => {
+    if ($("#im").hidden || !img.isConnected || img.dataset.cam !== id) { if (img.dataset.cam === id) img.dataset.cam = ""; return; }
+    img.src = `/api/eyes/live/frame/${encodeURIComponent(id)}.jpg?boxes=0&t=${Date.now()}`;
+  }, d);
+  img.onload = () => go(700); img.onerror = () => go(2500);
+  go(0);
+}
+async function imPoll() {
+  clearTimeout(IM.timer);
+  if ($("#im").hidden) return;
+  const r = await api("/api/eyes/live/cameras").catch(() => null);
+  IM.cams = (r && r.cameras) || []; IM.polled = true;
+  imPaint();
+  clearTimeout(IM.timer); IM.timer = setTimeout(imPoll, 2000);
+}
+function imSave(field, value) {              // = admin.py imaginarium_post: only the changed field goes
+  const was = IM.conf[field]; IM.conf[field] = value;
+  document.activeElement.blur(); imPaint();
+  IM.chain = (IM.chain || Promise.resolve()).then(async () => {
+    try { await api("/api/imaginarium", { [field]: value }); toast("Сохранено — со следующего хода"); }
+    catch (e) { if (IM.conf[field] === value) IM.conf[field] = was; imPaint(); toast("Не сохранилось: " + e.message); }
+  });
+  return IM.chain;
+}
+$("#im-open").onclick = async () => {
+  $("#im").hidden = false; IM.polled = false;
+  try { IM.conf = await api("/api/imaginarium"); } catch (e) { $("#im").hidden = true; toast("Не открылось: " + e.message); return; }
+  imRender(); imPoll();
+};
+$("#im-close").onclick = () => { $("#im").hidden = true; clearTimeout(IM.timer); };
 $("#ew-new").onclick = () => {
   ewGrab();
   EW.items.push({ id: "w" + Date.now().toString(36), name: "Новый сценарий", enabled: false, camera: "any", on: "unknown",

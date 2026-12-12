@@ -21,13 +21,16 @@ of its own: the game's prompt (RULES - the rules, the points, how to play well),
 frame - not her persona with the tools and the history (that prefix alone costs more than the whole game).
 It obeys the switch «Платный API» and the daily limit as any other.
 
-Profile, tuning: imaginarium.hand_camera / imaginarium.table_camera - camera ids of eyes.json;
-imaginarium.hand_order / imaginarium.table_order - "rtl" | "ltr": how the cards are numbered in the frame.
+Her eyes are set on the admin page «Имаджинариум» (/var/lib/eva/imaginarium.json, read before each move):
+    {"hand_camera": "cam1", "table_camera": "cam2",     camera ids of eyes.json
+     "hand_order": "rtl", "table_order": "ltr"}         how the cards are numbered in the frame
+Before the first save: profile, tuning, the same names with «imaginarium.» before them (ensure() writes the file).
 """
 import base64
 import html
 import io
 import json
+import os
 import re
 import time
 import urllib.request
@@ -36,10 +39,9 @@ from core import cost, profile
 from core.util import log
 
 API = profile.service("eyes")
-HAND = profile.tune("imaginarium.hand_camera", "hand")
-TABLE = profile.tune("imaginarium.table_camera", "table")
+FILE = os.environ.get("EVA_IMAGINARIUM", "/var/lib/eva/imaginarium.json")
 # the hand stands facing the camera: numbered from the players' side, so right to left in the frame
-ORDER = {"hand": profile.tune("imaginarium.hand_order", "rtl"), "table": profile.tune("imaginarium.table_order", "ltr")}
+CONF = {"hand_camera": "hand", "table_camera": "table", "hand_order": "rtl", "table_order": "ltr"}
 # Opus, not the ladder's Sonnet (2026-12-12, the same frames): its riddles are better («Один в поле не воин» for a
 # knight alone, where Sonnet named the drawn flower), it misread no card number, and it was no slower (2.6-4.4 s);
 # ~$0.016 a move against $0.008
@@ -131,6 +133,28 @@ def awaited(text):
 
 
 # ---------------------------------------------------------------- her eyes --
+def conf():
+    """The page's file over the profile's tuning; a broken or missing file is the profile's."""
+    try:
+        with open(FILE, encoding="utf-8") as f:
+            c = json.load(f)
+    except (OSError, ValueError):
+        c = {}
+    return {k: str(c.get(k) or profile.tune("imaginarium." + k, d)) for k, d in CONF.items()}
+
+
+def ensure():
+    """The first file, from the profile: the admin page cannot see the profile and must show what is in use."""
+    if os.path.exists(FILE):
+        return
+    try:
+        with open(FILE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(conf(), f, ensure_ascii=False, indent=1)
+        os.replace(FILE + ".tmp", FILE)
+    except OSError as e:
+        log("imaginarium:", e)
+
+
 class Blind(Exception):
     """A camera gives no picture now; the text is what she says."""
 
@@ -142,7 +166,7 @@ def _get(path, timeout=8):
 
 def frame(which):
     """The camera's frame now as a jpeg. /frame keeps giving the last picture of a lost camera, so the state first."""
-    cid = HAND if which == "hand" else TABLE
+    cid = conf()[which + "_camera"]
     what = "свои карты" if which == "hand" else "стол"
     try:
         cams = json.loads(_get("/cameras")).get("cameras", [])
@@ -257,7 +281,7 @@ def look(action, riddle="", seen=None):
     if seen:
         seen(jpg)
     mine = STATE["mine"]
-    order = ("from RIGHT to LEFT as seen in the frame (n=1 is the rightmost card)" if ORDER[which] == "rtl"
+    order = ("from RIGHT to LEFT as seen in the frame (n=1 is the rightmost card)" if conf()[which + "_order"] == "rtl"
              else "from LEFT to RIGHT as seen in the frame (n=1 is the leftmost card); several rows - the upper row first")
     ask = ASK[action].format(
         riddle=riddle,
