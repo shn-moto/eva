@@ -597,6 +597,7 @@ PROFILE_DIRS = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "render
 _facts = {}      # renderer description url -> (time, facts)
 FACTS_TTL = 600  # a TV changes its DIAL port across reboots
 FACTS_MISS_TTL = 30  # no DIAL answer: asked again this soon
+_away = set()        # renderers that did not answer last time (logged once)
 
 
 def profiles():
@@ -657,16 +658,24 @@ def facts(desc_url):
             m = re.search(rf"<{k}>(.*?)</{k}>", x, re.S)
             if m:
                 f[k] = html.unescape(m.group(1).strip())
+        _away.discard(desc_url)
     except OSError as e:
-        err(f"facts {desc_url}: {e}")
+        # the TV is off: said once, not searched by SSDP (6 s) and not kept - asked again it may be on.
+        # 2338 such lines in one night (2026-12-12)
+        if desc_url not in _away:
+            _away.add(desc_url)
+            err(f"facts {desc_url}: {e} (said once until it answers)")
+        return f
     locs = _ssdp("urn:dial-multiscreen-org:service:dial:1", host)
     if not locs:
         locs = _ssdp("urn:dial-multiscreen-org:service:dial:1", host)     # UDP: once more before giving up
     for loc in locs:
+        # just switched on the TV names itself 127.0.0.1 (each start, 2026-12-11/12): it is the host that answered
+        loc = re.sub(r"//127\.0\.0\.1\b", f"//{host}", loc)
         try:
             with urllib.request.urlopen(loc, timeout=4) as r:
                 f["dial_dd"] = r.read().decode(errors="replace")
-                f["dial_apps"] = r.headers.get("Application-URL") or ""
+                f["dial_apps"] = re.sub(r"//127\.0\.0\.1\b", f"//{host}", r.headers.get("Application-URL") or "")
             m = re.search(r"<modelName>(.*?)</modelName>", f["dial_dd"], re.S)
             f["dial_model"] = m.group(1).strip() if m else ""
             break
@@ -1407,15 +1416,20 @@ def _yt_control(action, to=None):
 # The app closed - by her, or by the TV's Back - leaves this TV on its Smart Center portal, a page of
 # TP Vision's cloud with SQL errors (2026-12-05), not on the input it came from. The renderer profile's
 # after_app_exit (keys of its own remote) is pressed then; the app's state is watched by DIAL.
-_YTR = {"base": None, "at": 0.0, "was": False}
+_YTR = {"base": None, "at": 0.0, "was": False, "tried": time.time()}
 
 
 def _yt_running():
     if not _YTR["base"] or time.time() - _YTR["at"] > 300:
+        r = S.get("renderer") or (settings().get("renderer") or {}).get("url")
+        if r and "dmr" not in facts(r) and time.time() - _YTR["tried"] < 600:
+            _YTR.update(base=None, was=False)
+            return False               # the TV is off: no search for it (SSDP, a log line) every few seconds
+        _YTR["tried"] = time.time()
         try:
             _YTR.update(base=_dial_apps(), at=time.time())
         except (OSError, ValueError, KeyError, AttributeError):
-            _YTR.update(base=None, at=time.time() - 240)      # asked again in a minute, not every few seconds
+            _YTR.update(base=None, at=time.time())
             return False
     if not _YTR["base"]:
         return False

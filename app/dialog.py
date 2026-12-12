@@ -1257,12 +1257,18 @@ def music_command(words, item, addressed=False):
 FILM_VOLUME_STEP = profile.tune("dialog.film_volume_step", 5)    # the TV's volume units per «громче» / «тише»
 
 
+TV_TAIL_SHORT = 3      # words, her name included: «ева сделай потише»
+
+
 def tv_tail(text):
     """The phrase from her last name on, when a video plays on the TV and words came before the name
-    (they are the TV's: its sound under his voice makes one phrase of both); else None."""
+    (they are the TV's: its sound under his voice makes one phrase of both); else None.
+    A phrase that begins with her name is the speaker's from the start: «эва открой ютюб это не ева а ...»
+    was cut to «ева а ...», the command lost (2026-12-12 09:14). There only a short «ева стоп» at the end
+    still counts as the command, the TV's words between the two."""
     words = text.split()
     at = [k for k, w in enumerate(words) if NAME.fullmatch(re.sub(r"\W+", "", w))]
-    if not at or at[-1] == 0:
+    if not at or at[-1] == 0 or (at[0] == 0 and len(words) - at[-1] > TV_TAIL_SHORT):
         return None
     import library
     f = library.film()

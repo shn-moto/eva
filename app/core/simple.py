@@ -270,6 +270,10 @@ def _youtube(intent, r, person):
             return ("" if person.channel == "voice" else out), ("youtube_stop", {}, out)
         if intent == "youtube_link":
             if r.get("action") == "stop":
+                # only on its word: the 4B router took «моего аккаунта ни одного», said about the TV's
+                # YouTube, for an unlink (2026-12-12 09:14; a surely known voice would have lost the account)
+                if not re.search(r"отвя[жз]|отключи|удали|убери", (r.get("_text") or "").lower()):
+                    return "Не расслышала. Повтори, пожалуйста.", None
                 if not person.known or person.guessed:
                     return "Не узнала голос: отвязываю ютуб по знакомому голосу.", None
                 out = youtube.unlink(person)
