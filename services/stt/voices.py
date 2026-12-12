@@ -119,7 +119,13 @@ class VoiceBase:
         with self.lock:
             c = self.db()
             self.profiles, self.auto, self.self_ = {}, {}, []
-            for pid, spk, emb, src in c.execute("SELECT id, speaker, emb, source FROM voice_prints ORDER BY id"):
+            rows = c.execute("SELECT id, speaker, emb, source, audio FROM voice_prints ORDER BY id").fetchall()
+            old = self.superseded(rows)
+            if old:
+                log(f"prints of a corrected correction, not used: {sorted(old)}")
+            for pid, spk, emb, src, _ in rows:
+                if pid in old:
+                    continue
                 e = _unit(emb).tolist()
                 if src == "self":
                     self.self_.append(e)
@@ -134,6 +140,23 @@ class VoiceBase:
             self.loaded = True
         log(f"loaded: {', '.join(f'{k} {len(v)}+{len(self.auto.get(k, []))}' for k, v in self.profiles.items())}; "
             f"guests {len(self.clusters)}, self {len(self.self_)}")
+
+    @staticmethod
+    def superseded(rows):
+        """Ids of the correction prints a later correction of the same clip gave to another voice: the last
+        word of the person counts. Both were used before: a phrase marked «-» (a new «Неизвестный N») and
+        then given its real name was equally like both, so that voice was «too close, not recognised» for
+        three days - half of his phrases (2026-12-09 .. 12-12). The rows stay in the base.
+        rows: (id, speaker, emb, source, audio), by id."""
+        last = {}
+        for _, spk, _, src, audio in rows:
+            if src == "correction" and audio:
+                last[audio] = spk
+        gone = {pid for pid, spk, _, src, audio in rows if src == "correction" and audio and last[audio] != spk}
+        # a stranger left with no mark of a person: its guest group's prints came in with that mark, so they go too
+        lost = {spk for pid, spk, *_ in rows if pid in gone and is_stranger(spk)} \
+            - {spk for pid, spk, _, src, _ in rows if src == "correction" and pid not in gone}
+        return gone | {pid for pid, spk, *_ in rows if spk in lost}
 
     def _add_print(self, speaker, emb, source, audio=None, utterance_id=None):
         r = self._exec("INSERT INTO voice_prints (speaker, emb, source, audio, utterance_id) VALUES (%s,%s,%s,%s,%s)"
@@ -194,6 +217,15 @@ class VoiceBase:
                 if s > sim:
                     best, sim = name, s
         return best, sim
+
+    def rank(self, emb, top=6):
+        """[[voice, similarity]] best first, strangers' profiles too, every print of theirs: for the brain's
+        question «is it surely an adult», where which of the two adults it is does not matter."""
+        emb = _unit(emb)
+        with self.lock:
+            voices = self._voices()
+        best = sorted(((self._best(emb, [(k, v)])[1], k) for k, v in voices.items() if v), reverse=True)
+        return [[k, round(s, 3)] for s, k in best[:top]]
 
     def nearest(self, emb):
         """The closest family voice whatever the rules say: (label, sim, lead over the next).
@@ -511,8 +543,14 @@ class VoiceBase:
                         self._exec("DELETE FROM voice_prints WHERE id = ANY(%s)", ([i for i, _ in gone if i],))
             if not prof:
                 return None                   # a guest without a name to learn: only the wrong copies went
-            return self._enroll(prof, [e], "correction", trusted=True,
-                                meta=[{"audio": audio, "utterance_id": utterance_id}])
+            out = self._enroll(prof, [e], "correction", trusted=True,
+                               meta=[{"audio": audio, "utterance_id": utterance_id}])
+        if audio:                             # marked as somebody else before: that print goes (superseded)
+            try:
+                self.load()
+            except Exception as ex:
+                log("not reloaded after a correction:", ex)
+        return out
 
     def stranger_name(self, emb):
         """«-» on the admin page: an unknown voice, not the one she said. Its guest

@@ -843,11 +843,12 @@ class Hearing:
             # print (then the phrase is 1.0 like itself): the lead is the confidence, shown in the
             # logs and the journal - one sim said nothing about the sisters, 0.62-0.67 apart (todo 2)
             n, s, lead = vb.nearest(v)
+            rank = vb.rank(v)
             # a mixed phrase teaches nothing (mixed_at), nor one from a muted place: it is only recognised
             label, sim, known = vb.identify(v, meta.get("dur", 0),
                                             learn=not self.dry and meta.get("mixed") is None and not muted
                                             and not bird_over_voice(meta.get("sound")))
-            meta["speaker"] = {"label": label, "sim": sim, "known": known}
+            meta["speaker"] = {"label": label, "sim": sim, "known": known, "rank": rank}
             if n == label:
                 meta["speaker"]["lead"] = round(lead, 3)
             near = None

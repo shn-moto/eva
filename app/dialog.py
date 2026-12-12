@@ -694,17 +694,38 @@ def _first_sound(gen, t):
         log(f"latency: phrase end -> first sound {t - end:.2f}s")
 
 
+ADULT_SIM, ADULT_LEAD = profile.tune("dialog.adult_sim", 0.6), profile.tune("dialog.adult_lead", 0.12)
+NOT_YOU_SAY = "Не узнала голос, поэтому не включаю. Скажи ещё раз, поближе к колонке."
+NOT_CHILD_SAY = "Это включают только взрослые."
+
+
+def surely_adult(item):
+    """The voice is one of the family's adults beyond doubt, though not told which one: the best adult is as far
+    ahead of every child and stranger as a name needs (voices.margin). The two adults are close on a short phrase,
+    and for the switch it does not matter who of them it is (2026-12-12: 0.65 / 0.55 / a child 0.52)."""
+    rank = ((item or {}).get("speaker") or {}).get("rank") or []
+    family = set(VOICES.names())
+    adult = lambda n: n in family and n not in profile.CHILDREN and voices.CALL.get(n, n) not in profile.CHILDREN
+    best = max((s for n, s in rank if adult(n)), default=0.0)
+    return best >= ADULT_SIM and best - max((s for n, s in rank if not adult(n)), default=0.0) >= ADULT_LEAD
+
+
 def voice_paid_switch(on, person, text, item, sim=None):
     """«Ева, пожалуйста, будь умничкой» / «Ева, отдыхай»: the switch «Платный API» by a family voice (todo 4,
-    2026-12-04). On - adults only (it spends money: a child's voice does not), never on a guessed voice; off -
-    anyone of the family. The answers are fixed phrases: their sound is cached, no paid synthesis after the first.
+    2026-12-04). On - adults only (it spends money: a child's voice does not), never on a guessed voice
+    (surely_adult is no guess); off - anyone of the family. The answers are fixed phrases: their sound is cached,
+    no paid synthesis after the first. A refusal is said too: silent, it looked like a broken switch (2026-12-12).
     -> True when the switch was turned."""
     if person.known and item is not None:     # None: said over her voice, the interruption path keeps the phrase
         memory.write("user", text, speaker=person.profile, dialog=False, addressed=True, voice_sim=sim,
                      dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"),
                      at=item.get("heard_at"))
-    if person.guessed or not person.may("adult" if on else "known"):
-        log(f"paid switch by voice: {person.name or 'unknown voice'} may not turn it {'on' if on else 'off'}: {text!r}")
+    unsure = person.guessed or not person.known
+    if not (surely_adult(item) if unsure else person.may("adult" if on else "known")):
+        log(f"paid switch by voice: {person.name or 'unknown voice'}{' (guessed)' if person.guessed else ''} may not "
+            f"turn it {'on' if on else 'off'}: {text!r} {((item or {}).get('speaker') or {}).get('rank')}")
+        if on:
+            VOICE.say(NOT_YOU_SAY if unsure else NOT_CHILD_SAY)
         ui({"type": "hear", "state": "ignored", "text": text + "  — платный API голосом переключают взрослые из семьи"})
         return
     if on == cost.paid_on():
@@ -715,7 +736,7 @@ def voice_paid_switch(on, person, text, item, sim=None):
             ui({"type": "hear", "state": "ignored", "text": text + "  — платный API и так выключен"})
         return
     try:
-        cost.set_paid(on, by=person.name)
+        cost.set_paid(on, by=person.name or "adult")
     except OSError as e:
         log(f"paid switch by voice failed: {e}")
         return
