@@ -12,6 +12,7 @@ The session is held only while the app runs (DIAL state, asked every few seconds
 otherwise and a lounge connect would only fail."""
 import asyncio
 import json
+import logging
 import os
 import threading
 import time
@@ -22,9 +23,10 @@ SCREEN = os.environ.get("YT_SCREEN", "/settings/youtube-screen.json")
 AUTH = os.environ.get("YT_LOUNGE_AUTH", "/settings/youtube-lounge.json")
 NAME = "Ева"                       # shown by the app as the connected remote
 CMD_TIMEOUT = 10
+KIDS_RETRY = 120                   # s: the app in its Kids mode is asked again this often
 
 ST = {"connected": False, "state": None, "video": None, "title": None, "pos": 0.0, "dur": 0.0, "at": 0.0,
-      "volume": None, "running": False}
+      "volume": None, "running": False, "kids": False}
 _rt = {"loop": None, "api": None, "titles": {}}
 
 
@@ -77,9 +79,12 @@ def start(app_running):
         return False
     try:
         from pyytlounge import EventListener, YtLoungeApi
+        from pyytlounge.exceptions import NotSupportedException
     except ImportError as e:
         err(f"pyytlounge missing: {e}")
         return False
+
+    logging.getLogger("pyytlounge").setLevel(logging.CRITICAL)      # its tracebacks: we log the error ourselves
 
     class Listener(EventListener):
         async def playback_state_changed(self, e):
@@ -117,7 +122,7 @@ def start(app_running):
                 try:
                     ST["running"] = await loop.run_in_executor(None, app_running)
                     if not ST["running"]:
-                        ST.update(connected=False, state=None)
+                        ST.update(connected=False, state=None, kids=False)
                         await asyncio.sleep(4)
                         continue
                     if not api.linked():
@@ -129,12 +134,29 @@ def start(app_running):
                             save(api)
                             await asyncio.sleep(3)
                             continue
-                        ST["connected"] = True
+                        ST.update(connected=True, kids=False)
                         err("connected to the TV's YouTube app")
                         await api.get_now_playing()
                     await api.subscribe()               # until the session ends (the app closed, a timeout)
                 except asyncio.CancelledError:
                     raise
+                except NotSupportedException:
+                    # the app switched to its Kids mode (TVHTML5_FOR_KIDS): it takes no lounge remote. The old
+                    # session was asked again every 10 s with a traceback each (2026-12-12 10:02), and would not
+                    # have seen the normal mode come back: dropped, a fresh one tried now and then
+                    if not ST["kids"]:
+                        err("the app is in its Kids mode: no remote there, waiting for the normal one")
+                    ST.update(connected=False, state=None, video=None, title=None, kids=True)
+                    try:
+                        await api.disconnect()
+                    except Exception:
+                        pass
+                    if api.connected():
+                        api._connection_lost()
+                    for _ in range(KIDS_RETRY // 5):
+                        await asyncio.sleep(5)
+                        if not await loop.run_in_executor(None, app_running):
+                            break
                 except Exception as e:
                     err(f"{e!r}")
                     ST["connected"] = False
@@ -154,6 +176,8 @@ def start(app_running):
 def cmd(name, *args):
     """A command to the app (pause, play, next, previous, seek_to, play_video, set_volume). -> True if taken."""
     api, loop = _rt["api"], _rt["loop"]
+    if ST["kids"]:
+        raise ValueError("на телевизоре детский YouTube - он слушается только пульта")
     if not (api and loop and ST["connected"]):
         raise ValueError("YouTube на телевизоре сейчас не подключён")
     ok = asyncio.run_coroutine_threadsafe(getattr(api, name)(*args), loop).result(CMD_TIMEOUT)

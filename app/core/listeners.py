@@ -187,7 +187,11 @@ def _context(now, around=120):
 
 
 def _children_near(now, within):
-    return sorted({n for ts, n, _, child, _, _ in RECENT if child and abs(now - ts) <= within})
+    """The names of the children heard; a child no voice was found for is «ребёнок», only when nobody is named
+    (it may be one of them). Its None among the names broke the sort and the phrase that should have fired
+    was lost (4 times 2026-12-06..12)."""
+    names = {n for ts, n, _, child, _, _ in RECENT if child and abs(now - ts) <= within}
+    return sorted(n for n in names if n) or (["ребёнок"] if names else [])
 
 
 def _guess(near):
