@@ -521,12 +521,19 @@ def local(text, person, r):
         except Exception as e:
             box["error"] = e
 
+    shot = None
+    if intent == "imaginarium" and imaginarium.shoots(r):
+        shot = r["_shot"] = threading.Event()
     th = threading.Thread(target=run, daemon=True)
     th.start()
-    th.join(EARLY_S)
+    if shot:                                     # not «Смотрю на карты» but the word that the camera may be put down
+        while th.is_alive() and not shot.wait(0.05):
+            pass
+    else:
+        th.join(EARLY_S)
     early = None
     if th.is_alive():
-        early = EARLY_SAY.get(intent)
+        early = imaginarium.SHOT_SAY if shot else EARLY_SAY.get(intent)
         if early == "filler":
             early = random.choice(FILLERS)
         if early and (intent not in EARLY_IF or EARLY_IF[intent](person)):

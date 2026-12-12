@@ -288,7 +288,7 @@ def frame(which):
         raise Blind(f"Не вижу {what}: камера не отвечает.") from e
 
 
-BURST_S = profile.tune("imaginarium.burst_s", 2.0)       # how long the shots are taken
+BURST_S = profile.tune("imaginarium.burst_s", 1.2)       # how long the shots are taken
 STILL_S = 0.5                                            # a camera that stands still has told everything by then
 WAKE_S = profile.tune("imaginarium.wake_s", 10.0)        # a phone just opened: the eyes connect to it anew
 SHOTS = int(profile.tune("imaginarium.shots", 3))        # to the model at most, ~1 cent each
@@ -528,7 +528,7 @@ def look(action, riddle="", seen=None):
                  "somebody sees them who stands so that the pictures are upright: from "
                  + ("RIGHT to LEFT" if rtl else "LEFT to RIGHT") + ", several rows - the upper row first. In a frame where the "
                  "cards are upside down this is the other way round than in the frame.\n"
-                 + (f"These are {len(shots)} shots of the same table within two seconds. \"shot\" - the one (1-{len(shots)}) where all the "
+                 + (f"These are {len(shots)} shots of the same table within a second or two. \"shot\" - the one (1-{len(shots)}) where all the "
                     "cards are seen whole and sharpest; \"top\" and the boxes are of this shot, the others help to make out a detail."
                     if len(shots) > 1 else '"shot" is 1.'))
     else:
@@ -726,8 +726,21 @@ def _mine(out, riddle, role):
                      "seen": None}
 
 
+def shoots(r):
+    """Does this command take shots of the table? Then she says when they are made (SHOT_SAY, dialog.local): the phone
+    was held over the table for the 12 s of her thinking, though the shots had taken 0.7 (2026-12-12)."""
+    if r.get("action") == "card":
+        return bool(STATE["mine"] and not STATE["mine"]["seen"] and not STATE["table"])
+    return r.get("action") == "guess" and bool(r.get("query"))
+
+
+SHOT_SAY = "Снято, думаю."
+
+
 def _move(action, riddle, r, on_tv=False):
     def seen(jpg):                              # the table on the TV at once, while she thinks
+        if r.get("_shot"):
+            r["_shot"].set()
         if on_tv:
             from core import screen
             screen.present(_picture(jpg, riddle, note="Снято. Думаю…"))
