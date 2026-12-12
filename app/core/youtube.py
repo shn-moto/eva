@@ -6,6 +6,9 @@ Accounts: each family member links their own Google account by the standard sign
 says it), the person opens google.com/device on a phone and enters it. The account is then that person's -
 by voice and in Telegram (keyed by the photolib person): «включи новое из моих подписок» plays from the
 speaker's own subscriptions, a child's searches are strict-safe. Linking needs a sure voice (not guessed).
+NOT the account of the TV's app: its home screen, its recommendations and history are of whoever is signed in
+on the TV, whoever asked aloud (2026-12-12: the wife's «открой ютуб» showed her husband's). Neither DIAL nor
+the Lounge API takes an account; it is added and switched in the app itself, by the TV's remote.
 
 Setup (once, by the household): a Google Cloud project with the YouTube Data API v3 enabled and an OAuth
 client of type "TVs and Limited Input devices"; YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET in secrets.env.
