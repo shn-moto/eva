@@ -68,7 +68,6 @@ HUB = os.environ.get("EVA_HUB", _SV.get("hub", "127.0.0.1"))
 # the default port and path of each service; the host is the hub
 DEFAULTS = {
     "stt": "http://{hub}:8901/stt",
-    "gate": "http://{hub}:8902/v1/chat/completions",
     "memory": "http://{hub}:8903/search",
     "music": "http://{hub}:8904",
     "router": "http://{hub}:8906/v1/chat/completions",

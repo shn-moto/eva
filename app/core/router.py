@@ -1,4 +1,4 @@
-"""The first stage for every phrase: a local model (llama.cpp on the GPU of
+"""The first stage for every phrase said to her (her name, a call, a talk going on): a local model (llama.cpp on the GPU of
 shn-linux) decides whether it is meant for Eva at all and, if it is, whether
 it is a simple command from the catalog below - those are done locally and
 never reach Claude. Only "claude" goes on to the paid model.
@@ -9,7 +9,7 @@ specs and history, cache cold) and the morning's «включи музыку» +
 
 The output is JSON held to SCHEMA by llama.cpp's grammar, so a small model
 cannot answer in prose. On any failure route() returns None and the caller
-falls back to the old way (gate + Claude).
+gives the phrase to Claude.
 """
 import http.client
 import json
@@ -172,19 +172,6 @@ SCHEMA = {
     "required": ["to_eva", "intent"],
 }
 
-# Said with no name and out of a talk, the model put to_eva false before it looked at what was asked:
-# «переключи аватар на символы» was "not for Eva" three times (2026-12-09 23:33) - even its own
-# examples without a name came out false. Asked for the intent first (with no "ignore" to hide in) it
-# names the command right and still says to_eva false for room talk (150 of 150 real phrases).
-# Only her own look passes on that: nobody else in the house has an avatar or a chat panel.
-# to_eva goes last there, optional (llama.cpp puts required keys first): right after the intent it ended
-# the answer - «покажи живую модель» came without its mode. Left out it counts as false.
-SCHEMA_NO_NAME = dict(SCHEMA, required=["intent"], properties={
-    "intent": {"type": "string", "enum": [k for k in INTENTS if k != "ignore"]},
-    **{k: v for k, v in SCHEMA["properties"].items() if k not in ("intent", "to_eva")},
-    "to_eva": SCHEMA["properties"]["to_eva"]})
-OWN_LOOK = {"avatar", "panel"}
-
 SYSTEM = ("Ты классификатор фраз для домашнего голосового помощника Евы. Фраза распознана из речи "
           "и может содержать ошибки. Выбери ровно один intent и заполни нужные поля.\n\nIntents:\n"
           + "\n".join(f"- {k}: {v}" for k, v in INTENTS.items()) + """
@@ -192,8 +179,7 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 Правила:
 - Сначала to_eva: обращена ли фраза к Еве. Если обращения по имени нет и разговора с Евой нет - to_eva
   почти всегда false: в доме люди говорят друг с другом, с детьми, по телефону, работает телевизор.
-  Исключение: явная команда помощнику (включи/выключи музыку, громче, тише, следующую песню) и смена её
-  собственного вида на экране - аватар, её лицо, чат, панель статуса (avatar, panel): так говорят только ей.
+  Исключение: явная команда помощнику (включи/выключи музыку, громче, тише, следующую песню).
 - Если к Еве обратились по имени или идёт разговор с ней - to_eva true.
 - to_eva false -> intent ignore.
 - Если сомневаешься между простой командой и claude - claude.
@@ -239,6 +225,8 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "покажи аниме лицо" -> {"to_eva":true,"intent":"avatar","mode":"image"}
 "покажи живую модель" -> {"to_eva":true,"intent":"avatar","mode":"live2d"}
 "поставь эквалайзер вместо лица" -> {"to_eva":true,"intent":"avatar","mode":"eq"}
+"ева переключи аватар на символы" -> {"to_eva":true,"intent":"avatar","mode":"ascii"}
+"ева включи символьное лицо" -> {"to_eva":true,"intent":"avatar","mode":"ascii"}
 "убери чат" -> {"to_eva":true,"intent":"panel","panel":"chat","show":false}
 "покажи панель статуса" -> {"to_eva":true,"intent":"panel","panel":"stats","show":true}
 "покажи расходы на продукты за октябрь" -> {"to_eva":true,"intent":"claude"}
@@ -323,9 +311,6 @@ SYSTEM = ("Ты классификатор фраз для домашнего г
 "ты должна немножко понимать" -> {"to_eva":false,"intent":"ignore"}
 "а ты что будешь" -> {"to_eva":false,"intent":"ignore"}
 "кто такая ольга" -> {"to_eva":false,"intent":"ignore"}
-"переключи аватар на символы" -> {"to_eva":true,"intent":"avatar","mode":"ascii"}
-"включи символьное лицо" -> {"to_eva":true,"intent":"avatar","mode":"ascii"}
-"убери чат" -> {"to_eva":true,"intent":"panel","panel":"chat","show":false}
 "выключи музыку" -> {"to_eva":true,"intent":"music_stop"}""")
 
 
@@ -344,7 +329,7 @@ def route(text, named=False, in_dialog=False, music_on=False, screen=None, last_
     body = {"messages": [{"role": "system", "content": SYSTEM},
                          {"role": "user", "content": "\n".join(ctx) + f"\nФраза: «{text}»"}],
             "temperature": 0, "max_tokens": 80, "cache_prompt": True,
-            "response_format": {"type": "json_object", "schema": SCHEMA if named or in_dialog else SCHEMA_NO_NAME}}
+            "response_format": {"type": "json_object", "schema": SCHEMA}}
     t = time.time()
     try:
         req = urllib.request.Request(URL, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
@@ -355,7 +340,7 @@ def route(text, named=False, in_dialog=False, music_on=False, screen=None, last_
         return None
     if out.get("intent") not in INTENTS:
         return None
-    if not out.get("to_eva") and not (named or in_dialog) and out["intent"] not in OWN_LOOK:
+    if not out.get("to_eva") and not (named or in_dialog):
         out["intent"] = "ignore"
     out["ms"] = int(1000 * (time.time() - t))
     return out

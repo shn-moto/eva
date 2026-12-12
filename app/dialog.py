@@ -11,7 +11,6 @@ import re
 import sys
 import threading
 import time
-import urllib.request
 
 import numpy as np
 
@@ -24,7 +23,6 @@ from core.prompt import SILENT, system
 from core.speech import Voice, ui
 from core.util import log, ru_now
 
-GATE_URL = profile.service("gate")
 DIALOG_WINDOW = profile.tune("dialog.window", 10.0)          # s after Eva last spoke: a phrase is likely for her (25 held on too long, 2026-11-19)
 # The conversation survives a restart: two power-cut reboots on 2026-11-19 wiped
 # it and she congratulated on the birthday again each time.
@@ -137,28 +135,6 @@ def intro_name(text, m):
             if w.startswith(stem):
                 return name
     return m.group(1).capitalize() if m and m.group(1).lower() not in NOT_A_NAME else None
-
-
-def gate(text):
-    """Local model (shn-linux): is this phrase meant for a home assistant at all?
-    Keeps household talk away from the cloud. False on error: a busy shn-linux
-    let Маша's talk from the corridor through to Claude (2026-11-19); a phrase
-    that really is for Eva names her or continues the conversation anyway."""
-    t = time.time()
-    body = {"messages": [
-        {"role": "system", "content": "Ты фильтр голосового помощника в семье. Тебе дают фразу, "
-         "услышанную в комнате. Ответь одним словом: ДА - если это вопрос, просьба или обращение "
-         "к помощнику; НЕТ - если люди говорят между собой, это обрывок, шум или телевизор."},
-        {"role": "user", "content": text}], "max_tokens": 3, "temperature": 0}
-    try:
-        r = urllib.request.urlopen(urllib.request.Request(
-            GATE_URL, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}), timeout=2)
-        ans = json.loads(r.read())["choices"][0]["message"]["content"].strip().upper()
-        log(f"gate {int(1000 * (time.time() - t))}ms: {ans}")
-        return not ans.startswith("НЕТ")
-    except Exception as e:
-        log("gate error:", e)
-        return False
 
 
 # ------------------------------------------------------------------ history --
@@ -916,7 +892,9 @@ def on_phrase(item):
         # never a request of two words to Claude
         log(f"the call, as recognised: {text!r}")
         words = ["ева"]
-    if introduction(text, item, label, sim, known, person):
+    began = item.get("speech_start") or time.time()
+    if introduction(text, item, label, sim, known, person,
+                    addressed=maybe_named or began < max(state["called_until"], dialog_end() + DIALOG_WINDOW)):
         return
     if CALL_ONLY.match(" ".join(words)):
         # just her name: she was called, the question follows
@@ -929,7 +907,6 @@ def on_phrase(item):
     # the window counts from when he BEGAN to speak (what the attention bar
     # showed him), not from when the phrase came back recognised: answers begun
     # with the bar still running were "not for Eva" (2026-11-19 evening)
-    began = item.get("speech_start") or time.time()
     in_dialog = began - dialog_end() < DIALOG_WINDOW
     # every phrase by its own voice: the dialog window is for the one she talks
     # with, not for whoever speaks next ("теперь можешь разговаривать" - Иван to
@@ -1000,7 +977,7 @@ def on_phrase(item):
         WORK.put((text, person, g))
         return
     # the local router first (shn-linux GPU): not for her / a simple command
-    # done here / Claude. Without it (down): the old gate.
+    # done here / Claude. Without it (down): Claude.
     last = history[-1]["content"] if history and history[-1]["role"] == "assistant" else None
     # the media library's tiles on the TV (a minute since the last step): «открой один», «назад» are
     # meant for the screen, whoever says them - the tiles open silently, so no answer opened the
@@ -1008,6 +985,18 @@ def on_phrase(item):
     # local commands use this: an "ignore" here is dropped, never kept for Claude.
     p0 = screen.state.get("p") or {}
     screen_ctx = p0.get("kind") == "library" and time.time() - screen.state.get("touched", 0) < 60
+    # Not said to her (no name, no call, no talk going on, no tiles she has just opened): only the listeners
+    # act on it, and they have had it already (user's rule, 2026-12-12). The router is not even asked: it let
+    # her look change without the name, and «показывай свою» of the room's talk came back as «Аниме лицо».
+    # A name lost by the ear is mended in the ear (raw_name), never by letting unnamed commands in.
+    if not (maybe_named or called or (in_dialog and not other) or screen_ctx):
+        if person.known:
+            memory.write("user", text, speaker=person.profile, dialog=False, addressed=False, voice_sim=sim,
+                         dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"),
+                         at=item.get("heard_at"))
+        log(f"not for Eva: {text!r}")
+        ui({"type": "hear", "state": "ignored", "text": text})
+        return
     r = router.route(text, named=maybe_named or called, in_dialog=(in_dialog and not other) or screen_ctx,
                      music_on=music.PLAYER.active(), screen=screen.describe() if screen.state["p"] else None,
                      last_reply=last if isinstance(last, str) else None, tv=tv_desc())
@@ -1017,7 +1006,7 @@ def on_phrase(item):
     follow = in_dialog and not other and smart_talk(person) and (maybe_named or called or asked or r is None
                                                                  or r["intent"] != "ignore")
     if r is None:
-        addressed = maybe_named or in_dialog or called or gate(text)
+        addressed = maybe_named or in_dialog or called
     else:
         log(f"router {r['ms']}ms: {r['intent']} {({k: v for k, v in r.items() if k not in ('intent', 'ms')}) or ''}")
         if screen_ctx and not (maybe_named or called or (in_dialog and not other)) \
@@ -1490,8 +1479,9 @@ def who_said(item):
     return "unknown", 0.0, False
 
 
-def introduction(text, item, label, sim, known, person):
-    """"знакомство": learning a voice. True if the phrase was handled here."""
+def introduction(text, item, label, sim, known, person, addressed=False):
+    """"знакомство": learning a voice. True if the phrase was handled here.
+    Begun only when said to her (`addressed`); the sample phrases after it need no name."""
     if VOICES.enrolling():
         n = VOICES.enroll_count()
         if n >= 3:
@@ -1501,7 +1491,7 @@ def introduction(text, item, label, sim, known, person):
         else:
             VOICE.say("Ещё одну фразу." if n else "Слушаю, скажи ещё что-нибудь.")
         return True
-    m = INTRO.search(text) or ENROLL.search(text)
+    m = (INTRO.search(text) or ENROLL.search(text)) if addressed else None
     name = intro_name(text, m) if m else None
     if not name or "голос" not in text.lower():
         return False
