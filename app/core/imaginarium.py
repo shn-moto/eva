@@ -11,6 +11,8 @@ do all the rest (deal, shuffle, move the pieces, count). She does not know who t
     «Ева, объясни свою карту»   the cards are opened: her own card - the one she made the riddle for or added - found
                                 and lit on the table, and why she took it
     «Ева, почему?», «объясни свой выбор»   after a guess: why she voted for that card
+    «Ева, угадали двое из четырёх», «никто не угадал», «ты угадала»   how the round ended, in any words: into the diary,
+                                so that the next riddle is plainer or darker (user, 2026-12-12). Rules only, no Claude call
 
 The game has a screen of its own on the TV: the table as her camera sees it while she thinks, then the cards
 numbered and hers lit with the reason under it. Her hand is never shown, not even after the round: the other cards
@@ -99,8 +101,47 @@ def known_riddle():
     return STATE["riddle"] if time.time() - STATE["at"] < ROUND_S else ""
 
 
+# how the round ended. «кто угадал?», «почему никто не угадал» are questions, not the outcome
+_ASKS = re.compile(r"\b(?:кто|сколько|почему|зачем|какую|какая|какой|что|как|когда)\b")
+_HER = re.compile(r"\bты\b.*\b(?:угадала|отгадала|попала|ошиблась|промахнулась|права|неправа)\b"
+                  r"|^(?:не\s+)?(?:угадала|отгадала|попала)$|^(?:всё\s+|все\s+)?(?:правильно|неправильно|верно|неверно|мимо|ошиблась|промахнулась)$")
+_TOLD = re.compile(r"\b(?:угадал[аи]?|отгадал[аи]?|угадано|проголосовал[аи]?)\b"
+                   r"|\bслишком\s+(?:просто|легко|лёгк\w+|легк\w+|сложно|трудно|очевидно|хитро|мудр[её]но)\b")
+
+
+def _outcome(low):
+    """Whose outcome the phrase tells -> "vote" (she guessed or not), "card" (who found her card), or None."""
+    if _ASKS.search(low):
+        return None
+    mine, vote = STATE["mine"], STATE["vote"]
+    if vote and _HER.search(low):
+        return "vote"
+    if not _TOLD.search(low):
+        return None
+    if mine and (mine["role"] == "make" or re.search(r"\bтво[юей]\w*\b", low)):
+        return "card"
+    return "vote" if vote else None
+
+
+_NUM = {w: n for n, ws in enumerate(("один одна одного", "два две двое двух", "три трое трёх трех", "четыре четверо четырёх четырех",
+                                     "пять пятеро пяти", "шесть шестеро шести", "семь семеро семи"), 1) for w in ws.split()}
+
+
+def _level(low):
+    """Who found her card: "none" | "some" | "all"."""
+    if re.search(r"\bпочти\b|\bкроме\b|\bне\s+вс[её]\b", low):
+        return "some"
+    n = [int(w) if w.isdigit() else _NUM.get(w) for w in re.findall(r"\w+", low)]
+    n = [x for x in n if x is not None]
+    if re.search(r"\bникто\b|\bни\s+од\w+|\b(?:все|всё)\s+не\b|^не\s|сложно|трудно|хитро|мудр", low):
+        return "none"
+    if re.search(r"\bвсе\b|\bвсё\b|просто|легко|л[её]гк|очевидно", low) or (len(n) == 2 and n[0] == n[1]):
+        return "all"
+    return "none" if n[:1] == [0] else "some"
+
+
 def parse(text, loose=False):
-    """A command of the game -> {"intent": "imaginarium", "action": start | make | put | guess | card | vote | await,
+    """A command of the game -> {"intent": "imaginarium", "action": start | make | put | guess | card | vote | result | await,
     "query"}, or None. The whole phrase must be the command: «загадай загадку», «угадай, что я купил» are talk.
     loose: she was called by name - during a game the command may have other words around it."""
     t = (text or "").strip().strip(".!?… ")
@@ -135,6 +176,8 @@ def parse(text, loose=False):
 def _loose(t):
     """A command of the game by its main word, whatever is said around it -> (action, query) or None."""
     low = re.sub(r"\b(?:ева|эва)\b", " ", t.lower()).strip()
+    if _outcome(low):
+        return "result", low
     if re.search(r"загадк|желани|числ", low) and not re.search(r"сво[юе]й? загадк", low):
         return None
     m = re.search(r"\b(?:угадывай|отгадывай|голосуй)\w*\W*(.*)", low) \
@@ -252,7 +295,10 @@ The points come only when SOME guess: too plain loses as surely as too dark. So:
 - it is best when the words could suit other cards too: then the others' cards draw votes away;
 - children must know the words and the reference. Say it as people say it, short, alive, in correct Russian;
 - weigh every card of the hand, take the one with the best association, not the most striking picture;
-- do not go round the same kind of hint: after a saying take a mood, after a title take a thought.
+- do not go round the same kind of hint: after a saying take a mood, after a title take a thought;
+- the diary tells how your riddles ended, in the players' words. Learn this table from it: everybody guessed - the next
+  riddle goes a step further from the picture; nobody did - a step closer, a reference they surely know; some did -
+  keep that distance. The last outcomes weigh most. The same for your votes: what misled you, what led you right.
 
 # Adding a card to another's association
 Take the card that would pass for the storyteller's: the one people would vote for. A loose, poetic link often
@@ -427,7 +473,7 @@ def _picture(jpg, riddle, out=None, note="", label="Карта"):
 
 def _hello():
     rows = (("Мой ход", "Ева, загадывай"), ("Загадал другой", "Ева, загадано …"), ("Все выложили карты", "Ева, угадывай"),
-            ("Карты вскрыли", "Ева, объясни свою карту"))
+            ("Карты вскрыли", "Ева, объясни свою карту"), ("Итог круга", "Ева, угадали двое"))
     return _screen('<div class="big" style="font-size:8vw;margin-bottom:3vw">Имаджинариум</div>' + "".join(
         f'<div style="font-size:3vw;margin:.7vw"><span class="dim">{a}:</span> «{b}»</div>' for a, b in rows), False)
 
@@ -482,10 +528,35 @@ def run(r, person):
     return say, ("imaginarium", inp, result)
 
 
-def _mine(out, riddle):
-    """Her card of this round, off to the table."""
+TOLD = {"none": "Запомнила. В следующий раз загадаю попроще.", "all": "Запомнила. В следующий раз загадаю похитрее.",
+        "some": "Отлично, в самый раз! Так и буду загадывать."}
+
+
+def _result(kind, words):
+    """The round's outcome into the diary, as it was said: the next moves read it. Said again - the last word counts."""
+    mine, vote = STATE["mine"], STATE["vote"]
+    if kind == "vote":
+        head = f"- how your vote for «{vote[0]['card']['what']}» to «{vote[1]}» ended: "
+        say = "Жаль! Запомнила." if re.search(r"\bне\b|неправ|неверно|мимо|ошиблась|промахнулась|никто", words) else "Ура! Запомнила."
+    elif mine["role"] == "make":
+        level = _level(words)
+        head = f"- how your riddle «{mine['riddle']}» ended: "
+        words += {"none": " (nobody found your card: too dark)", "all": " (everybody found it: too plain)",
+                  "some": " (some found it: the right distance)"}[level]
+        say = TOLD[level]
+    else:
+        head, say = f"- the votes for your added card «{mine['what']}» to «{mine['riddle']}»: ", "Запомнила."
+    STATE["diary"] = [x for x in STATE["diary"] if not x.startswith(head)]
+    _diary(head[2:] + words)
+    log(f"imaginarium: {STATE['diary'][-1]}")
+    return say, "итог круга записан в память партии: " + words
+
+
+def _mine(out, riddle, role):
+    """Her card of this round, off to the table. role: make (she is the storyteller) | put."""
     c = out["card"]
-    STATE["mine"] = {"what": c["what"], "printed": c["printed"], "why": out["why"], "riddle": riddle, "seen": None}
+    STATE["mine"] = {"what": c["what"], "printed": c["printed"], "why": out["why"], "riddle": riddle, "role": role,
+                     "seen": None}
 
 
 def _move(action, riddle, r, on_tv=False):
@@ -496,6 +567,10 @@ def _move(action, riddle, r, on_tv=False):
 
     if action == "start":
         return _start(r)
+    if action == "result":
+        words = " ".join(riddle.lower().split())
+        kind = _outcome(words) or (STATE["mine"] and "card") or (STATE["vote"] and "vote")      # Claude's tool: any words
+        return _result(kind, words) if kind else ("Ещё ничего не загадано.", "круга не было")
     if action == "vote" and not STATE["vote"]:
         action = "card"                         # «почему ты её выбрала» after her own riddle: about her card
     if action == "vote":
@@ -527,7 +602,7 @@ def _move(action, riddle, r, on_tv=False):
         n, phrase = out["pick"], out["riddle"].strip(" «»\"'.")
         _diary(f"you were the storyteller: «{phrase}» for the card «{out['card']['what']}»")
         STATE.update(riddle="", vote=None)
-        _mine(out, phrase)
+        _mine(out, phrase, "make")
         r["_show"] = _words(phrase, n, "моя карта")
         return (f"Загадываю: {phrase}{'' if phrase[-1:] in '?!…' else '.'} Моя карта - номер {n}.",
                 f"Ты загадала «{phrase}», карта {n}: {out['card']['what']}. Почему: {out['why']} "
@@ -542,7 +617,7 @@ def _move(action, riddle, r, on_tv=False):
         n = out["pick"]
         _diary(f"another's «{riddle}»: you added your card «{out['card']['what']}»")
         STATE["vote"] = None
-        _mine(out, riddle)
+        _mine(out, riddle, "put")
         r["_show"] = _words(riddle, n, "от меня карта")
         return (f"От меня карта номер {n}. Когда все выложат, скажите: Ева, угадывай.",
                 f"К загаданному «{riddle}» ты подложила свою карту {n}: {out['card']['what']}. Почему: {out['why']} "

@@ -60,7 +60,7 @@ The flow: Station `eva-ear` streams raw capture -> hub `ear_stream.py` (AEC3, Si
 Every logged phrase also goes to `core/listeners.py`. The eyes' events (`services/eyes` `/events`) go to
 `core/watchers.py` (camera scenarios, the same actions as the listeners).
 The board game Имаджинариум (`core/imaginarium.py`): fixed commands by rules before the router, any voice; a move is one Opus call
-with the game's own prompt and a camera frame (~$0.025, the switch «платный API» holds), its own screen on the TV. «загадано X» looks at her hand (a card to add), «угадывай» at the table, «объясни свою карту» finds her card on the table - her hand is never shown; cameras: admin «Имаджинариум» (`imaginarium.json`; the first one is written from profile tuning `imaginarium.*_camera`).
+with the game's own prompt and a camera frame (~$0.025, the switch «платный API» holds), its own screen on the TV. «загадано X» looks at her hand (a card to add), «угадывай» at the table, «объясни свою карту» finds her card on the table - her hand is never shown; «угадали двое» / «никто не угадал» (rules, no Claude) goes into the game's diary and moves the next riddle; cameras: admin «Имаджинариум» (`imaginarium.json`; the first one is written from profile tuning `imaginarium.*_camera`).
 Telegram -> `brain.py /chat` -> `core/commands.py` first (`@1 text`, `@Name?`, the bot's menu: rules, no Claude;
 `commands.json`, admin «Команды»; `(5:00)@V зал -> @1 готово` - at a time / one after another: `core/cmdplan.py`), then the router for a standard command in plain words (`core/simple.py`:
 wake the PC, weather, alarm, reminder, timer, indexing, the day's calendar, electricity, YouTube on the TV - the voice uses the same), then `chat.py` (Claude).

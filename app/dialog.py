@@ -1609,7 +1609,7 @@ def worker():
                 local(text, person, owner)
                 continue
             # a game command that came past on_phrase: said over her voice, or after «будь умницей»
-            g = None if text == CONTINUE else imaginarium.parse(text)
+            g = None if text == CONTINUE else imaginarium.parse(text, loose=bool(NAME.search(text)))
             if g:
                 local(text, person, g)
                 continue
