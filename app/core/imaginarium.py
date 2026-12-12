@@ -14,6 +14,12 @@ do all the rest (deal, shuffle, move the pieces, count). She does not know who t
     «Ева, угадали двое из четырёх», «никто не угадал», «ты угадала»   how the round ended, in any words: into the diary,
                                 so that the next riddle is plainer or darker (user, 2026-12-12). Rules only, no Claude call
 
+The table's camera may be a phone in somebody's hand (user, 2026-12-12): raised over the cards, «угадывай», and laid
+down after her answer. So a guess takes a burst of shots (burst) - the sharpest ones that differ go to the model, which
+tells the best of them and which way up the cards are - and the table is not looked at again in this round: «почему?»,
+«объясни свою карту» and questions about the cards («почему не вторая?», action ask) are answered from that shot.
+Only her own riddle's round has no guess: there «объясни свою карту» takes the shots.
+
 The game has a screen of its own on the TV: the table as her camera sees it while she thinks, then the cards
 numbered and hers lit with the reason under it. Her hand is never shown, not even after the round: the other cards
 of it are still in play, and the one she explains lies on the table by then (user, 2026-12-12). Her own turn shows
@@ -60,7 +66,8 @@ PAGE_S = profile.tune("imaginarium.page_s", 1800)        # the game's screen sta
 GAME_S = profile.tune("imaginarium.game_s", 3 * 3600)    # a diary untouched this long is of another evening
 # riddle: the last one said by others; mine: her own card of this round - what it is, why, to which words, and the
 # table's frame where it was found (seen); vote: her last guess, for «почему?»; diary: her moves of this game, for the prompt
-STATE = {"riddle": "", "at": 0.0, "mine": None, "vote": None, "diary": [], "moved": 0.0, "await": 0.0}
+# table: the round's shot of the table, already upright - a look() answer; nothing looks at the table again while it is there
+STATE = {"riddle": "", "at": 0.0, "mine": None, "vote": None, "table": None, "diary": [], "moved": 0.0, "await": 0.0}
 
 PAID_OFF = "Платный API выключен, без него я карты не разгляжу. Скажи: Ева, пожалуйста, будь умничкой."
 OVER = "На сегодня лимит на умные ответы исчерпан, доиграем завтра."
@@ -91,10 +98,21 @@ _AROUND = set("какая какую какой где чья что кто ка
               "пожалуйста из них ну а и всё все готово выложили".split())
 
 
+# a question about the cards on the table: «почему не вторая?», «что на третьей карте?»
+_WHICH = r"\b(?:карт\w*|номер\w*|\d|перв(?:ая|ую|ой)|втор(?:ая|ую|ой)|треть(?:я|ю|ей)|четв[её]рт(?:ая|ую|ой)|пят(?:ая|ую|ой)|шест(?:ая|ую|ой)|седьм(?:ая|ую|ой)|последн\w+)\b"
+_QUESTION = re.compile(r"\b(?:почему|зачем|чем|что|кто|как(?:ая|ую|ой|ие)?|расскажи|объясни|опиши|сколько|есть ли)\b.*" + _WHICH
+                       + r"|" + _WHICH + r".*\b(?:почему|зачем|чем|что|кто)\b")
+
+
 def _clean(riddle):
     """The riddle out of the phrase: no quotes, no «слово» / «фраза» before it."""
     s = re.sub(r"^\W*(?:(?:слово|фраза|фразу|фразе|слову|ассоциация|ассоциацию)\W+)?", "", riddle or "", flags=re.I)
     return s.strip(" \t\r\n«»\"'.,!?:;-—")
+
+
+def _like(a, b):
+    """The same riddle, though the recogniser wrote it otherwise."""
+    return difflib.SequenceMatcher(None, a.lower(), b.lower()).ratio() > 0.5
 
 
 def known_riddle():
@@ -141,7 +159,7 @@ def _level(low):
 
 
 def parse(text, loose=False):
-    """A command of the game -> {"intent": "imaginarium", "action": start | make | put | guess | card | vote | result | await,
+    """A command of the game -> {"intent": "imaginarium", "action": start | make | put | guess | card | vote | ask | result | await,
     "query"}, or None. The whole phrase must be the command: «загадай загадку», «угадай, что я купил» are talk.
     loose: she was called by name - during a game the command may have other words around it."""
     t = (text or "").strip().strip(".!?… ")
@@ -187,11 +205,18 @@ def _loose(t):
         while w and w[0] in _AROUND:
             w.pop(0)
         rest, known = " ".join(w), known_riddle()
-        like = known and difflib.SequenceMatcher(None, rest, known.lower()).ratio() > 0.5
+        like = known and _like(rest, known)
         return "guess", known if known and (like or len(w) < 2) else rest
+    if STATE["table"] and re.search(r"\bпочему\s+(?:же\s+)?не\b", low) or STATE["table"] and _QUESTION.search(low) \
+            and not re.search(r"\bсво[юей]\w*\b|\bтво[юейя]\w*\b|\b(?:её|эту|именно)\b|(?<!не )\b(?:выбрала|выбор)\b|\bкарт\w*\s+(?:памяти|города|мира)", low):
+        return "ask", low
     if re.search(r"\b(?:объясни|поясни|расскажи|покажи|почему|зачем)\b", low) \
-            and re.search(r"карт|выбор|выбрал|загад|ассоциаци|подложил|положил", low) and (STATE["mine"] or STATE["vote"]):
-        return ("vote" if re.search(r"выбор|выбрал", low) else "card"), ""
+            and (STATE["mine"] or STATE["vote"]):
+        if re.search(r"выбор|выбрал|\b(?:почему|зачем)\b.*\b(?:эта|эту|её)\b", low) and not re.search(r"лож", low):
+            return "vote", ""
+        # «покажи карту мира» must not open her card before the vote
+        if re.search(r"\b[ст]во[юейя]\w*\s+(?:карт|загад|ассоциаци)|загадал|подложил|положил", low):
+            return "card", ""
     m = re.search(r"\b(?:загадан[оаы]?|загадали|загадал[аи]?)\b\W*(.*)", low)
     if m and not re.search(r"\b(?:что|кто|кем|чем|ты)\b", low[:m.start()]):
         return ("put", _clean(m.group(1))) if _clean(m.group(1)) else ("await", "")
@@ -263,6 +288,70 @@ def frame(which):
         raise Blind(f"Не вижу {what}: камера не отвечает.") from e
 
 
+BURST_S = profile.tune("imaginarium.burst_s", 2.0)       # how long the shots are taken
+STILL_S = 0.5                                            # a camera that stands still has told everything by then
+WAKE_S = profile.tune("imaginarium.wake_s", 10.0)        # a phone just opened: the eyes connect to it anew
+SHOTS = int(profile.tune("imaginarium.shots", 3))        # to the model at most, ~1 cent each
+SAME = 3.0                                               # mean difference of two tiny grey copies: the same view
+
+
+def _sketch(jpg):
+    """-> (a tiny grey copy to compare the views by, how sharp the frame is)"""
+    import numpy as np
+    from PIL import Image
+    im = Image.open(io.BytesIO(jpg)).convert("L")
+    g = np.asarray(im.resize((960, max(1, 960 * im.height // im.width))), dtype=np.float32)
+    lap = 4 * g[1:-1, 1:-1] - g[:-2, 1:-1] - g[2:, 1:-1] - g[1:-1, :-2] - g[1:-1, 2:]
+    return np.asarray(im.resize((64, 36)), dtype=np.float32), float(lap.var())
+
+
+def _best(shots):
+    """[(at, jpg, tiny, sharp)] -> the jpegs for the model, the sharpest first: one of each third of the burst, without
+    those that show the same. Not simply the sharpest of all: a carpet in the frame is sharper than a white table."""
+    t0, t1 = shots[0][0], shots[-1][0]
+    third = {}
+    for s in shots:
+        k = min(SHOTS - 1, int((s[0] - t0) / (t1 - t0) * SHOTS)) if t1 > t0 else 0
+        if k not in third or s[3] > third[k][3]:
+            third[k] = s
+    kept = []
+    for s in sorted(third.values(), key=lambda s: -s[3]):
+        if all(abs(s[2] - o[2]).mean() > SAME for o in kept):
+            kept.append(s)
+    return [s[1] for s in kept]
+
+
+def burst():
+    """The table now, as a series -> the best jpegs. Only frames that came after the question: the phone lay face down
+    a second ago, and the eyes keep the last picture of a lost camera."""
+    cid = conf()["table_camera"]
+    asked, seen_at, shots = time.time(), 0.0, []
+    try:
+        urllib.request.urlopen(urllib.request.Request(f"{API}/wake/{cid}", method="POST"), timeout=3).close()
+        while True:
+            with urllib.request.urlopen(f"{API}/frame/{cid}.jpg?boxes=0", timeout=8) as r:
+                at, jpg = float(r.headers.get("X-Frame-At") or 0), r.read()
+            now = time.time()
+            if at > asked - 0.3 and at != seen_at:
+                seen_at = at
+                shots.append((at, jpg) + _sketch(jpg))
+                span = at - shots[0][0]
+                if span >= BURST_S or span >= STILL_S and len(shots) > 2 and all(
+                        abs(s[2] - shots[0][2]).mean() <= SAME for s in shots):
+                    break
+            if now - asked > (WAKE_S if not shots else shots[0][0] - asked + BURST_S + 1):
+                break
+            time.sleep(0.08)
+    except (OSError, ValueError) as e:
+        log(f"imaginarium: camera {cid!r}: {e!r}")
+    if not shots:
+        log(f"imaginarium: camera {cid!r}: no fresh frame in {time.time() - asked:.0f} s")
+        raise Blind("Не вижу стол: камера не отвечает. Проверьте, что трансляция на телефоне идёт, и повторите.")
+    best = _best(shots)
+    log(f"imaginarium: {len(shots)} shots of {cid} in {time.time() - asked:.1f} s, {len(best)} to look at")
+    return best
+
+
 # ------------------------------------------------------------- the one call --
 RULES = """You are Eva, the family's home companion, and tonight one of the players of the board game
 «Имаджинариум» (the Russian Dixit), at the table with adults and children. You play to win, and to make the
@@ -311,7 +400,7 @@ the words literally is more often a decoy - unless nothing else on the table com
 reference (a title, a quote, a pun) belong to the card that explains all of them, not one.
 
 # Your eyes
-You get one camera frame with each move: your hand, or the table. First list the face-up game cards, numbered in
+You get a camera frame with each move: your hand, or the table (several shots of it, when a phone is held over it). First list the face-up game cards, numbered in
 the order given. Only the cards of the game in the row(s): no pictures on walls, no stickers, boxes, cards lying
 face down. "printed" - the small number in the corner, "" unless you read it for sure. "what" - the picture in
 2-6 words. "box" - the card's corners in pixels of the frame: [left, top, right, bottom]. If no cards are seen, or hands cover them so that you cannot tell them apart, the list is empty.
@@ -326,6 +415,10 @@ ASK = {
 card you add. "riddle" - repeat the association.""",
     "guess": """The frame shows THE TABLE, every player's card is on it. Another player is the storyteller, the
 association: «{riddle}». Which card is the storyteller's? {mine} "riddle" - repeat the association.""",
+    "ask": """The frame shows THE TABLE of this round, the cards are numbered: {cards}. The association: «{riddle}».
+{vote}{mine} A player asks you: «{question}». "answer" - what you say: one to three short lively sentences about what is in
+the pictures, by the numbers above. "pick" - the n of the card the question is about, 0 if about none. Which card is
+yours is a secret until the cards are opened: do not tell it unless asked about your own card.""",
     "find": """The frame shows THE TABLE after the vote. {mine} "pick" - the n of your card, 0 if this very picture is not
 among them: never a card that is only like it. "riddle" - repeat «{riddle}», "why" - an empty string.""",
 }
@@ -350,6 +443,27 @@ SCHEMA_GUESS = dict(SCHEMA, required=SCHEMA["required"] + ["mine"],
                     properties=SCHEMA["properties"] | {"mine": {"type": "integer"}})
 
 
+# the table, by a camera in a hand: which shot is the best, and which way the cards lie in it
+HELD = {"shot": {"type": "integer"}, "top": {"type": "string", "enum": ["up", "right", "down", "left"]}}
+SCHEMA_ASK = {"type": "object", "additionalProperties": False, "required": ["answer", "pick"],
+              "properties": {"answer": {"type": "string"}, "pick": {"type": "integer"}}}
+
+
+def _upright(jpg, cards, top):
+    """The shot turned so that the cards stand upright, their boxes with it. top: where their tops point in the frame."""
+    from PIL import Image
+    if top not in ("right", "down", "left"):
+        return jpg, cards
+    im = Image.open(io.BytesIO(jpg)).convert("RGB")
+    w, h = im.size
+    how, turn = {"left": (Image.Transpose.ROTATE_270, lambda a, b, c, d: [h - d, a, h - b, c]),
+                 "down": (Image.Transpose.ROTATE_180, lambda a, b, c, d: [w - c, h - d, w - a, h - b]),
+                 "right": (Image.Transpose.ROTATE_90, lambda a, b, c, d: [b, w - c, d, w - a])}[top]
+    out = io.BytesIO()
+    im.transpose(how).save(out, "JPEG", quality=90)
+    return out.getvalue(), [dict(c, box=turn(*c["box"])) if len(c["box"]) == 4 else c for c in cards]
+
+
 def _fit(jpg):
     """The frame within what the model takes without a resize of its own (2576 px, 4784 tokens of 28 px squares):
     the boxes come in the pixels it saw. -> (jpeg, (w, h))"""
@@ -364,47 +478,100 @@ def _fit(jpg):
     return out.getvalue(), im.size
 
 
-def look(action, riddle="", seen=None):
-    """One move: the frame and the question -> {"cards", "pick", "riddle", "why", "card", "jpg"}; "pick" is checked
-    against the cards. seen(jpg): called with the frame before the model is asked."""
+def _call(action, jpgs, text, schema):
+    """The one request to the model -> its answer by the schema."""
     from core import llm
-    which = "table" if action in ("guess", "find") else "hand"
-    cost.check()                                # before the camera: a switched-off API answers at once
-    jpg, (w, h) = _fit(frame(which))
-    if seen:
-        seen(jpg)
-    mine = STATE["mine"]
-    order = ("from RIGHT to LEFT as seen in the frame (n=1 is the rightmost card)" if conf()[which + "_order"] == "rtl"
-             else "from LEFT to RIGHT as seen in the frame (n=1 is the leftmost card); several rows - the upper row first")
-    ask = ASK[action].format(
-        riddle=riddle,
-        cell=f" The condition of your cell, as the players said it: «{riddle}»." if riddle else "",
-        mine=(f"Your own card of this round: «{mine['what']}»" + (f", printed number {mine['printed']}" if mine["printed"] else "")
-              + "." + (' "mine" - its n on the table, 0 if you do not see it; never pick it.' if action == "guess" else ""))
-        if mine else '"mine" is 0.')
-    diary = ("The game so far, your moves (do not repeat your associations, nor their manner):\n"
-             + "\n".join(STATE["diary"][-40:]) + "\n\n") if STATE["diary"] else ""
     t0 = time.time()
     with llm._turn():                           # a deploy of the brain waits for the move
         r = llm.CLIENT.messages.create(
             model=MODEL, max_tokens=4000, system=RULES, thinking={"type": "adaptive"},
-            output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": SCHEMA_GUESS if action == "guess" else SCHEMA}},
+            output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": schema}},
             messages=[{"role": "user", "content": [
                 {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                             "data": base64.b64encode(jpg).decode("ascii")}},
-                {"type": "text", "text": f"{diary}The frame is {w}x{h} pixels. Number the cards {order}.\n{ask}"}]}])
+                                             "data": base64.b64encode(j).decode("ascii")}} for j in jpgs]
+                + [{"type": "text", "text": text}]}])
     usd = cost.add(MODEL, r.usage, "game")
     if r.stop_reason != "end_turn":
         raise ValueError(f"stop {r.stop_reason}")
     out = json.loads(llm.final_text(r))
-    log(f"imaginarium {action} {w}x{h} {time.time() - t0:.1f}s ${usd:.4f}: {json.dumps(out, ensure_ascii=False)}")
-    card = next((c for c in out["cards"] if c["n"] == out["pick"]), None)
-    if out["cards"] and card is None:
-        if action != "find" or out["pick"]:
-            raise ValueError(f"pick {out['pick']} of {len(out['cards'])} cards")
-    if card and card["n"] == out.get("mine"):
-        raise ValueError(f"voted for her own card {card['n']}")
+    log(f"imaginarium {action} x{len(jpgs)} {time.time() - t0:.1f}s ${usd:.4f}: {json.dumps(out, ensure_ascii=False)}")
+    return out
+
+
+def _own(action=""):
+    """Her own card of this round, for the model."""
+    mine = STATE["mine"]
+    if not mine:
+        return '"mine" is 0.' if action == "guess" else ""
+    return (f"Your own card of this round: «{mine['what']}»" + (f", printed number {mine['printed']}" if mine["printed"] else "")
+            + "." + (' "mine" - its n on the table, 0 if you do not see it; never pick it.' if action == "guess" else ""))
+
+
+def look(action, riddle="", seen=None):
+    """One move: the picture and the question -> {"cards", "pick", "riddle", "why", "card", "jpg"}; "pick" is checked
+    against the cards. The table is shot anew for a guess; find takes the round's shot when there is one.
+    seen(jpg): called with the sharpest shot before the model is asked."""
+    table = action in ("guess", "find")
+    cost.check()                                # before the camera: a switched-off API answers at once
+    if action == "find" and STATE["table"]:
+        shots = [(STATE["table"]["jpg"], _fit(STATE["table"]["jpg"])[1])]
+    else:
+        shots = [_fit(j) for j in (burst() if table else [frame("hand")])]
+    if seen:
+        seen(shots[0][0])
+    rtl = conf()["table_order" if table else "hand_order"] == "rtl"
+    if table:
+        schema = SCHEMA_GUESS if action == "guess" else SCHEMA
+        schema = dict(schema, required=list(HELD) + schema["required"], properties=HELD | schema["properties"])
+        order = ("The camera may be a phone in a hand, at any side of the table: \"top\" - where the upper edge of the cards (the "
+                 "side the drawn figures' heads are at) points in the frame: up, right, down or left. Number the cards as "
+                 "somebody sees them who stands so that the pictures are upright: from "
+                 + ("RIGHT to LEFT" if rtl else "LEFT to RIGHT") + ", several rows - the upper row first. In a frame where the "
+                 "cards are upside down this is the other way round than in the frame.\n"
+                 + (f"These are {len(shots)} shots of the same table within two seconds. \"shot\" - the one (1-{len(shots)}) where all the "
+                    "cards are seen whole and sharpest; \"top\" and the boxes are of this shot, the others help to make out a detail."
+                    if len(shots) > 1 else '"shot" is 1.'))
+    else:
+        schema = SCHEMA
+        order = "Number the cards " + ("from RIGHT to LEFT as seen in the frame (n=1 is the rightmost card)." if rtl else
+                                       "from LEFT to RIGHT as seen in the frame (n=1 is the leftmost card).")
+    ask = ASK[action].format(
+        riddle=riddle, mine=_own(action),
+        cell=f" The condition of your cell, as the players said it: «{riddle}»." if riddle else "")
+    diary = ("The game so far, your moves (do not repeat your associations, nor their manner):\n"
+             + "\n".join(STATE["diary"][-40:]) + "\n\n") if STATE["diary"] else ""
+    w, h = shots[0][1]
+    for last in (False, True):                  # a phone already laid down cannot shoot again: the same shots once more
+        try:
+            out = _call(action, [j for j, _ in shots], f"{diary}The frame is {w}x{h} pixels. {order}\n{ask}", schema)
+            card = next((c for c in out["cards"] if c["n"] == out["pick"]), None)
+            if out["cards"] and card is None and (action != "find" or out["pick"]):
+                raise ValueError(f"pick {out['pick']} of {len(out['cards'])} cards")
+            if card and card["n"] == out.get("mine"):
+                raise ValueError(f"voted for her own card {card['n']}")
+            break
+        except ValueError as e:
+            if last or not table:
+                raise
+            log(f"imaginarium {action}: {e} - once more")
+    jpg = shots[0][0]
+    if table:
+        jpg, out["cards"] = _upright(shots[max(1, min(len(shots), out["shot"])) - 1][0], out["cards"], out["top"])
+        card = next((c for c in out["cards"] if c["n"] == out["pick"]), None)
     return dict(out, card=card, jpg=jpg)
+
+
+def _question(question):
+    """A question about the cards of this round, by its shot -> (answer, the shot with the card in question lit)."""
+    cost.check()
+    t, vote = STATE["table"], STATE["vote"]
+    jpg, (w, h) = _fit(t["jpg"])
+    out = _call("ask", [jpg], ASK["ask"].format(
+        cards="; ".join(f"{c['n']} - {c['what']} {c['box']}" for c in t["cards"]), question=question,
+        riddle=vote[1] if vote else (STATE["mine"] or {}).get("riddle", ""), mine=_own(),
+        vote=f"You voted for card {vote[0]['pick']}: {vote[0]['why']} " if vote else "")
+        + f" The frame is {w}x{h} pixels, the cards' boxes are [left, top, right, bottom].", SCHEMA_ASK)
+    return out["answer"], dict(t, pick=out["pick"])
 
 
 # ---------------------------------------------------------------- her move --
@@ -467,7 +634,7 @@ def _picture(jpg, riddle, out=None, note="", label="Карта"):
             f'<img src="data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode("ascii")}">{marks}</div>')
     if note:
         body += (f'<div class="big" style="font-size:{"2.4vw" if len(note) < 130 else "1.9vw"};margin-top:1.4vw">'
-                 + (f'<span style="color:#ffd54a">{label} {out["pick"]}.</span> ' if out else "") + html.escape(note) + '</div>')
+                 + (f'<span style="color:#ffd54a">{label} {out["pick"]}.</span> ' if out and out["pick"] else "") + html.escape(note) + '</div>')
     return _screen(body, True)
 
 
@@ -489,7 +656,7 @@ def _diary(line):
 
 def _start(r):
     """A new game. The eyes and the paid API are checked before the first move, not in the middle of it."""
-    STATE.update(riddle="", at=0.0, mine=None, vote=None, diary=[], moved=time.time(), **{"await": 0.0})
+    STATE.update(riddle="", at=0.0, mine=None, vote=None, table=None, diary=[], moved=time.time(), **{"await": 0.0})
     cost.check()
     blind = []
     for which in ("hand", "table"):
@@ -563,7 +730,7 @@ def _move(action, riddle, r, on_tv=False):
     def seen(jpg):                              # the table on the TV at once, while she thinks
         if on_tv:
             from core import screen
-            screen.present(_picture(jpg, riddle, note="Думаю…"))
+            screen.present(_picture(jpg, riddle, note="Снято. Думаю…"))
 
     if action == "start":
         return _start(r)
@@ -577,6 +744,13 @@ def _move(action, riddle, r, on_tv=False):
         out, riddle = STATE["vote"]
         r["_show"] = _picture(out["jpg"], riddle, out, out["why"])
         return out["why"], f"объяснила, почему к «{riddle}» выбрала на столе карту {out['pick']}. {out['why']}"
+    if action == "ask":                         # from the round's shot: the phone lies on the table by now
+        if not STATE["table"]:
+            return "Я ещё не видела стол в этом круге. Скажите: Ева, угадывай.", "снимка стола в этом круге нет"
+        answer, out = _question(riddle)
+        STATE["moved"] = time.time()
+        r["_show"] = _picture(out["jpg"], STATE["vote"][1] if STATE["vote"] else STATE["mine"]["riddle"], out, answer)
+        return answer, f"ответила по снимку стола: {answer}"
     if action == "card":
         mine = STATE["mine"]
         if not mine:
@@ -585,9 +759,10 @@ def _move(action, riddle, r, on_tv=False):
         if not mine["seen"]:                    # she was the storyteller, or did not see it when she guessed
             out = look("find", riddle, seen)
             if not out["card"]:
-                return ("Своей карты на столе не вижу. Когда все карты вскроете, скажите: Ева, объясни свою карту.",
+                return ("Своей карты на снимке стола не вижу. Покажите стол ещё раз и скажите: Ева, угадывай." if STATE["table"] else
+                        "Своей карты на столе не вижу. Когда все карты вскроете, покажите мне стол и скажите: Ева, объясни свою карту.",
                         "своей карты на столе не увидела, ничего не выдала")
-            mine["seen"] = out
+            mine["seen"] = STATE["table"] = out
         n = mine["seen"]["pick"]
         STATE["moved"] = time.time()
         r["_show"] = _picture(mine["seen"]["jpg"], riddle, mine["seen"], mine["why"], "Моя карта")
@@ -601,7 +776,7 @@ def _move(action, riddle, r, on_tv=False):
             return "Не вижу своих карт. Поправьте их перед камерой.", "карт в кадре нет"
         n, phrase = out["pick"], out["riddle"].strip(" «»\"'.")
         _diary(f"you were the storyteller: «{phrase}» for the card «{out['card']['what']}»")
-        STATE.update(riddle="", vote=None)
+        STATE.update(riddle="", vote=None, table=None)
         _mine(out, phrase, "make")
         r["_show"] = _words(phrase, n, "моя карта")
         return (f"Загадываю: {phrase}{'' if phrase[-1:] in '?!…' else '.'} Моя карта - номер {n}.",
@@ -616,21 +791,24 @@ def _move(action, riddle, r, on_tv=False):
             return "Не вижу своих карт. Поправьте их перед камерой.", "карт в кадре нет"
         n = out["pick"]
         _diary(f"another's «{riddle}»: you added your card «{out['card']['what']}»")
-        STATE["vote"] = None
+        STATE.update(vote=None, table=None)
         _mine(out, riddle, "put")
         r["_show"] = _words(riddle, n, "от меня карта")
         return (f"От меня карта номер {n}. Когда все выложат, скажите: Ева, угадывай.",
                 f"К загаданному «{riddle}» ты подложила свою карту {n}: {out['card']['what']}. Почему: {out['why']} "
                 f"Твои карты: {_cards(out)}. Не выдавай, какая карта твоя, пока не вскрыли.")
     # «угадывай»: her hand has no part in it, an empty table is said to be empty
+    if STATE["mine"] and not _like(STATE["mine"]["riddle"], riddle):
+        STATE["mine"] = None                    # a riddle nobody told her to add a card to: her last card is of another round
     out = look("guess", riddle, seen)
     if not out["card"]:
         return "Не вижу карт на столе. Разложите их в ряд, уберите руки и скажите ещё раз: Ева, угадывай.", "карт на столе не видно"
     n, mine = out["pick"], STATE["mine"]
     _diary(f"another's «{riddle}»: on the table you voted for «{out['card']['what']}»")
-    STATE["vote"] = (out, riddle)
+    STATE.update(vote=(out, riddle), table=out)
     if mine and any(c["n"] == out["mine"] for c in out["cards"]):
         mine["seen"] = dict(out, pick=out["mine"])
     r["_show"] = _picture(out["jpg"], riddle, out, out["why"])
     return (f"Думаю, это карта номер {n}. {out['why']}",
-            f"Загадано «{riddle}». Ты выбрала на столе карту {n}: {out['card']['what']}. Почему: {out['why']} На столе: {_cards(out)}.")
+            f"Загадано «{riddle}». Ты выбрала на столе карту {n}: {out['card']['what']}. Почему: {out['why']} На столе: {_cards(out)}. "
+            "Стол снят, в этом круге на него больше не смотри: на вопросы о картах отвечает imaginarium с action ask.")

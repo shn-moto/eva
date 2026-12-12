@@ -25,6 +25,8 @@ must not keep a camera "busy" forever.
     GET /health
     GET /cameras                 state: online, fps, motion now, the open event, who is seen
     GET /frame/<id>.jpg?boxes=1  the newest frame, motion and faces drawn
+                                 its header X-Frame-At: when it came (epoch s) - a lost camera keeps giving its last one
+    POST /wake/<id>              somebody needs this camera now: no pause before the next connection
     GET /presence?minutes=10     who was seen where (from the database)
     GET /journal?hours=2         events of a period with who was recognised (camera=, person=, since=, until=)
     GET /probe?url=              one frame from a URL (the admin page's «Проверить»)
@@ -228,6 +230,7 @@ class Reader(threading.Thread):
         self.got = []              # arrival times, for the camera's fps
         self.conn = 0              # +1 on every (re)connect: the analyser starts its background anew
         self.issues = collections.deque(maxlen=200)    # (ts, level, msg): the camera's health log
+        self.wake = threading.Event()   # POST /wake: try to connect now
         self.down_since = None     # the first failure of an outage: one log line per outage, not per retry
 
     def note(self, level, msg):
@@ -265,8 +268,9 @@ class Reader(threading.Thread):
             # core for nothing (2026-12-05: cam2 and zal unreachable)
             down = time.time() - self.down_since if self.down_since else 0.0
             end = time.time() + min(RETRY_MAX, max(3.0, down / 4))
-            while self.running and time.time() < end:
-                time.sleep(min(1.0, max(0.0, end - time.time())))
+            self.wake.clear()
+            while self.running and time.time() < end and not self.wake.is_set():
+                self.wake.wait(min(1.0, max(0.0, end - time.time())))
 
     def _http(self):
         with urllib.request.urlopen(self.url, timeout=5) as r:
@@ -866,13 +870,24 @@ def issue_log(cid: str):
             "log": e.issue_log() if e else []}
 
 
+@app.post("/wake/{cid}")
+def wake(cid: str):
+    """The pause between the tries grows to 30 s: a phone taken into the hand for one shot cannot wait so long (2026-12-12)."""
+    e = EYES.get(cid)
+    if not e:
+        raise HTTPException(404, "no such camera")
+    e.reader.wake.set()
+    return {"online": e.state()["online"]}
+
+
 @app.get("/frame/{cid}.jpg")
 def frame(cid: str, boxes: int = 1):
     e = EYES.get(cid)
+    at = (e.reader.frame or (0,))[0] if e else 0      # before the picture: it may be newer than told, never older
     jpg = e.frame_jpg(bool(boxes)) if e else None
     if not jpg:
         raise HTTPException(404, "no frame")
-    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store", "X-Frame-At": f"{at:.3f}"})
 
 
 @app.get("/presence")
