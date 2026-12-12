@@ -6,18 +6,21 @@ do all the rest (deal, shuffle, move the pieces, count). She does not know who t
     «Ева, играем в имаджинариум»   a new game: the diary of the last one is dropped, her eyes and the paid API checked
     «Ева, загадывай [условие]»  her turn: picks a card of her hand and an association for it - says and shows both;
                                 the condition is the board's special cell: «вопросом», «четыре слова», «про кино»
-    «Ева, загадано <фраза>»     somebody's riddle: which card on the table it is. No cards on the table yet - which
-                                card of her hand she adds to it (the same phrase fits both moments of the round)
-    «Ева, угадывай»             the table again, for the riddle she already knows
-    «Ева, подложи карту <к фраза>»   a card of her hand, asked for by name
-    «Ева, объясни»              after the cards are opened: why she took that card, with the picture (no Claude call)
+    «Ева, загадано <фраза>»     somebody's riddle: which card of HER HAND she adds to it - the number, to be taken out
+    «Ева, угадывай»             everybody has laid their cards: which card on THE TABLE is the storyteller's
+    «Ева, объясни свою карту»   the cards are opened: her own card - the one she made the riddle for or added - found
+                                and lit on the table, and why she took it
+    «Ева, почему?», «объясни свой выбор»   after a guess: why she voted for that card
 
 The game has a screen of its own on the TV: the table as her camera sees it while she thinks, then the cards
-numbered and hers lit with the reason under it. Her hand is never shown before «объясни» - the picture would
-give the riddle away; her own turn shows only the words and the number.
+numbered and hers lit with the reason under it. Her hand is never shown, not even after the round: the other cards
+of it are still in play, and the one she explains lies on the table by then (user, 2026-12-12). Her own turn shows
+only the words and the number.
 
-The commands are fixed words, so plain rules recognise them, not the router (parse). A move is one Claude call
-of its own: the game's prompt (RULES - the rules, the points, how to play well), the diary of this game and the
+The commands are fixed words, so plain rules recognise them, not the router (parse); while a game goes on and she is
+named, the same words with something around them too (_loose): «угадывай какая карта дивный новый мир» went to Claude
+with the whole prefix, $0.48 for nothing (2026-12-12). The rest is Claude's, by the tool of app/skills/imaginarium.
+A move is one Claude call of its own: the game's prompt (RULES - the rules, the points, how to play well), the diary of this game and the
 frame - not her persona with the tools and the history (that prefix alone costs more than the whole game).
 It obeys the switch «Платный API» and the daily limit as any other.
 
@@ -27,6 +30,7 @@ Her eyes are set on the admin page «Имаджинариум» (/var/lib/eva/im
 Before the first save: profile, tuning, the same names with «imaginarium.» before them (ensure() writes the file).
 """
 import base64
+import difflib
 import html
 import io
 import json
@@ -52,9 +56,9 @@ AWAIT_S = profile.tune("imaginarium.await_s", 12.0)      # «Ева, загад�
 PAGE_S = profile.tune("imaginarium.page_s", 1800)        # the game's screen stays for the round, not the usual 3 min
 
 GAME_S = profile.tune("imaginarium.game_s", 3 * 3600)    # a diary untouched this long is of another evening
-# riddle: the last one said by others; mine: her own card added to it; diary: her moves of this game, for the prompt;
-# last: the last move, for «объясни» (the frame, the cards, why)
-STATE = {"riddle": "", "at": 0.0, "mine": None, "last": None, "diary": [], "moved": 0.0, "await": 0.0}
+# riddle: the last one said by others; mine: her own card of this round - what it is, why, to which words, and the
+# table's frame where it was found (seen); vote: her last guess, for «почему?»; diary: her moves of this game, for the prompt
+STATE = {"riddle": "", "at": 0.0, "mine": None, "vote": None, "diary": [], "moved": 0.0, "await": 0.0}
 
 PAID_OFF = "Платный API выключен, без него я карты не разгляжу. Скажи: Ева, пожалуйста, будь умничкой."
 OVER = "На сегодня лимит на умные ответы исчерпан, доиграем завтра."
@@ -73,11 +77,16 @@ _AGAIN = re.compile(_NAME + r"(?:угадывай|отгадывай|угада�
 _PUT = re.compile(_NAME + r"(?:подложи|подкинь|подбрось|положи|выложи)\s+(?:свою\s+|нам\s+)?карт[уы](?:\W+(?:к\W+)?(.*))?", re.I | re.S)      # «к» is the command's here
 
 
-# «почему?» alone is said about anything: only right after a move; the rest names the game's own things
-_WHY = re.compile(_NAME + r"(?:(?P<bare>объясни|почему|расскажи\W+почему)|(?:объясни|расскажи|покажи)\W+(?:нам\W+)?(?:свой\W+выбор|свою\W+(?:загадку|карту|ассоциацию))"
-                  r"|почему\W+(?:ты\W+)?(?:так\W+(?:решила|загадала|выбрала)|(?:её|эту|эта)(?:\W+карт[ау])?|выбрала\W+(?:её|эту)(?:\W+карту)?)"
-                  r"|(?:мы\W+)?(?:вскрываем(?:ся)?|открываем)(?:\W+карты)?)", re.I)
+# bare «почему?» / «объясни» are said about anything: only soon after a move; the rest names the game's own things
+_CARD = re.compile(_NAME + r"(?:(?P<bare>объясни)|(?:объясни|поясни|расскажи|покажи)\W+(?:нам\W+|про\W+)?сво(?:ю|ей|я)\W+(?:загадк[уа]|карт[уа]|ассоциаци[юя])"
+                   r"|(?:мы\W+)?(?:вскрываем(?:ся)?|открываем)(?:\W+карты)?)", re.I)
+_VOTE = re.compile(_NAME + r"(?:(?P<bare>почему|расскажи\W+почему)|(?:объясни|поясни|расскажи)\W+(?:нам\W+)?свой\W+выбор"
+                   r"|почему\W+(?:ты\W+)?(?:так\W+(?:решила|загадала|выбрала)|(?:её|эту|эта)(?:\W+карт[ау])?|выбрала\W+(?:её|эту)(?:\W+карту)?))", re.I)
 WHY_S = profile.tune("imaginarium.why_s", 300)
+# words around the riddle in «угадывай какая карта <фраза>»
+_AROUND = set("какая какую какой где чья что кто карта карту карты это эта здесь тут на столе загадал загадала загадали загадано "
+              "загадана загадан ведущий ведущего подходит к под для фраза фразе фразу слово слову теперь давай ты мы они "
+              "пожалуйста из них ну а и всё все готово выложили".split())
 
 
 def _clean(riddle):
@@ -90,9 +99,10 @@ def known_riddle():
     return STATE["riddle"] if time.time() - STATE["at"] < ROUND_S else ""
 
 
-def parse(text):
-    """A command of the game -> {"intent": "imaginarium", "action": start | make | guess | put | why | await, "query"}, or None.
-    The whole phrase must be the command: «загадай загадку», «угадай, что я купил» are talk."""
+def parse(text, loose=False):
+    """A command of the game -> {"intent": "imaginarium", "action": start | make | put | guess | card | vote | await,
+    "query"}, or None. The whole phrase must be the command: «загадай загадку», «угадай, что я купил» are talk.
+    loose: she was called by name - during a game the command may have other words around it."""
     t = (text or "").strip().strip(".!?… ")
     if not t:
         return None
@@ -105,17 +115,47 @@ def parse(text):
     m = _GUESS.fullmatch(t)
     if m:
         riddle = _clean(m.group(1))
-        return r("guess", riddle) if riddle else r("await")
-    if _AGAIN.fullmatch(t) and known_riddle():
+        return r("put", riddle) if riddle else r("await")
+    ago = time.time() - STATE["moved"]
+    if _AGAIN.fullmatch(t) and (known_riddle() or ago < ROUND_S):
         return r("guess", known_riddle())
-    m = _WHY.fullmatch(t)
-    last = STATE["last"]
-    if m and last and time.time() - last["at"] < (WHY_S if m.group("bare") else ROUND_S) \
-            and (last["open"] or "почему" not in t.lower()):      # «почему?» must not open her hand's card before the rest
-        return r("why")
+    for rule, action in ((_CARD, "card"), (_VOTE, "vote")):
+        m = rule.fullmatch(t)
+        if m and ago < (WHY_S if m.group("bare") else ROUND_S) and (STATE["mine"] or STATE["vote"]):
+            return r(action)
     m = _PUT.fullmatch(t)
     if m and (_clean(m.group(1)) or known_riddle()):
         return r("put", _clean(m.group(1)) or known_riddle())
+    if loose and ago < ROUND_S:
+        found = _loose(t)
+        return r(*found) if found else None
+    return None
+
+
+def _loose(t):
+    """A command of the game by its main word, whatever is said around it -> (action, query) or None."""
+    low = re.sub(r"\b(?:ева|эва)\b", " ", t.lower()).strip()
+    if re.search(r"загадк|желани|числ", low) and not re.search(r"сво[юе]й? загадк", low):
+        return None
+    m = re.search(r"\b(?:угадывай|отгадывай|голосуй)\w*\W*(.*)", low) \
+        or (re.search(r"карт|загада", low) and re.search(r"\b(?:угадай|отгадай)\w*\W*(.*)", low))
+    if m:
+        w = re.findall(r"[\w-]+", m.group(1))
+        while w and w[0] in _AROUND:
+            w.pop(0)
+        rest, known = " ".join(w), known_riddle()
+        like = known and difflib.SequenceMatcher(None, rest, known.lower()).ratio() > 0.5
+        return "guess", known if known and (like or len(w) < 2) else rest
+    if re.search(r"\b(?:объясни|поясни|расскажи|покажи|почему|зачем)\b", low) \
+            and re.search(r"карт|выбор|выбрал|загад|ассоциаци|подложил|положил", low) and (STATE["mine"] or STATE["vote"]):
+        return ("vote" if re.search(r"выбор|выбрал", low) else "card"), ""
+    m = re.search(r"\b(?:загадан[оаы]?|загадали|загадал[аи]?)\b\W*(.*)", low)
+    if m and not re.search(r"\b(?:что|кто|кем|чем|ты)\b", low[:m.start()]):
+        return ("put", _clean(m.group(1))) if _clean(m.group(1)) else ("await", "")
+    if re.search(r"\bзагадывай\b|\bтвой ход\b|\bтвоя очередь\b", low):
+        return "make", ""
+    if re.search(r"\b(?:подложи|подкинь|положи|выложи|выбери)\b.*\bкарт", low) and known_riddle():
+        return "put", known_riddle()
     return None
 
 
@@ -129,7 +169,7 @@ def awaited(text):
         return None
     STATE["await"] = 0.0
     riddle = _clean(re.sub(r"^\W*ева\b", "", text or "", flags=re.I))
-    return {"intent": "imaginarium", "action": "guess", "query": riddle} if riddle else None
+    return {"intent": "imaginarium", "action": "put", "query": riddle} if riddle else None
 
 
 # ---------------------------------------------------------------- her eyes --
@@ -238,8 +278,10 @@ ASK = {
 "riddle" - a word or a phrase, at most five words unless the cell's condition asks for more.{cell}""",
     "put": """The frame shows YOUR HAND. Another player is the storyteller, the association: «{riddle}». Pick the
 card you add. "riddle" - repeat the association.""",
-    "guess": """The frame shows THE TABLE. Another player is the storyteller, the association: «{riddle}».{mine}
-Which card is the storyteller's? "riddle" - repeat the association.""",
+    "guess": """The frame shows THE TABLE, every player's card is on it. Another player is the storyteller, the
+association: «{riddle}». Which card is the storyteller's? {mine} "riddle" - repeat the association.""",
+    "find": """The frame shows THE TABLE after the vote. {mine} "pick" - the n of your card, 0 if this very picture is not
+among them: never a card that is only like it. "riddle" - repeat «{riddle}», "why" - an empty string.""",
 }
 
 SCHEMA = {
@@ -255,6 +297,11 @@ SCHEMA = {
         "why": {"type": "string"},
     },
 }
+
+
+# a guess also finds her own added card among them: not to vote for it, and to show it when she explains it
+SCHEMA_GUESS = dict(SCHEMA, required=SCHEMA["required"] + ["mine"],
+                    properties=SCHEMA["properties"] | {"mine": {"type": "integer"}})
 
 
 def _fit(jpg):
@@ -275,7 +322,7 @@ def look(action, riddle="", seen=None):
     """One move: the frame and the question -> {"cards", "pick", "riddle", "why", "card", "jpg"}; "pick" is checked
     against the cards. seen(jpg): called with the frame before the model is asked."""
     from core import llm
-    which = "table" if action == "guess" else "hand"
+    which = "table" if action in ("guess", "find") else "hand"
     cost.check()                                # before the camera: a switched-off API answers at once
     jpg, (w, h) = _fit(frame(which))
     if seen:
@@ -286,15 +333,16 @@ def look(action, riddle="", seen=None):
     ask = ASK[action].format(
         riddle=riddle,
         cell=f" The condition of your cell, as the players said it: «{riddle}»." if riddle else "",
-        mine=(f" Your own added card is among them: «{mine['what']}»" + (f", printed number {mine['printed']}" if mine["printed"] else "")
-              + ". Never pick it.") if mine else "")
+        mine=(f"Your own card of this round: «{mine['what']}»" + (f", printed number {mine['printed']}" if mine["printed"] else "")
+              + "." + (' "mine" - its n on the table, 0 if you do not see it; never pick it.' if action == "guess" else ""))
+        if mine else '"mine" is 0.')
     diary = ("The game so far, your moves (do not repeat your associations, nor their manner):\n"
              + "\n".join(STATE["diary"][-40:]) + "\n\n") if STATE["diary"] else ""
     t0 = time.time()
     with llm._turn():                           # a deploy of the brain waits for the move
         r = llm.CLIENT.messages.create(
             model=MODEL, max_tokens=4000, system=RULES, thinking={"type": "adaptive"},
-            output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": SCHEMA}},
+            output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": SCHEMA_GUESS if action == "guess" else SCHEMA}},
             messages=[{"role": "user", "content": [
                 {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                              "data": base64.b64encode(jpg).decode("ascii")}},
@@ -306,7 +354,10 @@ def look(action, riddle="", seen=None):
     log(f"imaginarium {action} {w}x{h} {time.time() - t0:.1f}s ${usd:.4f}: {json.dumps(out, ensure_ascii=False)}")
     card = next((c for c in out["cards"] if c["n"] == out["pick"]), None)
     if out["cards"] and card is None:
-        raise ValueError(f"pick {out['pick']} of {len(out['cards'])} cards")
+        if action != "find" or out["pick"]:
+            raise ValueError(f"pick {out['pick']} of {len(out['cards'])} cards")
+    if card and card["n"] == out.get("mine"):
+        raise ValueError(f"voted for her own card {card['n']}")
     return dict(out, card=card, jpg=jpg)
 
 
@@ -346,8 +397,8 @@ def _boxes(out, w, h):
     return good
 
 
-def _picture(jpg, riddle, out=None, note=""):
-    """The cards on the whole TV screen. out: her move - the frame is cut to the row, every card numbered, hers lit."""
+def _picture(jpg, riddle, out=None, note="", label="Карта"):
+    """The table on the whole TV screen. out: her move - the frame is cut to the row, every card numbered, the pick lit."""
     from PIL import Image
     im = Image.open(io.BytesIO(jpg)).convert("RGB")
     boxes = _boxes(out, *im.size) if out else {}
@@ -370,13 +421,13 @@ def _picture(jpg, riddle, out=None, note=""):
             f'<img src="data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode("ascii")}">{marks}</div>')
     if note:
         body += (f'<div class="big" style="font-size:{"2.4vw" if len(note) < 130 else "1.9vw"};margin-top:1.4vw">'
-                 + (f'<span style="color:#ffd54a">Карта {out["pick"]}.</span> ' if out else "") + html.escape(note) + '</div>')
+                 + (f'<span style="color:#ffd54a">{label} {out["pick"]}.</span> ' if out else "") + html.escape(note) + '</div>')
     return _screen(body, True)
 
 
 def _hello():
-    rows = (("Мой ход", "Ева, загадывай"), ("Ход другого", "Ева, загадано …"), ("Карты на столе", "Ева, угадывай"),
-            ("Вскрыли карты", "Ева, объясни"))
+    rows = (("Мой ход", "Ева, загадывай"), ("Загадал другой", "Ева, загадано …"), ("Все выложили карты", "Ева, угадывай"),
+            ("Карты вскрыли", "Ева, объясни свою карту"))
     return _screen('<div class="big" style="font-size:8vw;margin-bottom:3vw">Имаджинариум</div>' + "".join(
         f'<div style="font-size:3vw;margin:.7vw"><span class="dim">{a}:</span> «{b}»</div>' for a, b in rows), False)
 
@@ -392,7 +443,7 @@ def _diary(line):
 
 def _start(r):
     """A new game. The eyes and the paid API are checked before the first move, not in the middle of it."""
-    STATE.update(riddle="", at=0.0, mine=None, last=None, diary=[], moved=time.time(), **{"await": 0.0})
+    STATE.update(riddle="", at=0.0, mine=None, vote=None, diary=[], moved=time.time(), **{"await": 0.0})
     cost.check()
     blind = []
     for which in ("hand", "table"):
@@ -431,17 +482,42 @@ def run(r, person):
     return say, ("imaginarium", inp, result)
 
 
-def _last(out, riddle, opened=False):
-    STATE["last"] = {"out": out, "riddle": riddle, "at": time.time(), "open": opened}
+def _mine(out, riddle):
+    """Her card of this round, off to the table."""
+    c = out["card"]
+    STATE["mine"] = {"what": c["what"], "printed": c["printed"], "why": out["why"], "riddle": riddle, "seen": None}
 
 
 def _move(action, riddle, r, on_tv=False):
+    def seen(jpg):                              # the table on the TV at once, while she thinks
+        if on_tv:
+            from core import screen
+            screen.present(_picture(jpg, riddle, note="Думаю…"))
+
     if action == "start":
         return _start(r)
-    if action == "why":
-        last = STATE["last"]
-        r["_show"] = _picture(last["out"]["jpg"], last["riddle"], last["out"], last["out"]["why"])
-        return last["out"]["why"], f"объяснила свой выбор к «{last['riddle']}»: карта {last['out']['pick']}. {last['out']['why']}"
+    if action == "vote" and not STATE["vote"]:
+        action = "card"                         # «почему ты её выбрала» after her own riddle: about her card
+    if action == "vote":
+        out, riddle = STATE["vote"]
+        r["_show"] = _picture(out["jpg"], riddle, out, out["why"])
+        return out["why"], f"объяснила, почему к «{riddle}» выбрала на столе карту {out['pick']}. {out['why']}"
+    if action == "card":
+        mine = STATE["mine"]
+        if not mine:
+            return "Моей карты на столе в этот раз нет.", "своей карты в этом круге не было"
+        riddle = mine["riddle"]
+        if not mine["seen"]:                    # she was the storyteller, or did not see it when she guessed
+            out = look("find", riddle, seen)
+            if not out["card"]:
+                return ("Своей карты на столе не вижу. Когда все карты вскроете, скажите: Ева, объясни свою карту.",
+                        "своей карты на столе не увидела, ничего не выдала")
+            mine["seen"] = out
+        n = mine["seen"]["pick"]
+        STATE["moved"] = time.time()
+        r["_show"] = _picture(mine["seen"]["jpg"], riddle, mine["seen"], mine["why"], "Моя карта")
+        return (f"Моя карта на столе - номер {n}. {mine['why']}",
+                f"показала на столе свою карту {n} ({mine['what']}) к «{riddle}» и объяснила: {mine['why']}")
     if time.time() - STATE["moved"] > GAME_S:
         STATE["diary"] = []
     if action == "make":
@@ -450,40 +526,36 @@ def _move(action, riddle, r, on_tv=False):
             return "Не вижу своих карт. Поправьте их перед камерой.", "карт в кадре нет"
         n, phrase = out["pick"], out["riddle"].strip(" «»\"'.")
         _diary(f"you were the storyteller: «{phrase}» for the card «{out['card']['what']}»")
-        STATE.update(riddle="", mine=None)
-        _last(out, phrase)
+        STATE.update(riddle="", vote=None)
+        _mine(out, phrase)
         r["_show"] = _words(phrase, n, "моя карта")
         return (f"Загадываю: {phrase}{'' if phrase[-1:] in '?!…' else '.'} Моя карта - номер {n}.",
                 f"Ты загадала «{phrase}», карта {n}: {out['card']['what']}. Почему: {out['why']} "
                 f"Твои карты: {_cards(out)}. Что на карте и почему - не выдавай, пока карты не вскрыли.")
-    if riddle.lower() != STATE["riddle"].lower():
-        STATE["mine"] = None                    # another riddle: the card she added was for the last one
+    if not riddle:
+        return "Не знаю, что загадано. Скажите: Ева, загадано, и саму фразу.", "фраза не названа"
     STATE.update(riddle=riddle, at=time.time())
-    first = ""
-    if action == "guess":
-        def seen(jpg):                          # the table on the TV at once, while she thinks
-            if on_tv:
-                from core import screen
-                screen.present(_picture(jpg, riddle, note="Думаю…"))
-        out = look("guess", riddle, seen)
-        if out["card"]:
-            n = out["pick"]
-            _diary(f"another's «{riddle}»: on the table you voted for «{out['card']['what']}»")
-            _last(out, riddle, opened=True)
-            r["_show"] = _picture(out["jpg"], riddle, out, out["why"])
-            return (f"Думаю, это карта номер {n}. {out['why']}",
-                    f"Загадано «{riddle}». Ты выбрала на столе карту {n}: {out['card']['what']}. Почему: {out['why']} На столе: {_cards(out)}.")
-        if STATE["mine"]:                       # she has added hers already: hands over the table, not an empty one
-            return "Не вижу карт на столе. Уберите руки и скажите ещё раз: Ева, угадывай.", "карт на столе не видно"
-        first = "На столе карт пока не вижу. "    # the moment before: everybody adds a card to the riddle
-    out = look("put", riddle)
+    if action == "put":                         # the riddle is said: everybody adds a card of their hand to it
+        out = look("put", riddle)
+        if not out["card"]:
+            return "Не вижу своих карт. Поправьте их перед камерой.", "карт в кадре нет"
+        n = out["pick"]
+        _diary(f"another's «{riddle}»: you added your card «{out['card']['what']}»")
+        STATE["vote"] = None
+        _mine(out, riddle)
+        r["_show"] = _words(riddle, n, "от меня карта")
+        return (f"От меня карта номер {n}. Когда все выложат, скажите: Ева, угадывай.",
+                f"К загаданному «{riddle}» ты подложила свою карту {n}: {out['card']['what']}. Почему: {out['why']} "
+                f"Твои карты: {_cards(out)}. Не выдавай, какая карта твоя, пока не вскрыли.")
+    # «угадывай»: her hand has no part in it, an empty table is said to be empty
+    out = look("guess", riddle, seen)
     if not out["card"]:
-        return first + "И своих карт не вижу. Поправьте их перед камерой.", "карт в кадре нет"
-    n = out["pick"]
-    _diary(f"another's «{riddle}»: you added your card «{out['card']['what']}»")
-    STATE["mine"] = {"what": out["card"]["what"], "printed": out["card"]["printed"]}
-    _last(out, riddle)
-    r["_show"] = _words(riddle, n, "от меня карта")
-    return (first + f"От меня карта номер {n}. Когда все выложат, скажите: Ева, угадывай.",
-            f"К загаданному «{riddle}» ты подложила свою карту {n}: {out['card']['what']}. Почему: {out['why']} "
-            f"Твои карты: {_cards(out)}. Не выдавай, какая карта твоя, пока не вскрыли.")
+        return "Не вижу карт на столе. Разложите их в ряд, уберите руки и скажите ещё раз: Ева, угадывай.", "карт на столе не видно"
+    n, mine = out["pick"], STATE["mine"]
+    _diary(f"another's «{riddle}»: on the table you voted for «{out['card']['what']}»")
+    STATE["vote"] = (out, riddle)
+    if mine and any(c["n"] == out["mine"] for c in out["cards"]):
+        mine["seen"] = dict(out, pick=out["mine"])
+    r["_show"] = _picture(out["jpg"], riddle, out, out["why"])
+    return (f"Думаю, это карта номер {n}. {out['why']}",
+            f"Загадано «{riddle}». Ты выбрала на столе карту {n}: {out['card']['what']}. Почему: {out['why']} На столе: {_cards(out)}.")

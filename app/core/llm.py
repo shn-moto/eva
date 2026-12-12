@@ -44,7 +44,8 @@ LIGHT_TOOLS = profile.tune("llm.light_tools", {"music_play", "music_control", "s
                "picture_draw", "picture_redraw", "picture_save",
                "calendar_add", "calendar_list", "calendar_remove", "private_notes",
                # the cameras: a state to retell and a frame to look at - Sonnet (2026-11-27)
-               "eyes", "eyes_look"})
+               "eyes", "eyes_look",
+               "imaginarium"})      # a move of the game is made by its own call, the result is only said
 
 
 # Opus does not come in just because a tool brought data: Sonnet (warm cache, ~$0.01 a

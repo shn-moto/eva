@@ -974,7 +974,7 @@ def on_phrase(item):
         ui({"type": "hear", "state": "ignored", "text": text})
         return
     # the board game: fixed commands, by rules (core/imaginarium.py). Any voice: she does not know who plays
-    g = imaginarium.parse(text) if maybe_named or called else None
+    g = imaginarium.parse(text, loose=True) if maybe_named or called else None
     g = g or imaginarium.awaited(text)
     if g:
         log(f"imaginarium: {text!r} -> {g['action']} {g['query']!r}")
@@ -1630,7 +1630,7 @@ def worker():
                 smart = smart_talk(person)             # she was interrupted: what cut in, or the rest of her answer
             if smart:
                 log(f"past the paid API's switch: {text!r}")
-                g = imaginarium.parse(text)
+                g = imaginarium.parse(text, loose=True)
                 if g:
                     local(text, person, dict(g, _smart=True))
                     continue

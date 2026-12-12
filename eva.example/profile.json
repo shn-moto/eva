@@ -78,7 +78,8 @@
     "power",
     "data",
     "print",
-    "artist"
+    "artist",
+    "imaginarium"
   ],
   "speech": {
     "stt_fixes": [
