@@ -79,6 +79,14 @@ MIN_SPEECH = _f("min_speech", 0.35)
 SOFT_MAX, DIP = _f("soft_max", 12.0), _f("dip", 0.15)
 MAX_SPEECH = _f("max_speech", 20.0)
 PREROLL = int(_f("preroll_chunks", 20))
+# The VAD often passes START_P some words late: a quiet or far start of a phrase stays at 0.05-0.4, and what was
+# said before the pre-roll was lost («мамочка, можешь подать мои шоколадки» came as «мои шоколадки», «я не с тобой
+# разговариваю» as «я с тобой разговариваю», 2026-12-13). So the start goes back while the VAD heard any voice at all
+# (over BACK_P, pauses up to BACK_GAP), LOOK_BACK chunks at most. Measured on 252 phrases of 60 black boxes against
+# the old model's reading with much more sound around: 20 phrases better, 8 worse, 515 -> 496 wrong words; a fixed
+# 2 s for everybody 33 / 14 - every phrase then gets 2 s of the room's noise, which the STT reads as words.
+LOOK_BACK = max(PREROLL, int(_f("look_back_chunks", 62)))      # ~2 s
+BACK_P, BACK_GAP, BACK_PAD = _f("back_p", 0.05), int(_f("back_gap", 25)), 4
 PLAYBACK_WINDOW = _f("playback_window", 1.5)
 OVERLAP = 19                     # chunks (~0.6 s) shared by consecutive windows over her voice
 VAD_STUCK = 3.0                  # s loud with no voice at all: the VAD's state starts over
@@ -189,6 +197,24 @@ class HighPass:
             z[0], z[1] = z1, z2
             out = res
         return np.array(out)
+
+
+def phrase_start(heard):
+    """Where the phrase begins in the sound kept before the VAD's start. heard: [(p, the speaker plays)] oldest
+    first, the last one is the chunk that passed START_P. -> index of the first chunk to take."""
+    usual = first = max(0, len(heard) - PREROLL)
+    gap = 0
+    for j in range(usual - 1, -1, -1):
+        p, plays = heard[j]
+        if plays:
+            break                            # her own voice, the music: not a start of somebody's words
+        if p > BACK_P:
+            first, gap = j, 0
+        else:
+            gap += 1
+            if gap > BACK_GAP:
+                break
+    return max(0, first - BACK_PAD) if first < usual else usual
 
 
 class Vad:
@@ -320,7 +346,7 @@ class Ear:
         self.q_raw, self.q_ref = np.zeros((0, 7), np.int16), np.zeros(0, np.int16)
         self.pending_raw = collections.deque()
         self.flags = 0
-        self.pre = collections.deque(maxlen=PREROLL)
+        self.pre = collections.deque(maxlen=LOOK_BACK)
         self.seg, self.seg_ref, self.seg_raw = [], [], []
         self.speaking, self.silence, self.playing_until = False, 0.0, 0.0
         self.n_pre, self.t_start, self.t_speech = 0, 0.0, 0.0
@@ -533,17 +559,21 @@ class Ear:
         st["play"] += now < self.playing_until
         raw_f = raw.astype(np.float32) / 32768.0
         if not self.speaking:
-            self.pre.append((full, her_now, en_in, en_out, raw_f))
+            self.pre.append((full, her_now, en_in, en_out, raw_f, p, play_now))
             if p > START_P:
                 self.speaking, self.silence = True, 0.0
                 self.call_checked, self.call = False, False
-                self.seg = [c for c, *_ in self.pre]
-                self.seg_ref = [(r, i, o) for _, r, i, o, _ in self.pre]
-                self.seg_raw = [m for *_, m in self.pre]
-                self.n_pre = len(self.seg)
+                at = phrase_start([(c[5], c[6]) for c in self.pre])
+                pre = list(self.pre)[at:]
                 self.pre.clear()
+                self.seg = [c[0] for c in pre]
+                self.seg_ref = [c[1:4] for c in pre]
+                self.seg_raw = [c[4] for c in pre]
+                self.n_pre = min(len(pre), PREROLL)            # what was found further back counts as voice
+                back = len(pre) - self.n_pre
+                st["back"] += back > 0
                 self.t_start = now - len(self.seg) * CHUNK / SR
-                self.t_speech = now - CHUNK / SR
+                self.t_speech = now - CHUNK / SR if not back else self.t_start + BACK_PAD * CHUNK / SR
                 self.started(now)
                 if not play_now:
                     self.ui("on")
@@ -619,6 +649,8 @@ class Ear:
                 line += f", ADC CLIPPED while playing {st['raw_clip']}"
         if st["clip"]:
             line += f", clipped {st['clip']}"
+        if st["back"]:
+            line += f", starts taken further back {st['back']}"
         if st["lin"]:
             line += f", linear canceller over music {st['lin'] * CHUNK / SR:.0f} s"
         log(line)
