@@ -143,6 +143,14 @@ def _tv_watch():
 
 STATE = {"connected": False, "peer": None, "since": None, "minute": None}
 
+# Phrases read aloud for a test / training set (admin page /read): kept, never taken as said to her. The page
+# renews it every few seconds (POST /hear/testset), so a closed page or a sleeping phone gives her back her ears.
+TESTSET = {"until": 0.0}
+
+
+def testset(flags):
+    return bool(flags & 4) or time.time() < TESTSET["until"]       # flag 4: the Station's own file, as on 2026-11-23
+
 
 def log(*a):
     print(time.strftime("%H:%M:%S"), "ear:", *a, flush=True)
@@ -334,7 +342,7 @@ class Ear:
 
     def send(self, seg, raw7, meta):
         self.seq += 1
-        meta = dict(meta, seq=self.seq, record=bool(self.flags & 4) or None, now=time.time())
+        meta = dict(meta, seq=self.seq, record=testset(self.flags) or None, now=time.time())
         if seg is not None and (meta.get("playback") or meta.get("music")) \
                 and meta["now"] - self.collect_at > COLLECT_EVERY and os.path.exists(COLLECT_FLAG):
             # a few seconds later: the box then holds the phrase's end and what followed it
@@ -558,10 +566,10 @@ class Ear:
                 cut, self.cut_at = self.cut_at, None
                 if self.tv_cut(cut, now):
                     return
-            if TV["on"] and not her_now and not music and not self.name_tail and not self.spot_busy                     and dur >= 1.0 and now - self.spot_at >= SPOT_EVERY:
+            if TV["on"] and not testset(self.flags) and not her_now and not music and not self.name_tail and not self.spot_busy                     and dur >= 1.0 and now - self.spot_at >= SPOT_EVERY:
                 self.spot(now)
             voiced = (len(self.seg) - self.n_pre) * CHUNK / SR - self.silence
-            if not self.call_checked and not her_now and self.silence >= CALL_PAUSE and CALL_MIN <= voiced <= CALL_MAX:
+            if not self.call_checked and not her_now and not testset(self.flags) and self.silence >= CALL_PAUSE and CALL_MIN <= voiced <= CALL_MAX:
                 self.call_checked, self.call_voiced = True, voiced
                 threading.Thread(target=self._call, args=(np.concatenate(self.seg), np.concatenate(self.seg_raw), TV["on"]),
                                  daemon=True).start()

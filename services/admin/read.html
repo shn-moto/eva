@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f14">
+<title>Читаем вслух</title>
+<style>
+/* Phrases read aloud for the recogniser (reading.py). Read from a phone in a hand, away from the Station:
+   one phrase, large; big buttons at the bottom, under the thumb. */
+:root { --bg:#0d0f14; --card:#171a22; --key:#222633; --txt:#e8eaf0; --dim:#969cae; --acc:#4f8cff; --ok:#3fb870; --warn:#f0b04a; --red:#f07178; --line:#2a2f3d; }
+* { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html, body { margin:0; height:100%; background:var(--bg); color:var(--txt); font:17px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { min-height:100dvh; max-width:640px; margin:0 auto; display:flex; flex-direction:column; gap:14px;
+  padding:max(14px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+[hidden] { display:none !important; }
+button { font:inherit; color:var(--txt); background:var(--key); border:0; border-radius:16px; min-height:56px; padding:10px 18px; touch-action:manipulation; }
+button:active { filter:brightness(1.25); }
+button.main { background:var(--acc); color:#fff; font-weight:600; font-size:20px; min-height:68px; }
+button.flat { background:none; color:var(--dim); min-height:44px; padding:6px 10px; }
+button:disabled { opacity:.35; }
+h1 { font-size:24px; margin:6px 0 0; }
+.dim { color:var(--dim); font-size:15px; }
+.row { display:flex; gap:10px; } .row > * { flex:1; }
+.who button.on { outline:2px solid var(--acc); }
+.grow { flex:1; }
+header { display:flex; align-items:center; gap:4px; }
+header .mid { flex:1; text-align:center; color:var(--dim); font-size:15px; }
+#bar { height:5px; border-radius:3px; background:var(--line); overflow:hidden; } #bar i { display:block; height:100%; background:var(--acc); }
+#phrase { flex:1; display:flex; align-items:center; justify-content:center; text-align:center; font-size:clamp(32px, 9.5vw, 54px); line-height:1.25; font-weight:600; text-wrap:balance; padding:8px 0; }
+#state { min-height:30px; text-align:center; font-size:18px; color:var(--dim); }
+#state.talk { color:var(--acc); } #state.ok { color:var(--ok); } #state.warn { color:var(--warn); } #state.err { color:var(--red); }
+#heard { background:var(--card); border-radius:16px; padding:14px 16px; min-height:84px; }
+#heard b { font-weight:600; } #heard .off { color:var(--warn); }
+label.sw { display:flex; align-items:center; justify-content:center; gap:10px; color:var(--dim); min-height:44px; }
+label.sw input { width:22px; height:22px; accent-color:var(--acc); }
+.list { display:flex; flex-direction:column; gap:2px; }
+.list .it { display:flex; align-items:center; gap:6px; border-bottom:1px solid var(--line); padding:4px 0; }
+.list .it .t { flex:1; text-align:left; background:none; border-radius:8px; padding:6px 4px; min-height:48px; }
+.list .it .t small { display:block; color:var(--dim); } .list .it .t small.ok { color:var(--ok); } .list .it .t small.warn { color:var(--warn); }
+.list h2 { font-size:16px; margin:16px 0 2px; color:var(--dim); font-weight:600; }
+#awake { position:fixed; right:0; bottom:0; width:2px; height:2px; opacity:.01; pointer-events:none; }
+</style>
+</head>
+<body>
+<main id="home">
+  <h1 id="title">Читаем вслух</h1>
+  <div id="note" class="dim"></div>
+  <div class="who row" id="who"></div>
+  <div id="prog" class="dim"></div>
+  <div class="grow"></div>
+  <div id="homeErr" style="color:var(--red)"></div>
+  <button class="main" id="start" disabled>Старт</button>
+  <button id="all" disabled>Все фразы</button>
+</main>
+
+<main id="place" hidden>
+  <header><button class="flat" data-stop>✕ Стоп</button><span class="mid" id="placeN"></span></header>
+  <div class="grow"></div>
+  <div class="dim" style="text-align:center">Встань сюда</div>
+  <div id="placeT" style="text-align:center;font-size:clamp(28px,8vw,44px);font-weight:600;line-height:1.25;text-wrap:balance"></div>
+  <div class="grow"></div>
+  <button class="main" id="here">Я на месте</button>
+</main>
+
+<main id="read" hidden>
+  <header><button class="flat" data-stop>✕ Стоп</button><span class="mid" id="count"></span>
+    <button class="flat" id="prev" aria-label="Предыдущая фраза">‹</button><button class="flat" id="skip" aria-label="Следующая фраза">›</button></header>
+  <div id="bar"><i></i></div>
+  <div id="phrase"></div>
+  <div id="state" role="status"></div>
+  <div id="heard"></div>
+  <div class="row"><button id="play" disabled>▶ Слушать</button><button id="again" disabled>↻ Ещё раз</button></div>
+  <button class="main" id="next" disabled>Дальше</button>
+  <label class="sw"><input type="checkbox" id="auto"> листать автоматически</label>
+</main>
+
+<main id="listing" hidden>
+  <header><button class="flat" id="back">‹ Назад</button><span class="mid" id="listN"></span></header>
+  <div class="list" id="items"></div>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const POLL = 400, AUTO = 2200;
+let L = null, reader = null, K = 0, shown = null;      // shown: the place card already passed
+let mode = "home";                                     // home | place | listen | review | list
+let since = 0, offer = null, gen = 0, autoT = null;    // offer: heard, but not alike - kept only by «Дальше»
+const player = new Audio();
+
+async function api(path, body) {
+  const r = await fetch("/api/read/" + path, body === undefined ? {} : { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || ("ошибка " + r.status));
+  return d;
+}
+const takes = () => (L.takes[reader] = L.takes[reader] || {});
+const placeOf = k => { const rd = L.readers.find(r => r.name === reader), o = rd.order || L.places.map((_, i) => i); return o[Math.floor(k / L.block) % o.length]; };
+const firstLeft = () => L.phrases.findIndex((_, k) => !takes()[k]);
+const doneN = () => L.phrases.filter((_, k) => takes()[k]).length;
+function show(id) { for (const m of ["home", "place", "read", "listing"]) $(m).hidden = m !== id; window.scrollTo(0, 0); }
+function state(t, cls) { if ($("state").textContent !== t) $("state").textContent = t; $("state").className = cls || ""; }
+
+// ---- the first screen ----
+async function load() {
+  try {
+    const d = await api("lists");
+    L = d.lists[0];
+    if (!L) throw new Error("списка фраз на сервере нет");
+    reader = reader || localStorage.getItem("read.who");
+    if (!L.readers.some(r => r.name === reader)) reader = null;
+    $("homeErr").textContent = "";
+    home();
+  } catch (e) { $("homeErr").textContent = e.message; }
+}
+function home() {
+  mode = "home"; show("home");
+  $("title").textContent = L.title; $("note").textContent = L.note || "";
+  $("who").replaceChildren(...L.readers.map(r => {
+    const b = document.createElement("button"); b.textContent = r.name; b.className = r.name === reader ? "on" : "";
+    b.onclick = () => { reader = r.name; localStorage.setItem("read.who", reader); home(); };
+    return b;
+  }));
+  const n = reader ? doneN() : 0, all = L.phrases.length;
+  $("prog").textContent = !reader ? "Кто читает?" : n === 0 ? `Фраз: ${all}` : n === all ? `Готово, все ${all} записаны. Любую можно перечитать в списке.` : `Записано ${n} из ${all}, продолжим с места`;
+  $("start").textContent = n && n < all ? "Продолжить" : "Старт";
+  $("start").disabled = !reader || n === all; $("all").disabled = !reader;
+}
+
+// ---- reading ----
+function go(k) {
+  clearTimeout(autoT); player.pause(); gen++;
+  if (k >= L.phrases.length) { const left = firstLeft(); if (left < 0) return finish(); k = left; }
+  K = Math.max(0, k);
+  const p = placeOf(K);
+  if (shown !== p) {
+    mode = "place"; show("place");
+    $("placeN").textContent = `фразы ${Math.floor(K / L.block) * L.block + 1}–${Math.min(L.phrases.length, (Math.floor(K / L.block) + 1) * L.block)} из ${L.phrases.length}`;
+    $("placeT").textContent = L.places[p];
+    return;
+  }
+  show("read");
+  $("count").textContent = `${K + 1} из ${L.phrases.length}`;
+  $("bar").firstElementChild.style.width = 100 * doneN() / L.phrases.length + "%";
+  $("phrase").textContent = L.phrases[K];
+  $("prev").disabled = K === 0;
+  const t = takes()[K];
+  if (t) review(t, false); else listen();
+}
+function listen() {
+  clearTimeout(autoT); player.pause(); gen++;
+  mode = "listen"; since = 0; offer = null;            // the hub's clock starts the phrase: the next poll's answer
+  state("секунду…"); $("heard").replaceChildren();
+  $("play").disabled = $("again").disabled = $("next").disabled = true;
+}
+function heardBox(text) {
+  const want = new Set(norm(L.phrases[K]));
+  const head = document.createElement("div"); head.className = "dim"; head.textContent = "Ева услышала";
+  const line = document.createElement("div");
+  (text || "").split(/\s+/).filter(Boolean).forEach(w => {
+    const s = document.createElement("span"); s.textContent = w + " "; if (norm(w).some(x => !want.has(x))) s.className = "off"; line.append(s);
+  });
+  if (!text) { line.textContent = "слов не разобрала"; line.className = "off"; }
+  $("heard").replaceChildren(head, line);
+}
+const norm = t => t.toLowerCase().replace(/ё/g, "е").match(/[а-яa-z0-9]+/g) || [];
+function review(t, fresh) {
+  mode = "review"; offer = null;
+  heardBox(t.heard); state("записано", "ok");
+  $("play").disabled = $("again").disabled = $("next").disabled = false;
+  if (fresh && $("auto").checked) { const g = gen; autoT = setTimeout(() => { if (g === gen) go(K + 1); }, AUTO); }
+}
+async function again() {
+  const had = takes()[K], g = ++gen;
+  clearTimeout(autoT); player.pause();
+  if (had) {
+    try { await api("drop", { list:L.id, k:K, reader }); delete takes()[K]; } catch (e) { return state(e.message, "err"); }
+  }
+  if (g === gen) listen();
+}
+async function keep(forced) {
+  const g = gen, k = K;
+  const d = await api("take", { list:L.id, k, reader, place:L.places[placeOf(k)], since, forced });
+  if (g !== gen) return false;
+  takes()[k] = d.take;
+  $("bar").firstElementChild.style.width = 100 * doneN() / L.phrases.length + "%";
+  return d.take;
+}
+async function next() {
+  clearTimeout(autoT);
+  if (mode === "listen" && offer !== null) {
+    $("next").disabled = true;
+    try { if (await keep(true)) go(K + 1); } catch (e) { state(e.message, "err"); $("next").disabled = false; }
+  } else if (mode === "review") go(K + 1);
+}
+async function tick() {
+  // one loop for the whole reading: it also keeps Eva out of it while a take is looked at
+  if (mode !== "home" && mode !== "list") {
+    const g = gen, m = mode;
+    try {
+      const d = await api("poll", { list:L.id, k:K, since: m === "listen" ? since : 0 });
+      if (g === gen && mode === m && m === "listen") {
+        if (!d.connected) state("колонка не передаёт звук", "err");
+        else if (!since) { since = d.now; state("читай вслух"); }
+        else if (d.ready && d.ok) { const t = await keep(false); if (t) review(t, true); }
+        else if (d.ready) {
+          if (offer !== d.heard) { offer = d.heard; heardBox(offer); }
+          state("не похоже, прочитай ещё раз", "warn"); $("again").disabled = $("next").disabled = false;
+        } else if (d.speaking) state("слушаю…", "talk");
+        else state(d.heard === null ? "читай вслух" : "распознаю…");
+      }
+    } catch (e) { if (g === gen && mode === "listen") state(e instanceof TypeError ? "нет связи с сервером" : e.message, "err"); }
+  }
+  setTimeout(tick, POLL);
+}
+function stop() {
+  clearTimeout(autoT); player.pause(); gen++; shown = null;
+  mode = "home"; navigator.sendBeacon("/api/read/stop"); sleep(); load();
+}
+function finish() { stop(); }
+
+// ---- all the phrases ----
+function listing() {
+  mode = "list"; show("listing");
+  $("listN").textContent = `${reader}: ${doneN()} из ${L.phrases.length}`;
+  const out = [];
+  L.phrases.forEach((p, k) => {
+    if (k % L.block === 0) { const h = document.createElement("h2"); h.textContent = L.places[placeOf(k)]; out.push(h); }
+    const t = takes()[k], it = document.createElement("div"), b = document.createElement("button"), s = document.createElement("small");
+    it.className = "it"; b.className = "t"; b.append(`${k + 1}. ${p}`, s);
+    s.textContent = t ? (t.heard || "слов не разобрала") : "не записана"; s.className = t ? (t.forced ? "warn" : "ok") : "";
+    b.onclick = () => { awake(); go(k); };
+    it.append(b);
+    if (t) { const pl = document.createElement("button"); pl.textContent = "▶"; pl.setAttribute("aria-label", "Слушать"); pl.onclick = () => playTake(t); it.append(pl); }
+    out.push(it);
+  });
+  $("items").replaceChildren(...out);
+}
+function playTake(t) {
+  clearTimeout(autoT);
+  let i = 0; const one = () => { if (i < t.clips.length) { player.src = `/api/read/audio/${L.id}/${t.clips[i++]}.wav`; player.play().catch(() => {}); } };
+  player.onended = one; one();
+}
+
+// ---- the screen stays on: wakeLock needs https, at home it is http - then a tiny silent video holds it ----
+let lock = null, vid = null, beat = null;
+async function awake() {
+  try { if (navigator.wakeLock) { lock = await navigator.wakeLock.request("screen"); return; } } catch (e) {}
+  if (vid) return;
+  try {
+    const c = document.createElement("canvas"); c.width = c.height = 16; const x = c.getContext("2d"); x.fillRect(0, 0, 16, 16);
+    const s = c.captureStream(2), ac = new (window.AudioContext || window.webkitAudioContext)(), dst = ac.createMediaStreamDestination();
+    s.addTrack(dst.stream.getAudioTracks()[0]);
+    vid = document.createElement("video"); vid.id = "awake"; vid.setAttribute("playsinline", ""); vid.srcObject = s; vid._ac = ac;
+    document.body.append(vid); await vid.play();
+    let n = 0; beat = setInterval(() => { x.fillStyle = n++ % 2 ? "#000" : "#111"; x.fillRect(0, 0, 16, 16); }, 1000);
+  } catch (e) {}
+}
+function sleep() {
+  if (lock) { lock.release().catch(() => {}); lock = null; }
+  if (vid) { clearInterval(beat); vid.pause(); vid._ac.close().catch(() => {}); vid.remove(); vid = null; }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || mode === "home" || mode === "list") return;
+  awake(); if (mode === "listen") listen();            // what was said to a sleeping page is not this phrase
+});
+window.addEventListener("pagehide", () => { if (mode !== "home") navigator.sendBeacon("/api/read/stop"); });
+
+$("auto").checked = localStorage.getItem("read.auto") !== "0";
+$("auto").onchange = () => { localStorage.setItem("read.auto", $("auto").checked ? "1" : "0"); clearTimeout(autoT); };
+$("start").onclick = () => { awake(); shown = null; go(Math.max(0, firstLeft())); };
+$("here").onclick = () => { shown = placeOf(K); go(K); };
+$("again").onclick = again; $("next").onclick = next;
+$("prev").onclick = () => go(K - 1); $("skip").onclick = () => go(K + 1);
+$("play").onclick = () => { const t = takes()[K]; if (t) playTake(t); };
+$("all").onclick = listing; $("back").onclick = home;
+document.querySelectorAll("[data-stop]").forEach(b => b.onclick = stop);
+load(); tick();
+</script>
+</body>
+</html>

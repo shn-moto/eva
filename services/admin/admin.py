@@ -1804,6 +1804,10 @@ def teach_page():
     return FileResponse(os.path.join(HERE, "teach.html"), media_type="text/html", headers={"Cache-Control": "no-store"})
 
 
+import reading  # noqa: E402  (the page for reading a list of phrases aloud: /read)
+app.include_router(reading.router)
+
+
 @app.get("/three.module.js")
 def three_js():
     return FileResponse(os.path.join(HERE, "three.module.js"), media_type="text/javascript", headers={"Cache-Control": "max-age=604800"})

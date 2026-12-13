@@ -648,7 +648,7 @@ class Hearing:
         t = time.time()
         self.clock(meta.get("now"))
         window = bool(meta.get("window"))
-        if meta.get("record"):
+        if meta.get("record") and seg is not None:
             # recording a test set: kept on the hub (mono, raw mics for good), Eva stays out
             self.recognise(seg, mics, meta, t)
             return
@@ -771,6 +771,11 @@ class Hearing:
             if record and mics is not None:
                 st._keep_raw(mics)
         if record:
+            if out.get("audio") and meta.get("speech_start"):
+                # last of all: the reading page (admin /read) takes a clip once it has this - whose it is, the
+                # phrase on the screen now or the one before, is told by when the voice began
+                note_field(out["audio"], "t0", round(float(meta["speech_start"]), 3))
+            self.ui("none")
             log(f"recorded for the test set: {out.get('text')!r}")
             return
         meta["stt_ms"] = int(1000 * (time.time() - t))

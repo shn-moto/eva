@@ -959,6 +959,17 @@ async def hear_rec(request: Request):
     return await run_in_threadpool(ear_stream.REC.start if on else ear_stream.REC.stop)
 
 
+@app.post("/hear/testset")
+async def hear_testset(request: Request):
+    """{"seconds": N} - what is heard for N s more is kept as a test set (json "record": true), she stays out
+    of it; 0 ends it. At most a minute: the reading page renews it."""
+    import ear_stream
+    s = min(60.0, max(0.0, float((await request.json()).get("seconds") or 0)))
+    ear_stream.TESTSET["until"] = time.time() + s if s else 0.0
+    ear = ear_stream.EAR["ear"]
+    return {"on": s > 0, "connected": ear_stream.STATE["connected"], "speaking": bool(ear and ear.speaking)}
+
+
 @app.post("/hear/echo")
 async def hear_echo(request: Request):
     """{"audio": "<day>/<clip>"} - the brain heard her own voice in this clip."""
