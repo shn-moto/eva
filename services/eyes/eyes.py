@@ -12,6 +12,8 @@ The cameras are in EYES_DIR/eyes.json, edited on the admin page «Глаза»:
     motion   the changed part of the frame that counts as motion (0.01 = 1 %)
     watch    track motion (false: the live frame only, no events)
     faces    look for faces during motion and ask photolib who it is
+    renew_min  reconnect after so many minutes, in a moment without motion: for a camera that cuts its own
+             session (chuangmi xiaobai: every 2 h); absent - never
     motion_on / faces_on (top level): the same two switches for all the cameras
 
 Per camera: a reader thread keeps only the newest frame (no decode), an analyser decodes it
@@ -74,6 +76,8 @@ FACE_LOG_EVERY = 3.0      # s between logged faces of one event: a person at the
 QUERY_EVERY = 2.0         # s between photolib questions of one camera (~0.7 s each there)
 HEALTH_WINDOW = 600        # s: problems this recent make a camera yellow
 RETRY_MAX = 30.0           # s between attempts to reach a camera that has been down a while
+READ_S = 5.0               # s without a frame before a stream counts as silent
+RENEW_GRACE = 600          # s a planned reconnect (a camera's renew_min) waits for a moment without motion
 LAG_MAX = 3.0              # s an RTSP stream may fall behind real time before it is reconnected
 GAP_RESET = 2.0            # s without frames: the background starts anew (no motion out of a stall)
 ACTIVE_EVERY = 10.0        # s between "still moving" events of an open event (the scenarios)
@@ -231,6 +235,9 @@ class Reader(threading.Thread):
         self.conn = 0              # +1 on every (re)connect: the analyser starts its background anew
         self.issues = collections.deque(maxlen=200)    # (ts, level, msg): the camera's health log
         self.wake = threading.Event()   # POST /wake: try to connect now
+        self.renew_s = 0.0         # eyes.json renew_min: reconnect by ourselves after this long (_capture)
+        self.renewing = None       # when a planned reconnect began
+        self.quiet = lambda: True  # may the picture go for a few seconds now? (Eye: no event open)
         self.down_since = None     # the first failure of an outage: one log line per outage, not per retry
 
     def note(self, level, msg):
@@ -241,6 +248,9 @@ class Reader(threading.Thread):
         if self.down_since is not None:
             self.note("info", f"кадры снова идут (не было {int(t - self.down_since)} с)")
             self.down_since = None
+        if self.renewing is not None:
+            log(f"{self.url.rsplit('/', 1)[-1]}: planned reconnect, {t - self.renewing:.1f} s without frames")
+            self.renewing = None
         self.frame = (t, kind, data)
         self.seq += 1
         self.got = [x for x in self.got[-300:] if t - x < 5] + [t]      # 60 capped the shown fps at 12
@@ -263,6 +273,10 @@ class Reader(threading.Thread):
                 if self.down_since is None or "behind" in self.error:
                     self.note("error", self.error)
                 self.down_since = self.down_since or time.time()
+                self.renewing = None
+            if self.renewing is not None:
+                time.sleep(1.0)                      # go2rtc lets the camera go; no pause of an outage
+                continue
             # the pause grows with the outage: 3 s, then a quarter of it so far, 30 s at most. A camera off
             # its network was tried every 8 s (3 s + a 5 s open timeout) for days - the eyes held 25-35 % of a
             # core for nothing (2026-12-05: cam2 and zal unreachable)
@@ -363,15 +377,27 @@ class Reader(threading.Thread):
     def _capture(self, src, open_ms=5000, lag=True):
         # 5 s, not FFmpeg's 30: a stalled camera was waited for 30 s at a time (2026-11-28)
         cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, open_ms,
-                                                     cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000])
+                                                     cv2.CAP_PROP_READ_TIMEOUT_MSEC, int(READ_S * 1000)])
         try:
             if not cap.isOpened():
                 raise IOError(f"{src.split(':')[0]}: cannot open")
             self.error = None
             self.conn += 1
             base = None                    # the smallest (wall clock - stream clock) seen: no lag
+            opened = time.time()
             while self.running:
+                # a camera that ends its session by itself (chuangmi xiaobai: every 2 h to the minute) then refuses a
+                # new one for ~50 s. Closed by us before that, it opens again at once (2026-12-13)
+                t0 = time.time()
+                age = t0 - opened
+                if self.renew_s and age > self.renew_s and (self.quiet() or age > self.renew_s + RENEW_GRACE):
+                    self.renewing = t0
+                    return
                 ok, img = cap.read()
+                # a read that timed out still says ok: FFmpeg gives out the last frame its decoder held. Its old
+                # time looked like «5.1 s behind the camera», the camera had in fact gone silent (2026-12-13)
+                if time.time() - t0 >= READ_S - 0.1:
+                    raise IOError(f"камера замолчала: {READ_S:g} с без кадров, переподключаюсь")
                 if not ok:
                     raise IOError(f"{src.split(':')[0]}: no frame")
                 # how late is this frame: the stream's own clock against ours. A camera that sends
@@ -405,6 +431,8 @@ class Eye(threading.Thread):
         self.id = cam["id"]
         self.running = True
         self.reader = Reader(cam["url"], g.get("fps", 5), cam.get("open_s", 5))
+        self.reader.renew_s = 60 * float(cam.get("renew_min") or 0)
+        self.reader.quiet = lambda: self.event is None
         self.bg = None
         self.reduce = None
         self.size = None                 # (w, h) of the full frame
@@ -759,6 +787,7 @@ def sync():
             log(f"{cid}: off")
         else:
             e.cam, e.g = want[cid], c            # threshold / name / faces: live
+            e.reader.renew_s = 60 * float(want[cid].get("renew_min") or 0)
     for cid, cam in want.items():
         if cid not in EYES:
             EYES[cid] = Eye(cam, c)

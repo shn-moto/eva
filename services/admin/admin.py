@@ -1581,7 +1581,9 @@ async def eyes_post(request: Request):
                      "motion": min(0.5, max(0.001, float(x.get("motion") or 0.01))), "faces": bool(x.get("faces", True)),
                      "watch": bool(x.get("watch", True)),
                      # how long to wait for the stream to open (a camera through go2rtc needs ~3 s, 2026-12-02)
-                     **({"open_s": min(60.0, max(2.0, float(x["open_s"])))} if x.get("open_s") else {})})
+                     **({"open_s": min(60.0, max(2.0, float(x["open_s"])))} if x.get("open_s") else {}),
+                     # reconnect by ourselves after so many minutes: a camera that cuts its session every 2 h (2026-12-13)
+                     **({"renew_min": min(1440.0, max(1.0, float(x["renew_min"])))} if x.get("renew_min") else {})})
     c["cameras"] = cams
     for k, lo, hi in (("fps", 1, 15), ("quiet_s", 2, 120), ("id_threshold", 0.3, 0.9), ("id_floor", 0.3, 0.9),
                       ("min_face", 16, 200)):
