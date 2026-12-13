@@ -33,6 +33,7 @@ failure (no device, out of memory while photolib indexes) decodes that call on t
 instead - the ear never goes deaf for the GPU.
 """
 import os
+import re
 import time
 
 import numpy as np
@@ -54,6 +55,33 @@ PAD_VALUE = float(np.log(1e-9))
 EDGE = 0.3              # v4: silence round the phrase, s
 LATE = 0.12             # v4: its pieces are emitted this much later than v3's letters, s
 MIN_CONF = float(os.environ.get("STT_MIN_CONF", "0.4"))     # v4: the mean token probability under which it is noise
+
+# v4 writes some Russian words in Latin though they are said in Russian (the user, 2026-12-13: «звучит именно
+# как ютюб»); the journal, the listeners' words and the memory take them as they are said
+LATIN = {"youtube": "ютюб"}
+
+
+def said(letters, at):
+    """[letters], [times] -> the same with LATIN's words as they are said: «youtube'е» -> «ютюбе»."""
+    out, when, k = [], [], 0
+    while k < len(letters):
+        e = k
+        while e < len(letters) and letters[e] != " ":
+            e += 1
+        word = "".join(letters[k:e])
+        w = next((w for w in LATIN if re.match(w + r"(?![a-z])", word)), None)
+        if w:
+            new = LATIN[w] + word[len(w):].lstrip("'")
+            out += list(new)
+            when += [at[min(k + i, e - 1)] for i in range(len(new))]
+        else:
+            out += letters[k:e]
+            when += at[k:e]
+        if e < len(letters):
+            out.append(letters[e])
+            when.append(at[e])
+        k = e + 1
+    return out, when
 
 
 def _mel_fbank():
@@ -184,6 +212,7 @@ class Model:
                 at.append(t)
         while letters and letters[0] == " ":                      # v4 opens the phrase with one
             letters, at = letters[1:], at[1:]
+        letters, at = said(letters, at)
         text = "".join(letters).strip()
         conf = float(np.exp(np.mean(logp))) if logp else 0.0
         if self.v4 and text and conf < MIN_CONF:
