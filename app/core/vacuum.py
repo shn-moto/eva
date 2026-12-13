@@ -135,16 +135,35 @@ def _say_state(s):
     return line + "."
 
 
+ENDING = re.compile(r"(?:иями|ями|ами|ого|его|ому|ему|ыми|ими|ая|яя|ую|юю|ой|ей|ий|ый|ое|ее|ые|ие|ом|ем|ам|ям|ах|ях"
+                    r"|ов|ев|ых|их|ым|им|[аеиоуыэюяйь])$")
+
+
+def _base(w):
+    """A word without its case ending and the vowel that comes and goes: «ковра» / «ковёр» -> «ковр», «канареек» /
+    «канарейки» -> «канарк», «столиком» / «стол» -> «стл», «Машиной» / «Маши» -> «маш»."""
+    w = w.lower().replace("ё", "е")
+    cut = ENDING.sub("", w)
+    w = cut if len(cut) >= 3 else w
+    for tail, left in (("ик", 4), ("ин", 3)):
+        if w.endswith(tail) and len(w) - 2 >= left:
+            w = w[:-2]
+    return re.sub(r"[еойь]+(?=[^аеиоуыэюяйь]$)", "", w)
+
+
+def _same_word(said, name):
+    """`said` is a form of `name`. Not by the first four letters (2026-12-13: the ear wrote «столько нареек» for the
+    canaries, «столько» was taken for the area «стол» and the robot went to the table)."""
+    return len(said) >= 3 and _base(said) == _base(name)
+
+
 def room(said):
     """A room as said («зал», «в зале», «на кухне») -> (its name, its rectangles) or (None, None)."""
     zones = {k.lower(): v for k, v in (conf().get("zones") or {}).items() if not k.startswith("_")}
     names = {k.lower(): v.lower() for k, v in (conf().get("names") or {}).items() if not k.startswith("_")}
     for w in re.findall(r"\w+", (said or "").lower()):
         for n in list(zones) + list(names):
-            # a word starting like the name: «зале» / «зал», «кухне» / «кухня» (a 3-letter name is
-            # compared by 3: «зале»[:4] is not «зал»)
-            k = min(4, len(n))
-            if len(w) >= 3 and w[:k] == n[:k]:
+            if _same_word(w, n):
                 k = names.get(n, n)
                 if k in zones:
                     return k, zones[k]
@@ -223,13 +242,43 @@ def align():
 
 
 def _stem_hit(words, name):
-    """Every word of the name said, by its start: «зале» / «зал», «комнату Маши» / «комната Маши» (not any
+    """Every word of the name said, in any case: «зале» / «зал», «комнату Маши» / «комната Маши» (not any
     «комнату» alone)."""
-    def hit(n):
-        k = min(4, len(n))
-        return any(len(w) >= 3 and w[:k] == n[:k] for w in words)
     parts = re.findall(r"\w+", name.lower())
-    return bool(parts) and all(hit(n) for n in parts)
+    return bool(parts) and all(any(_same_word(w, n) for w in words) for n in parts)
+
+
+def _names():
+    """Every name a person may say: the page's places and areas, the plan's rooms."""
+    pg = page()
+    out = [x["name"] for x in (pg.get("places") or []) + (pg.get("areas") or []) + ((home() or {}).get("rooms") or [])]
+    return list(dict.fromkeys(out))
+
+
+def _misheard(text):
+    """The one long name the ear broke: «столько нареек» -> «канарейки». The letters of the phrase without its
+    spaces against the name without its ending: one wrong letter in seven, two in eight. Short names are not
+    guessed, nor a phrase near two of them. -> a name or ""."""
+    words = re.findall(r"\w+", (text or "").lower().replace("ё", "е"))
+    letters = "".join(words)
+    hits = []
+    for name in _names():
+        n = ENDING.sub("", name.lower().replace("ё", "е"))
+        if len(n) < 7 or not n.isalpha() or _stem_hit(words, name):     # said right: targets() had its reasons
+            continue
+        row = [0] * (len(letters) + 1)          # edit distance to the nearest piece of the phrase
+        for i, a in enumerate(n, 1):
+            prev, row[0] = row[0], i
+            for j, b in enumerate(letters, 1):
+                prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (a != b))
+        if min(row) <= len(n) // 4:
+            hits.append(name)
+    return hits[0] if len(hits) == 1 else ""
+
+
+def _unknown(where):
+    known = ", ".join(dict.fromkeys(_names() + [k for k in (conf().get("zones") or {}) if not k.startswith("_")]))
+    return f"Не знаю, где у пылесоса «{where}»." + (f" Знаю: {known}." if known else " Могу убрать всю квартиру.")
 
 
 def targets(where):
@@ -256,13 +305,14 @@ def targets(where):
         return [{"kind": "place", "name": p["name"], "room": p.get("room") or "", "x": p["x"], "y": p["y"],
                  "r": float(p.get("r") or 0.5)}]
     if any(w in ("вокруг", "около", "возле", "рядом") for w in words):
-        # «вокруг стола» with no table marked: not the whole room round it - said back instead
-        return []
+        # «возле канареек»: an area of its own name drawn there; with none marked not the whole room round it -
+        # said back instead
+        own = {r["name"].lower() for r in h.get("rooms") or []}
+        spaces = [a for a in spaces if a["kind"] == "area" and a["name"].lower() not in own]
 
     def said_at(name):
         n = re.findall(r"\w+", name.lower())[0]
-        k = min(4, len(n))
-        return min((i for i, w in enumerate(words) if len(w) >= 3 and w[:k] == n[:k]), default=len(words))
+        return min((i for i, w in enumerate(words) if _same_word(w, n)), default=len(words))
     return [{"kind": sp["kind"], "name": sp["name"], "poly": sp["poly"]} for sp in sorted(spaces, key=lambda a: said_at(a["name"]))]
 
 
@@ -663,8 +713,7 @@ def _after_map(where):
     when the map is in - not refused (2026-12-11: «пропылесось ковер» 4 s before the map loaded got «через пару минут
     можно» and was lost). The zones are planned then, on the loaded map; any command meanwhile drops it."""
     if where and not targets(where) and not room(where)[1]:
-        known = ", ".join(k for k in (conf().get("zones") or {}) if not k.startswith("_"))
-        return f"Не знаю, где у пылесоса «{where}»." + (f" Знаю: {known}." if known else "")
+        return _unknown(where)
     vacrescue.cancel()
     asked = time.time()
 
@@ -714,9 +763,7 @@ def act(action, where=""):
                     return _from_dock(st, what, go)
                 name, rects = room(where)
                 if not rects:
-                    known = ", ".join(k for k in (conf().get("zones") or {}) if not k.startswith("_"))
-                    return (f"Не знаю, где у пылесоса «{where}». " +
-                            (f"Знаю: {known}." if known else "На плане такой комнаты или места нет, могу убрать всю квартиру."))
+                    return _unknown(where)
                 if st == "cleaning":
                     return "Пылесос уже убирает. Сначала останови его."
                 body = _zone_body(rects)
@@ -789,14 +836,18 @@ def parse(text):
 
 def where_from(query, text):
     """What to clean, from the router's query and the phrase: whichever names more places / rooms of the plan
-    (the router may drop some); else a word after «в / на» (an unknown room is said back, never the whole flat);
-    else nothing - all of it."""
+    (the router may drop some); else a name the ear broke; else a word after «в / на» (an unknown room is said
+    back, never the whole flat); else nothing - all of it."""
     q = (query or "").strip()
     best, n = "", 0
     for cand in (q, text):
         k = len(targets(cand)) if cand else 0
         if k > n:
             best, n = cand, k
+    if not best:
+        best = _misheard(text)
+        if best:
+            log(f"vacuum: «{text}» taken as {best}")
     return best or q or room_said(text)
 
 
