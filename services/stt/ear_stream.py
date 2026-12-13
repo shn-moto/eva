@@ -476,13 +476,17 @@ class Ear:
             st["aec_out"] += en_out
             st["play_n"] += 1
         st["clip"] += int(np.count_nonzero(np.abs(e) >= 1.0))
+        # the phrase itself keeps its peaks: MIC_GAIN took a loud voice over full scale and the clip cut it
+        # before STT (104 of 1173 minutes of 2026-12-10..13), though hear.py scales every phrase by its own peak
+        full = e
         e3 = e = np.clip(e, -1.0, 1.0)
+        full_lin = lin
         lin = np.clip(lin, -1.0, 1.0) if lin is not None else None
         # while music plays (and not her voice) the cut and the STT take the linear canceller's mic:
         # AEC3 erases the room under a song (Linear's docstring). Her own voice stays with AEC3 -
         # linear subtraction leaves too much of it, and that echo is what the windows guard against.
         if music and not her_now and lin is not None:
-            e = lin
+            e, full = lin, full_lin
             st["lin"] += 1
         p = self.vad(e)
         # the 7 raw mics too, as they came (int16): the user listens to them himself - the mono mix
@@ -521,7 +525,7 @@ class Ear:
         st["play"] += now < self.playing_until
         raw_f = raw.astype(np.float32) / 32768.0
         if not self.speaking:
-            self.pre.append((e, her_now, en_in, en_out, raw_f))
+            self.pre.append((full, her_now, en_in, en_out, raw_f))
             if p > START_P:
                 self.speaking, self.silence = True, 0.0
                 self.call_checked, self.call = False, False
@@ -536,7 +540,7 @@ class Ear:
                 if not play_now:
                     self.ui("on")
         else:
-            self.seg.append(e)
+            self.seg.append(full)
             self.seg_ref.append((her_now, en_in, en_out))
             self.seg_raw.append(raw_f)
             self.silence = self.silence + CHUNK / SR if p < END_P else 0.0

@@ -1,6 +1,17 @@
-"""GigaAM v3 RNNT: the encoder on the GPU, the prediction network + joint in numpy on the CPU.
+"""GigaAM RNNT (v4, v3 before 2026-12-13): the encoder on the GPU, the prediction network + joint in numpy
+on the CPU.
 
-Measured 2026-12-05 on 41 phrases of the day (median 3 s) and on docs/stt-test (47 phrases with truth):
+v4 in place of v3 (2026-12-13, «пропылесось у канареек» had come out «столько нареек»). 150 phrases with
+the truth checked by the user's ear, names mended as the ear does: 116 -> 81 wrong words of 797, whole
+phrases right 95 -> 113. Encoder fp16 35 ms, +0.86 GB VRAM (v3 fp32 ~1.3). What differs from v3:
+- tokens are word pieces, not letters: every letter of a piece gets the piece's time;
+- they come ~0.12 s later than v3's letters did (798 words compared): LATE takes it back, the
+  callers' margins (in_words, the cuts, NAME_PAD) were measured on v3;
+- EDGE s of silence on both sides: her name alone in a short head is read in 141 of 152, without it 135;
+- it writes «да» / «okay» out of noise where v3 was silent: a text with a mean token probability
+  under MIN_CONF is no text. On 498 home clips 96 -> 18 such words, not one word lost on the checked phrases.
+
+v3, measured 2026-12-05 on 41 phrases of the day (median 3 s) and on docs/stt-test (47 phrases with truth):
   sherpa-onnx CPU, int8 encoder (what ran)    ~330 ms    WER 17.1 %
   sherpa-onnx CUDA, int8 encoder              1480 ms    (the quantized ops bounce between CPU and GPU)
   sherpa-onnx CUDA / CPU, fp32 encoder         248 ms    WER 17.5 % (its own overhead, not the model)
@@ -21,6 +32,7 @@ decode_stream(s), result.text / tokens / timestamps), so the call sites do not c
 failure (no device, out of memory while photolib indexes) decodes that call on the CPU recognizer
 instead - the ear never goes deaf for the GPU.
 """
+import os
 import time
 
 import numpy as np
@@ -39,6 +51,9 @@ MAX_SYMBOLS = 10        # per encoder frame, as GigaAM's RNNTGreedyDecoding
 PAD_FRAMES = 1500       # 15 s of features: every phrase up to that runs in one shape (24 ms; 2000 = 35 ms)
 PAD_STEP = 500          # longer ones: whole 5 s steps
 PAD_VALUE = float(np.log(1e-9))
+EDGE = 0.3              # v4: silence round the phrase, s
+LATE = 0.12             # v4: its pieces are emitted this much later than v3's letters, s
+MIN_CONF = float(os.environ.get("STT_MIN_CONF", "0.4"))     # v4: the mean token probability under which it is noise
 
 
 def _mel_fbank():
@@ -103,14 +118,21 @@ class Model:
         o = ort.SessionOptions()
         o.log_severity_level = 3
         # kSameAsRequested: the arena does not double itself - the card is shared with photolib and the router
-        cuda = ("CUDAExecutionProvider", {"device_id": device_id, "arena_extend_strategy": "kSameAsRequested"})
+        # HEURISTIC: with the DEFAULT convolution algorithm v4 takes 358 ms instead of 35 (2026-12-13)
+        cuda = ("CUDAExecutionProvider", {"device_id": device_id, "arena_extend_strategy": "kSameAsRequested",
+                                          "cudnn_conv_algo_search": "HEURISTIC"})
         self.enc = ort.InferenceSession(f"{model_dir}/{encoder}", o, providers=[cuda, "CPUExecutionProvider"])
         if self.enc.get_providers()[0] != "CUDAExecutionProvider":
             raise RuntimeError(f"no CUDA for the encoder: {self.enc.get_providers()}")
         h = np.load(f"{model_dir}/{head}")
         self.embed, self.blank = h["embed"], int(h["blank"])
         self.w_ih, self.w_hh, self.b = h["w_ih"], h["w_hh"], h["b"]
-        self.enc_w, self.enc_b = h["enc_w"], h["enc_b"]
+        # v4's encoder file ends with the joint's projection, for both of its heads (e2e, raw): "head" = which
+        self.v4 = "head" in h
+        if self.v4:
+            self.head = int(h["head"])
+        else:
+            self.enc_w, self.enc_b = h["enc_w"], h["enc_b"]
         self.pred_w, self.pred_b = h["pred_w"], h["pred_b"]
         self.out_w, self.out_b = h["out_w"], h["out_b"]
         self.vocab = [str(v) for v in h["vocab"]]
@@ -124,40 +146,65 @@ class Model:
         h = _sigmoid(o) * np.tanh(c)
         return self.pred_w @ h + self.pred_b, h, c
 
-    def decode(self, audio):
-        x = features(audio)
+    def encode(self, x):
+        """Features -> the joint's projection of every encoder frame, (frames, 320)."""
         n = x.shape[1]
         size = PAD_FRAMES if n <= PAD_FRAMES else -(-n // PAD_STEP) * PAD_STEP
         x = np.pad(x, ((0, 0), (0, size - n)), constant_values=PAD_VALUE)[None]
-        enc, enc_len = self.enc.run(None, {"audio_signal": x, "length": np.array([n], np.int64)})
-        proj = enc[0, :, :int(enc_len[0])].T @ self.enc_w.T + self.enc_b           # (frames, 320)
+        feed = {"audio_signal": x, "length": np.array([n], np.int64)}
+        if self.v4:
+            enc_len, proj = self.enc.run(["encoded_len", "head_outputs"], feed)
+            return proj[self.head, 0, :int(enc_len[0])]
+        enc, enc_len = self.enc.run(None, feed)
+        return enc[0, :, :int(enc_len[0])].T @ self.enc_w.T + self.enc_b
+
+    def decode(self, audio):
+        edge = EDGE if self.v4 else 0.0
+        if edge:
+            z = np.zeros(int(edge * SR), np.float32)
+            audio = np.concatenate([z, np.asarray(audio, np.float32), z])
+        proj = self.encode(features(audio))
         h = c = np.zeros(self.hidden, np.float32)
         p, h, c = self._step(self.blank, h, c)          # blank's embedding is zero: GigaAM starts with zeros
-        tokens, times = [], []
+        tokens, times, logp = [], [], []
         for t in range(proj.shape[0]):
             for _ in range(MAX_SYMBOLS):
-                y = int(np.argmax(self.out_w @ np.maximum(proj[t] + p, 0.0) + self.out_b))
+                z = self.out_w @ np.maximum(proj[t] + p, 0.0) + self.out_b
+                y = int(np.argmax(z))
                 if y == self.blank:
                     break
                 tokens.append(y)
-                times.append(round(t * FRAME_S, 2))
+                times.append(round(max(0.0, t * FRAME_S - (edge + LATE if edge else 0.0)), 2))
+                logp.append(-float(np.log(np.exp(z - z[y]).sum())))
                 p, h, c = self._step(y, h, c)
-        letters = [self.vocab[i] for i in tokens]
-        return Result("".join(letters).strip(), letters, times)
+        letters, at = [], []
+        for y, t in zip(tokens, times):
+            for ch in self.vocab[y].replace("\u2581", " "):       # a piece of v4 opens a word with U+2581
+                letters.append(ch)
+                at.append(t)
+        while letters and letters[0] == " ":                      # v4 opens the phrase with one
+            letters, at = letters[1:], at[1:]
+        text = "".join(letters).strip()
+        conf = float(np.exp(np.mean(logp))) if logp else 0.0
+        if self.v4 and text and conf < MIN_CONF:
+            log(f"unsure ({conf:.2f}), taken as noise: {text!r}")
+            return Result()
+        return Result(text, letters, at)
 
 
 class Recognizer:
     """GPU first; a failed call goes to the CPU recognizer (made on the first failure, kept)."""
 
-    def __init__(self, model_dir, make_cpu, encoder="encoder.fp32.onnx"):
+    def __init__(self, model_dir, make_cpu):
         self.make_cpu = make_cpu
         self.cpu = None
         self.gpu = None
         self.last_err = 0.0
         try:
+            encoder = next(e for e in ("encoder.fp16.onnx", "encoder.fp32.onnx") if os.path.exists(f"{model_dir}/{e}"))
             self.gpu = Model(model_dir, encoder)
             self.gpu.decode(np.zeros(SR, np.float32))   # load the kernels and plan the shape now, not on a phrase
-            log(f"GigaAM encoder on the GPU ({encoder})")
+            log(f"GigaAM encoder on the GPU ({model_dir}/{encoder})")
         except Exception as e:
             log(f"GPU encoder unavailable, CPU only: {e}")
             self.gpu = None

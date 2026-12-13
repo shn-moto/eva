@@ -40,7 +40,7 @@ that spends money (paid APIs beyond a normal test), and flashing / rebooting the
 | part | source | runs as | deploy |
 |---|---|---|---|
 | brain (dialog, chat, skills, LLM, TTS, listeners) | `app/` (`brain.Dockerfile`) | `eva-brain` on the hub, host net, :8081 | `deploy/linux.sh brain` |
-| ear + STT + voices + places | `services/stt` (`hear.py`, `ear_stream.py`, `voices.py`; GigaAM encoder on the GPU: `giga_gpu.py`) | `newalisa-stt` :8901, raw mic stream :8912 | `deploy/linux.sh stt` |
+| ear + STT + voices + places | `services/stt` (`hear.py`, `ear_stream.py`, `voices.py`; GigaAM v4 encoder on the GPU, v3 on the CPU as the fallback: `giga_gpu.py`) | `newalisa-stt` :8901, raw mic stream :8912 | `deploy/linux.sh stt` |
 | sound events + speech emotion (PANNs, GigaAM-Emo) | `services/voice-events` | `eva-voice-events` :8911 | `deploy/linux.sh voice-events` |
 | admin page (journal, voices, places, calendar, listeners) | `services/admin` | `eva-admin` :8908 | `deploy/linux.sh admin` |
 | eyes: cameras, motion, faces (YuNet CPU, named by photolib `/search/face`), `eye_events`/`eye_faces` | `services/eyes` (cameras: `~/eva-data/eyes/eyes.json`, admin «Глаза»; a Xiaomi camera's own controls - turn, sleep, night, light - by local miIO: `miio_cam.py`, tokens in `~/eva-data/eyes/xiaomi-devices.json`) | `eva-eyes` :8913 | `deploy/linux.sh eyes` |

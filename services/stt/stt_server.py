@@ -38,6 +38,7 @@ THREADS = int(os.environ.get("STT_THREADS", "8"))
 ENGINE = os.environ.get("STT_ENGINE", "whisper")
 GIGA_DIR = os.environ.get("GIGAAM_DIR", "/models/gigaam")
 DEVICE = os.environ.get("STT_DEVICE", "cpu")
+GPU_DIR = os.environ.get("GIGAAM_GPU_DIR", GIGA_DIR)     # the GPU's model (v4); GIGA_DIR keeps v3 for the CPU fallback
 
 app = FastAPI()
 model = None
@@ -63,15 +64,15 @@ def _sherpa_rnnt():
 
 def get_recognizer():
     """GigaAM, Russian: CTC or RNNT by STT_ENGINE. RNNT with STT_DEVICE=cuda: the encoder on the GPU
-    (giga_gpu.py: ~40 ms a phrase instead of ~330, GigaAM's own front end - WER 15.4 vs 17.1 % on
-    docs/stt-test, 2026-12-05), sherpa-onnx int8 on the CPU when the GPU fails."""
+    (giga_gpu.py: GigaAM v4 since 2026-12-13, ~50 ms a phrase), sherpa-onnx v3 int8 on the CPU (~330 ms)
+    when the GPU fails."""
     global _rec
     if _rec is None:
         import sherpa_onnx
         if ENGINE == "gigaam-rnnt":
             if DEVICE == "cuda":
                 import giga_gpu
-                _rec = giga_gpu.Recognizer(GIGA_DIR, _sherpa_rnnt)
+                _rec = giga_gpu.Recognizer(GPU_DIR, _sherpa_rnnt)
             else:
                 _rec = _sherpa_rnnt()
             return _rec
