@@ -151,6 +151,13 @@ label.tog { display: inline-flex; align-items: center; gap: 6px; color: var(--mu
 .bx-legend .m { background: #6ea8fe; } .bx-legend .h { background: #f0a04b; } .bx-legend .p { background: #3fb950; }
 .bx-ph .bxr { cursor: pointer; padding: 3px 6px; border-radius: 4px; }
 .bx-ph .bxr:hover { background: var(--line); }
+#ph-body { display: grid; grid-template-columns: 240px 1fr; min-height: 0; flex: 1; }
+#ph-body > div { min-height: 0; overflow: auto; padding: 10px 14px; }
+#ph-body > div + div { border-left: 1px solid var(--line); }
+#ph-list .li { cursor: pointer; padding: 5px 8px; border-radius: 6px; }
+#ph-list .li:hover, #ph-list .li.on { background: var(--line); }
+#ph-list .li small { display: block; color: var(--mute); font-family: var(--mono); }
+#ph-edit textarea { min-height: 52vh; line-height: 1.5; }
 #ls-body { display: grid; grid-template-columns: 240px 1fr; min-height: 0; flex: 1; }
 #ls-body > div { min-height: 0; overflow: auto; padding: 10px 14px; }
 #ls-body > div + div { border-left: 1px solid var(--line); }
@@ -461,6 +468,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
   <nav class="tools">
     <button id="cal-open" class="btn" title="Что Ева сделает по времени: напоминания, музыка, будильники, поручения">Календарь</button>
     <button id="ls-open" class="btn" title="Правила на каждую услышанную фразу">Слушатели</button>
+    <button id="ph-open" class="btn" title="Наборы готовых фраз: {имя} в тексте сценария или слушателя — случайная из набора">Фразы</button>
     <button id="ey-open" class="btn" title="Камеры: движение, лица, кто это — и журнал, сценарии">Глаза</button>
     <button id="cm-open" class="btn" title="Короткие команды Телеграма: @1 текст, @Имя? — без платного API; @# текст — умный ответ, даже когда он выключен">Команды</button>
     <button id="sp-open" class="btn" title="Дополнительные динамики: где Ева может сказать вслух">Динамики</button>
@@ -582,6 +590,14 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <div class="bar"><span class="title" id="wn-title">Wi-Fi датчика</span><span style="flex:1"></span>
       <button class="btn" id="wn-close">Закрыть</button></div>
     <div id="wn-body" style="overflow:auto;padding:14px"></div>
+  </div>
+</div>
+<div id="ph" class="modal" hidden>
+  <div class="rs-box" style="width:min(1100px,100%)">
+    <div class="bar"><span class="title">Фразы</span><span class="sub">{имя} в тексте сценария или слушателя — случайная фраза набора, без Claude</span>
+      <span style="flex:1"></span><span class="help" style="margin-right:8px">всё сохраняется сразу</span><button class="btn" id="ph-new">Новый набор</button>
+      <button class="btn" id="ph-close">Закрыть</button></div>
+    <div id="ph-body"><div id="ph-list"></div><div id="ph-edit"></div></div>
   </div>
 </div>
 <div id="cm" class="modal" hidden>
@@ -1538,7 +1554,7 @@ function lsRender() {
     <label class="tog full" style="padding-left:130px" title="Голоса из фильма и песни — тоже голоса: без этой галочки слушатель реагирует и на них"><input type="checkbox" data-k="media_quiet"${x.media_quiet === false ? "" : " checked"}> молчит, пока играет музыка или фильм</label>
     <span>Вопрос модели</span><textarea data-k="prompt" placeholder="необязательно: вопрос да/нет локальной модели, например «Человек злится или ругается?»">${esc(x.prompt || "")}</textarea>
     <span>Действие</span><select data-k="action">${opts(LACT, x.action || "say")}</select>
-    <span>Текст</span><textarea data-k="text" placeholder="что сказать / написать / поручить; подстановки {phrase} {who} {children}">${esc(x.text || "")}</textarea>
+    <span>Текст</span><textarea data-k="text" title="{имя набора} — случайная фраза из раздела «Фразы»" placeholder="что сказать / написать / поручить; подстановки {phrase} {who} {children}, {имя набора фраз}">${esc(x.text || "")}</textarea>
     <span class="sy">Где сказать</span><select class="sy" data-k="speaker">${spkOpts(x.speaker)}</select>
     <span class="mu">Трек</span><span class="mu"><button class="btn" id="ls-find">Найти трек</button> <button class="btn" id="ls-media">Файлы на хабе</button>
       <label class="btn" style="cursor:pointer">Загрузить mp3<input type="file" id="ls-up" accept="audio/*" hidden></label> <span class="help" id="ls-track"></span>
@@ -2296,7 +2312,7 @@ function ewEdit() {
     <span class="full help">«Узнан человек» — раз за событие. «Незнакомое лицо» — photolib не узнал лицо N раз за одно событие и никого в нём не узнал.
       «Тихо» — после движения его не было N минут (один раз, до следующего движения).</span>
     <span>Действие</span><select data-k="action">${opts(LACT, x.action || "telegram")}</select>
-    <span>Текст</span><textarea data-k="text" placeholder="что сказать / написать / поручить; подстановки {camera} {who} {time}">${esc(x.text || "")}</textarea>
+    <span>Текст</span><textarea data-k="text" placeholder="что сказать / написать / поручить; подстановки {camera} {who} {time}, {имя набора фраз}">${esc(x.text || "")}</textarea>
     <span class="w-sy">Где сказать</span><select class="w-sy" data-k="speaker">${spkOpts(x.speaker)}</select>
     <span class="w-mu">Трек</span><span class="w-mu"><button class="btn" id="ew-find">Найти трек</button> <span class="help" id="ew-track">${
       x.track && x.trackUrl === (x.text || "").trim() ? "выбран: " + esc(x.track) : "слова для поиска или ссылка"}</span><div id="ew-hits"></div></span>
@@ -2306,6 +2322,7 @@ function ewEdit() {
     <span></span><span><label class="tog" title="У каждого свой отсчёт паузы: поздоровались с одним — с другим всё равно поздороваемся"><input type="checkbox" data-k="per_person"${x.per_person ? " checked" : ""}> для каждого человека отдельно</label>
       <label class="tog" title="Не чаще раза в календарный день (вместе с паузой)"><input type="checkbox" data-k="daily"${x.daily ? " checked" : ""}> раз в день</label></span>
     <span class="full help">Для «движения» пауза — как часто срабатывать, пока движение идёт (событие «ещё движется» приходит раз в 10 с).
+      {имя набора} в тексте — случайная фраза из раздела «Фразы».
       «Команда Еве» получает камеру и время; кадр она может посмотреть сама. «Сказать», «Телеграм», «музыка» — без Claude.</span>
   </div><div class="lg">${lg ? "Последние срабатывания:" + lg : "Срабатываний за 14 дней нет."}</div>`;
   document.querySelectorAll("#ew-edit .lgrow").forEach(e => e.onclick = () => $("#ewd-" + e.dataset.n).classList.toggle("open"));
@@ -3012,6 +3029,64 @@ function cmSave(msg, row) {                // row: the one changed - a new one n
   });
   return CM.chain;
 }
+// ---- «Фразы» (admin.py /api/phrases -> app/core/phrases.py) ----
+const PH = { items: [], rev: "0", cur: 0 };
+function phList() {
+  $("#ph-list").innerHTML = PH.items.map((s, i) => `<div class="li${i === PH.cur ? " on" : ""}" data-i="${i}">${esc(s.name || s.id || "новый набор")}
+      <small>${s.id ? `{${esc(s.id)}} · ${s.phrases.length}` : "не сохранён"}</small></div>`).join("") || '<div class="help">Наборов нет — «Новый набор».</div>';
+  document.querySelectorAll("#ph-list .li").forEach(e => e.onclick = () => { PH.cur = +e.dataset.i; phRender(); });
+}
+function phInfo() {
+  const s = PH.items[PH.cur];
+  if (s && $("#ph-info")) $("#ph-info").textContent = `Фраз: ${s.phrases.length}. ` + (!s.saved ? "Набор сохранится, когда у него будет имя в скобках."
+    : (s.used || []).length ? "Где используется: " + s.used.join(", ") + "." : `Пока нигде не используется: впиши {${s.id}} в текст сценария или слушателя.`);
+}
+function phRender() {
+  phList();
+  const s = PH.items[PH.cur];
+  if (!s) { $("#ph-edit").innerHTML = ""; return; }
+  $("#ph-edit").innerHTML = `<div class="form">
+    <span>Название</span><input data-k="name" value="${esc(s.name || "")}" placeholder="Ночные походы на кухню">
+    <span>Имя в скобках</span><input data-k="id" value="${esc(s.id || "")}" placeholder="night_kitchen" style="font-family:var(--mono)">
+    <span class="full help">Одна строка — одна фраза. Недавно сказанные не повторяются. Можно вставлять подстановки сценария ({who}, {time})
+      и интонацию для голосов ElevenLabs (Максим): [sighs], [sarcastic], [laughs], [whispers].</span>
+    <textarea class="full" data-k="phrases" spellcheck="true">${esc(s.phrases.join("\n"))}</textarea>
+    <span class="full help" id="ph-info"></span>
+    <span class="full"><button class="btn" id="ph-del" style="color:var(--danger)">Удалить набор</button></span></div>`;
+  phInfo();
+  document.querySelectorAll("#ph-edit [data-k]").forEach(e => e.onchange = () => {
+    const k = e.dataset.k;
+    if (k === "id" && s.saved && !e.value.trim()) { e.value = s.id; return; }      // an empty name would drop the set from the file
+    if (k === "id" && s.saved && (s.used || []).length && !confirm(`{${s.id}} стоит в тексте: ${s.used.join(", ")}. Там имя придётся поменять самому. Переименовать?`)) { e.value = s.id; return; }
+    s[k] = k === "phrases" ? e.value.split("\n").map(p => p.trim()).filter(Boolean) : k === "id" ? e.value.trim().replace(/^\{|\}$/g, "") : e.value.trim();
+    if (k === "id") e.value = s.id;
+    phList(); phInfo(); phSave();
+  });
+  $("#ph-del").onclick = () => {
+    if (!confirm(`Удалить набор «${s.name || s.id}» (фраз: ${s.phrases.length})?` + ((s.used || []).length ? ` Он используется: ${s.used.join(", ")}.` : ""))) return;
+    PH.items.splice(PH.items.indexOf(s), 1); PH.cur = 0; phRender(); if (s.saved) phSave("Набор удалён");
+  };
+}
+function phSave(msg) {                       // each change at once, one after another; a set with no name in braces yet waits
+  PH.chain = (PH.chain || Promise.resolve()).then(async () => {
+    const send = PH.items.filter(s => s.id);
+    try {
+      const r = await api("/api/phrases", { rev: PH.rev, sets: send.map(({ id, name, phrases }) => ({ id, name, phrases })) });
+      PH.rev = r.rev;
+      send.forEach(s => { s.saved = true; s.used = (r.sets.find(x => x.id === s.id) || {}).used; });
+      phList(); phInfo();
+      toast(msg || "Сохранено");
+    } catch (e) { toast("Не сохранилось: " + e.message); }
+  });
+  return PH.chain;
+}
+$("#ph-open").onclick = async () => {
+  $("#ph").hidden = false;
+  try { const r = await api("/api/phrases"); PH.rev = r.rev; PH.items = r.sets.map(s => ({ ...s, saved: true })); PH.cur = Math.min(PH.cur, Math.max(0, PH.items.length - 1)); phRender(); }
+  catch (e) { toast(e.message); }
+};
+$("#ph-close").onclick = () => { $("#ph").hidden = true; };
+$("#ph-new").onclick = () => { PH.items.push({ id: "", name: "", phrases: [] }); PH.cur = PH.items.length - 1; phRender(); document.querySelector('#ph-edit [data-k="name"]').focus(); };
 // ---- «Динамики» (admin.py /api/outputs -> app/core/speakers.py) ----
 const SP = { main: "Станция", items: [], live: {}, timer: 0 };
 async function spLoad() {

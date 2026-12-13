@@ -43,7 +43,8 @@ costs nothing:
                  "per_person": a run of one voice (its own pause), not of everybody heard.}
 
 {phrase}, {who}, {children} in "text" are filled in; an emotion listener also has
-{emotion}, {count}, {total}, {minutes} ({phrase} - the phrases of the run).
+{emotion}, {count}, {total}, {minutes} ({phrase} - the phrases of the run). Any other {name} is a set
+of ready phrases (core/phrases.py): a random one of it.
 """
 import collections
 import json
@@ -54,7 +55,7 @@ import threading
 import time
 import urllib.request
 
-from core import fired, profile, router
+from core import fired, phrases, profile, router
 from core.util import log
 
 FILE = os.environ.get("EVA_LISTENERS", "/var/lib/eva/listeners.json")
@@ -270,7 +271,11 @@ def _act(x, ts, text, name, kids, extra=None, why=None, kind="listener", context
     pre = tag(ref)
     ru = KINDS[kind]
     who = name or "неизвестный голос"
-    msg = (x.get("text") or "").replace("{phrase}", text).replace("{who}", who) \
+    # first the set's phrase, then the placeholders: a phrase may hold {who} itself, and what was heard never
+    # names a set
+    msg, missing = phrases.fill(x.get("text"), {"phrase", "who", "children", *(extra or {})})
+    picked = msg != (x.get("text") or "")
+    msg = msg.replace("{phrase}", text).replace("{who}", who) \
         .replace("{children}", ", ".join(kids))
     for k, v in (extra or {}).items():
         msg = msg.replace("{" + k + "}", str(v))
@@ -284,11 +289,21 @@ def _act(x, ts, text, name, kids, extra=None, why=None, kind="listener", context
     # shows it): «давайте жить дружно» fired three times and nothing said the song never played
     # (2026-11-27). Music reports from the player, when the sound starts or the track fails.
     status = lambda ok, what: log(f"{pre}: {'ok' if ok else 'error'}: {what}")
+    if missing and action != "log":
+        # «{night_kitchen}» read aloud letter by letter is worse than silence
+        status(False, "no phrases for " + ", ".join("{" + m + "}" for m in missing) + " (admin «Фразы»)")
+        return
     if action == "say" and msg:
         import dialog
         dialog.VOICE.say(msg, to=x.get("speaker"))     # a room or «все» (core/speakers.py)
-        dialog.history.append({"role": "assistant", "content": f"[{ru} «{x.get('name')}»: "
-                                                               f"{'услышала ' if kind == 'listener' else ''}"
+        head = f"[{ru} «{x.get('name')}»: "
+        # a set's phrases come every few minutes the whole evening: with no talk between them the last one is
+        # enough, dozens would push the real talk out of the history (and each is paid in the cache)
+        if picked and dialog.history and dialog.history[-1].get("role") == "assistant" \
+                and str(dialog.history[-1].get("content")).startswith(head):
+            dialog.history.pop()
+        dialog.history.append({"role": "assistant", "content": head
+                                                               + f"{'услышала ' if kind == 'listener' else ''}"
                                                                f"{heard} ({who})] {msg}"})
         dialog.state["last_spoke"] = time.time()
         dialog.save_history()

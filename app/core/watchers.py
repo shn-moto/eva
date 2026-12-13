@@ -26,7 +26,8 @@ A scenario:
      "alone": true       - "person" only when the frame had that one face: two greetings one after another
                            for two people were too much (the user, 2026-12-02)}
 
-{camera} (its name), {who}, {time} in "text" are filled in. Every firing ends in a line
+{camera} (its name), {who}, {time} in "text" are filled in, any other {name} is a random phrase of that
+set (core/phrases.py). Every firing ends in a line
 "watcher <id>: ok: ..." / "error: ..." (eva_log) - the admin page shows them.
 """
 import json

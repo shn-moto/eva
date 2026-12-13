@@ -2009,6 +2009,52 @@ async def commands_post(request: Request):
     return commands_get()
 
 
+# ---- «Фразы»: sets of ready phrases, {id} in a scenario's / a listener's text (app/core/phrases.py reads /brain/phrases.json) ----
+PHR = os.path.join(BRAIN, "phrases.json")
+PHR_TAKEN = {"phrase", "who", "children", "camera", "time", "emotion", "count", "total", "minutes"}     # the rules' own placeholders
+
+
+def _phr_rev():
+    try:
+        return str(os.stat(PHR).st_mtime_ns)
+    except OSError:
+        return "0"
+
+
+@app.get("/api/phrases")
+def phrases_get():
+    """`used`: which rules have the set in their text."""
+    rules = [("сценарий камеры", x) for x in _jload(os.path.join(BRAIN, "watchers.json"), {}).get("watchers", [])] \
+        + [("слушатель", x) for x in _jload(os.path.join(BRAIN, "listeners.json"), {}).get("listeners", [])]
+    out = []
+    for s in _jload(PHR, {}).get("sets", []):
+        out.append(dict(s, used=[f"{k} «{x.get('name') or x.get('id')}»" for k, x in rules
+                                 if "{" + s["id"] + "}" in (x.get("text") or "")]))
+    return {"rev": _phr_rev(), "sets": out}
+
+
+@app.post("/api/phrases")
+async def phrases_post(request: Request):
+    b = await request.json()
+    items = b.get("sets")
+    if not isinstance(items, list):
+        raise HTTPException(400, "sets: []")
+    if b.get("rev") != _phr_rev():
+        raise HTTPException(409, "фразы уже изменены в другом окне — открой раздел заново")
+    out, ids = [], set()
+    for s in items:
+        sid, name = str(s.get("id") or "").strip().strip("{}"), str(s.get("name") or "").strip()[:80]
+        if not re.fullmatch(r"[\w-]{2,40}", sid) or sid in PHR_TAKEN:
+            raise HTTPException(400, f"«{name or sid}»: имя в скобках — буквы, цифры, _ и -, без пробелов; не {', '.join(sorted(PHR_TAKEN))}")
+        if sid in ids:
+            raise HTTPException(400, f"{{{sid}}} уже есть")
+        ids.add(sid)
+        ph = [str(p).strip()[:500] for p in s.get("phrases") or []]
+        out.append({"id": sid, "name": name, "phrases": list(dict.fromkeys(p for p in ph if p))[:500]})
+    _jsave(PHR, {"sets": out})
+    return phrases_get()
+
+
 # ---- «Имаджинариум»: the board game's eyes (app/core/imaginarium.py reads /brain/imaginarium.json before each move) ----
 IMG = os.path.join(BRAIN, "imaginarium.json")
 
