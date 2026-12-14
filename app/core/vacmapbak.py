@@ -19,9 +19,12 @@ stays. Eva never deletes or edits an approved copy.
   в голове»), the reference fit is pinned on the page (vacuum.fit_now no longer replaces it);
 - a start from the dock checks in_head() first and puts the reference back if it is not (vacuum.act);
 - relocate_failed at the dock: the same, and the start is sent again once; zone_failed: the zone sent again from the
-  dock up to vacuum.zone_retries times once the reference is back (core/vacrescue.py verify_start).
+  dock up to vacuum.zone_retries times once the reference is back (core/vacrescue.py verify_start);
+- the right map and a wrong place on it: start_off() compares the dock's place it writes as it leaves the dock with
+  the reference's; off - home, the reference again, the start again (core/vacrescue.py verify_start).
 """
 import json
+import math
 import re
 import time
 
@@ -83,6 +86,41 @@ grep -aq ' load 1' /run/shm/SLAM_fprintf.log || {{ echo no; exit 0; }}
 grep -aqE ' (resume|relocate|reset)' /run/shm/SLAM_fprintf.log && {{ echo no; exit 0; }}; echo yes""", timeout=15)
     out = (out or "").strip()
     return True if out == "yes" else False if out in ("no", "noref") else None
+
+
+def _pos(text):
+    """A pose file of the robot («x = -7;\\ny = 259;\\nangle = -1.576;», mm and rad) -> (x, y, angle) or None."""
+    v = dict(re.findall(r"(x|y|angle)\s*=\s*(-?[\d.]+(?:e-?\d+)?)", text or ""))
+    try:
+        return float(v["x"]), float(v["y"]), float(v["angle"])
+    except (KeyError, ValueError):
+        return None
+
+
+def pose_off(text, ref):
+    """Two pose files -> (cm apart, degrees apart) or None."""
+    a, b = _pos(text), _pos(ref)
+    if not a or not b:
+        return None
+    turn = math.degrees((a[2] - b[2] + math.pi) % (2 * math.pi) - math.pi)
+    return math.hypot(a[0] - b[0], a[1] - b[1]) / 10, abs(turn)
+
+
+def start_off(since):
+    """Where it took its dock to be at the start `since` s ago against the reference: (cm, degrees), or None - not
+    written yet, or no answer. ChargerPos.data is written 7-9 s after the command, as it leaves the dock. (2026-12-14:
+    the reference in its head, yet it placed itself 44 cm and 12 degrees off on it, the dock had not moved: the
+    hall's zone turned with its frame and its corner fell into the kitchen. Good starts: within 2 cm and 3 degrees.)"""
+    out = _ssh(f"""{REF}; [ -n "$G" ] || exit 0; echo $(( $(date +%s) - $(stat -c %Y {R}/ChargerPos.data) ))
+cat {R}/ChargerPos.data; echo ===; cat $G/ChargerPos.data""", timeout=8) or ""
+    age, _, rest = out.partition("\n")
+    try:
+        if not -5 <= int(age) <= since + 1:         # the robot's own clock on both sides; the file of a run before
+            return None
+    except ValueError:
+        return None
+    mine, _, ref = rest.partition("===")
+    return pose_off(mine, ref)
 
 
 def _valetudo():

@@ -546,7 +546,7 @@ def watch():
 def busy():
     """Eva drives the robot now (out of a slip) or reboots it with its map put back: brain /health "busy", so a
     deploy waits (2026-12-07: a brain deploy cut an escape off the carpet halfway, the robot left paused)."""
-    return bool(vacslip._st.get("busy") or vacmapbak.RESTORING[0] or vacmapbak.AFTER[0])
+    return bool(vacslip._st.get("busy") or vacmapbak.RESTORING[0] or vacmapbak.AFTER[0] or vacrescue.HOLD[0])
 
 
 def _from_dock(st, what, go):
@@ -583,7 +583,7 @@ def _chain_save():
 
 def chain_busy():
     """Rooms still to go, or the chain deciding on the next one (core/cmdplan.py waits for the run's end)."""
-    return bool(_chain["jobs"]) or bool(_chain["thread"] and _chain["thread"].is_alive())
+    return bool(_chain["jobs"]) or bool(_chain["thread"] and _chain["thread"].is_alive()) or vacrescue.HOLD[0]
 
 
 def _chain_go():
@@ -648,6 +648,9 @@ def chain():
         if vacrescue._job["cmd_at"] > _chain["at"]:
             log(f"vacuum: rooms left undone after a command: {left}")
             break
+        if vacrescue.HOLD[0]:           # this room's start is being done again (a misplaced robot): not its end
+            stood = None
+            continue
         try:
             s = state()
         except Exception:
@@ -793,11 +796,13 @@ def act(action, where=""):
                 # lost for that run (2026-12-07, from the carpet)
                 return "Пылесос не на базе: скажи, что убрать («убери кухню»), или отправь его домой."
             def go():
-                _call("/capabilities/BasicControlCapability", {"action": "start"})
+                def send():
+                    _call("/capabilities/BasicControlCapability", {"action": "start"})
+                send()
                 if st != "paused":
                     vacslip.zone(None)
                 log("vacuum: start" + (" (resumed)" if st == "paused" else ""))
-                vacrescue.verify_start("квартиру")
+                vacrescue.verify_start("квартиру", again=None if st == "paused" else send)
             if st == "paused":
                 go()
                 return "Пылесос продолжил уборку."

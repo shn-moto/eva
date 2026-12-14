@@ -34,11 +34,14 @@ EVERY = profile.tune("vacuum.retry_every", 180)        # s between tries
 TRIES = profile.tune("vacuum.retry_max", 5)
 ZONE_TRIES = profile.tune("vacuum.zone_retries", 3)      # zone_failed: sent again this many times
 ZONE_WATCH = profile.tune("vacuum.zone_watch", 120)      # s past the first look to wait for its zone_failed
+OFF_CM = profile.tune("vacuum.start_off_cm", 10)         # its dock this far off the reference's at a start = lost
+OFF_DEG = profile.tune("vacuum.start_off_deg", 5)
 # Roborock codes a new try can help with: bumper stuck, wheel blocked, stuck among obstacles; a lifted robot,
 # a full bin or a wound brush need hands (error3, 9, 5...)
 RETRY_ERRORS = {"2", "7", "8"}
 GAVE_UP_SOUNDS = ("return_no.wav", "return_yes.wav", "back_dock_nearby.wav")
 _job = {"thread": None, "cmd_at": 0.0, "armed": True}
+HOLD = [False]          # a misplaced start is being done again: the rooms waiting (vacuum.chain) and a deploy wait too
 
 
 def _tries(n):
@@ -292,7 +295,89 @@ WHY_NOT = {"relocate_failed": "не понял, где он: его карта �
            "error3": "колёса в воздухе (ошибка 3)", "error9": "нет контейнера (ошибка 9)", "error5": "щётка (ошибка 5)"}
 
 
-def verify_start(what, after=30, again=None, n=0):
+def _misplaced(asked, after):
+    """Watches the first seconds of a start from the dock: (cm, degrees) when the robot placed itself wrong on the
+    reference map (vacmapbak.start_off), None when right, not told or a command came."""
+    from core import vacmapbak
+    while time.time() - asked < after - 4:
+        time.sleep(2)
+        if _job["cmd_at"] > asked:
+            return None
+        off = vacmapbak.start_off(time.time() - asked)
+        if off:
+            log(f"vacuum: at the start its dock is {off[0]:.0f} cm, {off[1]:.0f}° off the reference's")
+            return off if off[0] > OFF_CM or off[1] > OFF_DEG else None
+    return None
+
+
+def _ref_ready(asked):
+    """On the dock after a refused / misplaced start: waits for the run's end there (the run kept, the reference map
+    back in its head after a reboot: core/vacmapbak.py). -> None when ready to go, else why not."""
+    from core import vacmapbak
+    time.sleep(40)                      # the watch notices the dock within its minute, after_run starts then
+    t0 = time.time()
+    while time.time() - t0 < 360 and (vacmapbak.AFTER[0] or vacmapbak.RESTORING[0] or vacmapbak.in_head() is False):
+        if vacmapbak.in_head() is False and time.time() - t0 > 60 and not (vacmapbak.AFTER[0] or vacmapbak.RESTORING[0]):
+            break                       # a trip too short for the watch's minute poll: nobody else puts it back
+        time.sleep(5)
+    try:
+        st = _attrs().get("status")
+    except Exception:
+        return "no answer"
+    if _job["cmd_at"] > asked:
+        return "a command came"
+    if st != "docked":
+        return st
+    if vacmapbak.in_head() is not True and not vacmapbak.restore():
+        return "the reference map is not in its head"
+    return "a command came" if _job["cmd_at"] > asked else None
+
+
+def _replace(what, after, asked, again, off):
+    """It left the dock misplaced on its map: home, the reference map again, the same start again - once.
+    -> True when taken care of here."""
+    for _ in range(5):
+        if _attrs().get("status") in ("cleaning", "moving"):
+            break
+        time.sleep(2)
+    else:
+        return False                    # refused by itself: the ordinary check tells
+    name = _vac().conf().get("name") or "Пылесос"
+    HOLD[0] = True
+    try:
+        log(f"vacuum: misplaced on its map, {what} stopped: home for the reference map")
+        _vac().send_home()
+        t0, st = time.time(), None
+        while st != "docked" and time.time() - t0 < 180 and _job["cmd_at"] <= asked:
+            time.sleep(3)
+            try:
+                st = _attrs().get("status")
+            except Exception:
+                continue
+        why = _ref_ready(asked) if st == "docked" else "a command came" if _job["cmd_at"] > asked else f"not home, {st}"
+        if why:
+            log(f"vacuum: {what} not started again: {why}")
+            if why != "a command came":
+                _note(f"неверно понял, где он, остановила; {what} не убрано")
+                _tell(f"{name} неверно понял, где он на карте, я его остановила. Снова отправить не вышло, не убрано: {what}.")
+            return True
+        again()
+        log(f"vacuum: started again after a misplaced start: {what}")
+        _note(f"неверно понял, где он на карте ({off[0]:.0f} см, {off[1]:.0f}°); вернула домой, напомнила карту и "
+              f"запустила {what} снова")
+        verify_start(what, after, again=again, replaced=True)
+        for _ in range(10):             # the rooms waiting see it cleaning, not docked
+            time.sleep(2)
+            if _attrs().get("status") in ("cleaning", "moving"):
+                break
+    except Exception as e:
+        log(f"vacuum: a misplaced start: {e}")
+    finally:
+        HOLD[0] = False
+    return True
+
+
+def verify_start(what, after=30, again=None, n=0, replaced=False):
     """Eva said «поехал» right away; half a minute later she looks whether it did (2026-12-07: a zone from the dock,
     the robot lost in a map from an earlier boot said relocate_failed and was charging again in 10 s - and she had
     said it went). A failed start goes to vacuum.notify in Telegram, with the robot's own reason.
@@ -301,11 +386,26 @@ def verify_start(what, after=30, again=None, n=0):
     and up to vacuum.zone_retries times when it said zone_failed (`n`: the resends so far). Its route to a zone is
     not the same each time: 2026-12-11 21:57 it stood a minute in the nursery's doorway, a wall of the reference
     map (made with that door shut) in front of it, and gave up; sent again at 22:04 it took another way in
-    (user: «сделай чтоб ева отправляла его несколько раз при фэйле»)."""
+    (user: «сделай чтоб ева отправляла его несколько раз при фэйле»).
+    With `again` the robot's place on the map is looked at first, ~10 s in (user, 2026-12-14): misplaced - home, the
+    map, the start again (`replaced`). Misplaced the second time too it goes on - the dock may have been moved, it
+    would never clean again otherwise - and the family is told that the zones are shifted."""
     asked = time.time()
 
     def run():
-        time.sleep(after)
+        off = None
+        if again:
+            try:
+                off = _misplaced(asked, after)
+                if off and not replaced and _replace(what, after, asked, again, off):
+                    return
+            except Exception as e:
+                log(f"vacuum: the place at the start: {e}")
+        if off and replaced:
+            _note(f"и со второго раза стоит на карте со сдвигом {off[0]:.0f} см, {off[1]:.0f}°; {what} убирает так")
+            _tell(f"{_vac().conf().get('name') or 'Пылесос'} и со второго раза неверно понял, где он: сдвиг "
+                  f"{off[0]:.0f} см, поворот {off[1]:.0f}°. Убирает ({what}), но может заехать не туда. Проверь, не сдвинута ли база.")
+        time.sleep(max(0.0, after - (time.time() - asked)))
         try:
             st = _attrs()
         except Exception:
@@ -382,23 +482,12 @@ def _resend(what, asked, again, n):
     """zone_failed: the same zone once more from the dock, when the run's end there is done (the run kept, the
     reference map back in its head after a reboot: core/vacmapbak.py) and nobody gave it a command meanwhile.
     Not while other rooms wait (vacuum.chain sends the next one). -> True when sent."""
-    from core import vacmapbak
     v = _vac()
     if v.chain_busy():
         return False
-    time.sleep(40)                      # the watch notices the dock within its minute, after_run starts then
-    t0 = time.time()
-    while time.time() - t0 < 360 and (vacmapbak.AFTER[0] or vacmapbak.RESTORING[0] or vacmapbak.in_head() is False):
-        time.sleep(5)
-    try:
-        st = _attrs().get("status")
-    except Exception:
-        return False
-    if _job["cmd_at"] > asked or st != "docked" or v.chain_busy():
-        log(f"vacuum: zone refused, not sent again ({st}{', a command came' if _job['cmd_at'] > asked else ''})")
-        return False
-    if vacmapbak.in_head() is not True and not vacmapbak.restore():
-        log("vacuum: zone refused, not sent again: the reference map is not in its head")
+    why = _ref_ready(asked) or ("rooms wait" if v.chain_busy() else None)
+    if why:
+        log(f"vacuum: zone refused, not sent again ({why})")
         return False
     try:
         again()
