@@ -61,7 +61,7 @@ CLUSTER_MATCH = tune("voices.cluster_match", 0.62)
 # a family voice on top keeps its name when a stranger's profile is this far behind; the full ID_MARGIN is for the
 # family between themselves (the sisters). Family clips marked «-» on the admin page became one-print strangers as close
 # as the voice itself: «Неизвестный 200», a phrase of 2026-12-03, took 66 family phrases in 5 days, 423 were lost in all,
-# Alex 0.71 vs a stranger 0.63 was «too close» (2026-12-15). On the 183 corrected clips: family named 57 -> 69, none wrong.
+# Иван 0.71 vs a stranger 0.63 was «too close» (2026-12-15). On the 183 corrected clips: family named 57 -> 69, none wrong.
 STRANGER_LEAD = tune("voices.stranger_lead", 0.05)
 CLUSTER_MAX_EMB = 10
 CLUSTER_MIN_SEC = tune("voices.cluster_min_sec", 1.2)       # short shouts are not clustered

@@ -109,7 +109,7 @@ def voice_spans(turns, letters, dur):
     """The voice that asked, as its stretches of the phrase [[from, to], ...], when more than one voice speaks
     (turns: stt_server.speaker_turns) - the one speaking at her name, else at the first word; from there on.
     Who spoke before her name or took over after is left out of the voice print. 2026-12-15: «ева ты можешь
-    включить сказку…» after Аэлита's 4 s with no word heard. None: one voice, or too little of it."""
+    включить сказку…» after Маша's 4 s with no word heard. None: one voice, or too little of it."""
     if not turns or len({t[2] for t in turns}) < 2:
         return None
     words = _words(letters)
@@ -129,7 +129,7 @@ def voice_spans(turns, letters, dur):
 def voice_from(letters, dur):
     """Where the voice of the phrase is told from (s, or 0): her name, when the words from it on are long enough -
     whoever said «Ева» is the one asking; else the first word - the sound before it is not this phrase.
-    2026-12-15: Аэлита talked 0.5-4.5 s with no word recognised, Alex said «ева, ты можешь включить сказку…» from
+    2026-12-15: Маша talked 0.5-4.5 s with no word recognised, Иван said «ева, ты можешь включить сказку…» from
     5.04 s; the voice was read from the first 3 s and the whole clip, the girl's and his together: «unknown»."""
     words = _words(letters)
     if not words:
@@ -933,7 +933,7 @@ class Hearing:
                 mark_muted(meta["audio"], muted)
         if v and vb is not None and not window and text:
             # the whole phrase tells the voice, not its first 3 s: the start may now reach 2 s back into the room's
-            # sound (ear_stream.phrase_start), and «ева ты можешь …» was like the girls in its first 3 s and Alex
+            # sound (ear_stream.phrase_start), and «ева ты можешь …» was like the girls in its first 3 s and Иван
             # 0.71 whole (2026-12-15). A mixed phrase keeps its clean head.
             full = v
             vf = int(SR * (meta.get("voice_from") or 0))
