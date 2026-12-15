@@ -174,6 +174,113 @@ def speaker_change(audio):
             "embs": [left.round(5).tolist(), right.round(5).tolist()]}
 
 
+# --- who speaks when inside one phrase: pyannote's segmentation-3.0 alone (sherpa-onnx's ONNX export, MIT,
+# /models/seg). Its whole pipeline (community-1) found the second voice in 10% of glued two-voice phrases: its
+# clustering drops a speaker with < 2 s in a 10 s window - ours have a few words each. The segmentation alone,
+# the dominant local speaker per frame: 86% of the changes within 0.6 s, 8% of one-voice phrases cut (CAM++
+# windows: 49%, Sortformer v2: 74%) (2026-12-15, ~/diar-bench on the hub). On the CPU, 4 threads: ~64 ms a 10 s
+# window, run beside the STT; this export on CUDA was slower (~100 ms) and VRAM is short.
+SEG_MODEL = os.environ.get("SEG_MODEL", "/models/seg/model.onnx")
+SEG_TURN = 0.3                    # s: a shorter run of one local speaker belongs to its neighbours
+_seg = None
+_seg_lock = threading.Lock()
+
+
+def _seg_load():
+    global _seg
+    if _seg is None:
+        import itertools
+        import onnxruntime as ort
+        o = ort.SessionOptions()
+        o.intra_op_num_threads = 4
+        s = ort.InferenceSession(SEG_MODEL, o, providers=["CPUExecutionProvider"])
+        m = s.get_modelmeta().custom_metadata_map
+        n, mx = int(m["num_speakers"]), int(m["powerset_max_classes"])
+        sets = [()] + [c for k in range(1, mx + 1) for c in itertools.combinations(range(n), k)]
+        table = np.zeros((len(sets), n), np.float32)
+        for k, c in enumerate(sets):
+            table[k, list(c)] = 1
+        _seg = (s, int(m["window_size"]), int(m["receptive_field_shift"]), table)
+    return _seg
+
+
+def speaker_turns(audio):
+    """-> [[from, to, speaker], ...]: who speaks when (s; speakers "w:k" - k-th voice of the 10 s window w, not
+    linked across windows). Overlapped frames stay with the voice that spoke before; runs < SEG_TURN join
+    their neighbours; silence is no turn."""
+    s, win, shift, table = _seg_load()
+    sr = 16000
+    n = max(1, -(-len(audio) // win))
+    x = np.zeros((n, 1, win), np.float32)
+    for w in range(n):
+        piece = audio[w * win:(w + 1) * win]
+        x[w, 0, :len(piece)] = piece
+    with _seg_lock:
+        y = s.run(None, {s.get_inputs()[0].name: x})[0]
+    act = table[y.argmax(-1)]                                   # windows x frames x speakers, 0/1
+    runs = []                                                   # [from_frame_time, to, spk]
+    for w in range(n):
+        last = None
+        frames = min(act.shape[1], int((len(audio) - w * win) / shift) + 1)
+        for k in range(frames):
+            on = np.flatnonzero(act[w, k])
+            if not len(on):
+                spk = None                                      # silence: `last` kept over the pause
+            else:
+                spk = last if last in on else int(on[0])
+                last = spk
+            t = (w * win + k * shift) / sr
+            if runs and runs[-1][2] == (None if spk is None else f"{w}:{spk}") and abs(runs[-1][1] - t) < 1e-6:
+                runs[-1][1] = t + shift / sr
+            else:
+                runs.append([t, t + shift / sr, None if spk is None else f"{w}:{spk}"])
+    runs = [r for r in runs if r[2] is not None]
+    changed = True
+    while changed and len(runs) > 1:                            # the shortest run under SEG_TURN joins a neighbour
+        changed = False
+        k = min(range(len(runs)), key=lambda i: runs[i][1] - runs[i][0])
+        if runs[k][1] - runs[k][0] < SEG_TURN:
+            nb = [j for j in (k - 1, k + 1) if 0 <= j < len(runs)]
+            j = max(nb, key=lambda j: runs[j][1] - runs[j][0])
+            runs[k][2] = runs[j][2]
+            changed = True
+        merged = []
+        for r in runs:
+            if merged and merged[-1][2] == r[2]:
+                merged[-1][1] = r[1]
+            else:
+                merged.append(list(r))
+        runs = merged
+    return [[round(a, 2), round(b, 2), spk] for a, b, spk in runs]
+
+
+SEG_SIDE = 0.6                    # s of speech on each side of a turn cut
+
+
+def seg_cuts(turns, letters, end):
+    """Cuts where the speaking person changes (speaker_turns), each side with a word of its own and SEG_SIDE of
+    speech - a voice that said nothing the recogniser heard stays in its neighbour's part (only the voice print
+    leaves it out: hear.voice_spans). At most MAX_PARTS - 1, the most certain (longest sides) first."""
+    cand = []
+    for k in range(1, len(turns)):
+        a, b = turns[k - 1], turns[k]
+        if a[2] != b[2] and a[2].split(":")[0] == b[2].split(":")[0]:
+            left = sum(t[1] - t[0] for t in turns[:k] if t[2] == a[2] and t[0] >= (cand[-1]["t"] if cand else 0))
+            right = sum(t[1] - t[0] for t in turns[k:] if t[2] == b[2])
+            cand.append({"t": b[0], "by": "seg", "spk": [a[2], b[2]], "side": round(min(left, right), 2)})
+    cand = [c for c in cand if c["side"] >= SEG_SIDE]
+    changed = True
+    while changed and cand:
+        changed = False
+        bounds = [0.0] + [c["t"] for c in cand] + [end]
+        for k, c in enumerate(cand):
+            if not _text_between(letters, bounds[k], c["t"]) or not _text_between(letters, c["t"], bounds[k + 2]):
+                cand.pop(k)
+                changed = True
+                break
+    return sorted(sorted(cand, key=lambda c: -c["side"])[:MAX_PARTS - 1], key=lambda c: c["t"])
+
+
 # Direction of a voice from the Station's 7 microphones (2026-11-23: all 7
 # found in the capture - before only 3 were used). GCC-PHAT time differences
 # for all 21 pairs = a fingerprint of the direction: the array geometry is not
@@ -743,7 +850,7 @@ async def stt(request: Request):
     return await run_in_threadpool(_finish, audio, out, raw, record, t)
 
 
-def _place_and_split(audio, text, letters, raw, split):
+def _place_and_split(audio, text, letters, raw, split, turns=None):
     out = {"text": text, "duration": round(len(audio) / 16000, 2)}
     fr = None
     if raw is not None:
@@ -754,7 +861,7 @@ def _place_and_split(audio, text, letters, raw, split):
         if fr is not None and len(fr[0]) >= 2:
             out["doa"] = dir_summary(fr, len(audio) / 16000)
     if split:
-        parts = split_phrase(audio, fr, letters)
+        parts = split_phrase(audio, fr, letters, turns)
         if len(parts) > 1:
             out["parts"] = parts
     return out
@@ -798,15 +905,16 @@ def _text_between(letters, t0, t1):
 MAX_PARTS = 3
 
 
-def split_phrase(audio, fr, letters):
+def split_phrase(audio, fr, letters, turns=None):
     """Where another person took over inside the phrase: by the direction (a
     change of place, any voice) and by the voice (a change of voice, the same
     place). Up to MAX_PARTS parts; their text is taken from the whole's letters,
     not recognised again (a half recognised alone came out worse: "жмелец" for
-    "жмёт. палец", 2026-11-24)."""
+    "жмёт. палец", 2026-11-24). turns (speaker_turns): the change of voice is told by them, not by CAM++
+    windows; their cuts stay where they are (a turn begins where the voice does), the others go to a pause."""
     sr = 16000
     end = len(audio) / sr
-    cuts = []
+    cuts = seg_cuts(turns, letters, end) if turns is not None else []
 
     def search(t0, t1):
         if len(cuts) >= MAX_PARTS - 1 or t1 - t0 < 2 * min(DIR_SIDE, PART_MIN):
@@ -816,7 +924,7 @@ def split_phrase(audio, fr, letters):
             d, c = dir_cut(fr, t0, t1)
             if c is not None and d >= DIR_CUT:
                 cut = {"t": c, "by": "direction", "d": d}
-        if cut is None and t1 - t0 >= SPLIT_MIN:
+        if cut is None and turns is None and t1 - t0 >= SPLIT_MIN:
             ch = speaker_change(audio[int(t0 * sr):int(t1 * sr)])
             if ch:
                 cut = {"t": round(t0 + ch["t"], 2), "by": "voice", "win": ch["win"], "whole": ch["whole"]}
@@ -826,7 +934,10 @@ def split_phrase(audio, fr, letters):
         search(t0, cut["t"])
         search(cut["t"], t1)
 
-    search(0.0, end)
+    seg_ = list(cuts)
+    bounds = [0.0] + [c["t"] for c in seg_] + [end]
+    for a, b in zip(bounds, bounds[1:]):               # a change of place inside each voice's part
+        search(a, b)
     if not cuts:
         return []
     # to the longest pause between two words near the cut: where one person
@@ -842,6 +953,8 @@ def split_phrase(audio, fr, letters):
         else:
             words[-1][1] = ts
     for c in cuts:
+        if c["by"] == "seg":
+            continue
         gaps = [(words[k + 1][0] - words[k][1], k) for k in range(len(words) - 1)
                 if abs(words[k + 1][0] - c["t"]) <= SNAP]
         if gaps:

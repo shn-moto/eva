@@ -89,6 +89,11 @@ Reasons and measurements: `docs/EAR-AUDIT-2026-11-26.md` (the end). In short:
   raw mics too); her name alone -> `name` event `call` -> the brain lights the ring (`dialog.called_by_ear`) and
   the phrase waits up to 5 s for the request. hear.py reads the raw mics' head when the canceller's text has no
   name (`raw_name`); pieces dropped before STT go to `stt-log/<day>/dropped.jsonl`.
+- **Who speaks when** (2026-12-15): pyannote segmentation-3.0 alone (ONNX, `/models/seg`, CPU ~65 ms beside the STT,
+  `stt_server.speaker_turns`) cuts a phrase where the voice changes (`seg_cuts`: words on each side; not believed when
+  both parts are one family voice) - the CAM++ windows are only the fallback. The voice print is the asking voice's
+  stretches only (`hear.voice_spans`: the one at her name, else at the first word). pyannote's whole pipeline loses the
+  second voice of short phrases (its clustering drops < 2 s per 10 s window). Bench: `~/diar-bench` on the hub.
 - Voice prints: re-make the correction prints after any change of the chain
   (`tools/reprint_voices.py`); enroll / auto / cluster prints have no clip link.
 

@@ -24,7 +24,8 @@ import numpy as np
 SR = 16000
 MIN_SPEECH = 0.35                 # s of speech: less is a click, a cough
 SPK_SECONDS = 3.0                 # the first seconds are enough to know a voice
-SPLIT_MIN = 3.0                   # s: shorter fragments are one speaker
+SPLIT_MIN = 3.0                   # s: shorter fragments are one speaker (CAM++ windows, stt_server.split_phrase)
+SEG_MIN = 1.8                     # s: from here who speaks when is asked (stt_server.speaker_turns, ~64 ms beside the STT)
 SPLIT_SURE = 0.3                  # parts this unlike: two people (0 false splits of 25 single phrases)
 ECHO_PLAYBACK, ECHO_RESIDUAL = 0.5, 0.1    # under her voice and the canceller left < 10 %: her echo
 REL_LEAD, REL_MIN = 0.05, 0.4     # a voice cut believed: each part prefers its own voice by this
@@ -92,11 +93,8 @@ VOICE_LEAD = 0.4       # s before a word's first letter: the letters are emitted
 VOICE_MIN = 1.5        # s of the phrase that must be left from that word on to tell a voice by
 
 
-def voice_from(letters, dur):
-    """Where the voice of the phrase is told from (s, or 0): her name, when the words from it on are long enough -
-    whoever said «Ева» is the one asking; else the first word - the sound before it is not this phrase.
-    2026-12-15: Аэлита talked 0.5-4.5 s with no word recognised, Alex said «ева, ты можешь включить сказку…» from
-    5.04 s; the voice was read from the first 3 s and the whole clip, the girl's and his together: «unknown»."""
+def _words(letters):
+    """[[first letter's time, word], ...]"""
     words, prev = [], " "
     for ch, ts in letters:
         if not ch.isspace():
@@ -104,6 +102,36 @@ def voice_from(letters, dur):
                 words.append([float(ts), ""])
             words[-1][1] += ch
         prev = ch
+    return words
+
+
+def voice_spans(turns, letters, dur):
+    """The voice that asked, as its stretches of the phrase [[from, to], ...], when more than one voice speaks
+    (turns: stt_server.speaker_turns) - the one speaking at her name, else at the first word; from there on.
+    Who spoke before her name or took over after is left out of the voice print. 2026-12-15: «ева ты можешь
+    включить сказку…» after Аэлита's 4 s with no word heard. None: one voice, or too little of it."""
+    if not turns or len({t[2] for t in turns}) < 2:
+        return None
+    words = _words(letters)
+    if not words:
+        return None
+    at = words[0][0]
+    for ts, w in words:
+        if NAME_IN.fullmatch(w.lower().replace("ё", "е")):
+            at = ts
+            break
+    at -= 0.1                                    # the letters come a little after their sound
+    near = min(turns, key=lambda t: 0 if t[0] <= at < t[1] else min(abs(at - t[0]), abs(at - t[1])))
+    spans = [[a, b] for a, b, k in turns if k == near[2] and b > near[0] - 0.01]
+    return spans if sum(b - a for a, b in spans) >= 1.0 else None
+
+
+def voice_from(letters, dur):
+    """Where the voice of the phrase is told from (s, or 0): her name, when the words from it on are long enough -
+    whoever said «Ева» is the one asking; else the first word - the sound before it is not this phrase.
+    2026-12-15: Аэлита talked 0.5-4.5 s with no word recognised, Alex said «ева, ты можешь включить сказку…» from
+    5.04 s; the voice was read from the first 3 s and the whole clip, the girl's and his together: «unknown»."""
+    words = _words(letters)
     if not words:
         return 0.0
     t = words[0][0]
@@ -496,6 +524,16 @@ def place_changed(prev, part):
     return a is not None and b is not None and _apart(a, b) >= DIR_AZ
 
 
+def same_voice(left, right):
+    """Both parts signed as one family voice: a change of voice the segmentation saw is not believed then -
+    it cut 6 % of one-voice phrases (2026-12-15 bench), and a command cut in two is lost."""
+    v = V()
+    if v is None:
+        return False
+    a = v.who(left)
+    return a is not None and a == v.who(right)
+
+
 def accepted_parts(parts):
     """The parts with the cuts believed: a change of place when the angles
     really differ (DIR_AZ), a change of voice by cut_believed. A cut not
@@ -506,7 +544,8 @@ def accepted_parts(parts):
     for p in parts[1:]:
         cut = p.get("cut") or {}
         ok = (cut.get("by") == "direction" and place_changed(out[-1], p)) or (
-            cut.get("by") == "voice" and cut_believed(out[-1]["emb"], p["emb"], cut.get("whole", 1.0)))
+            cut.get("by") == "voice" and cut_believed(out[-1]["emb"], p["emb"], cut.get("whole", 1.0))) or (
+            cut.get("by") == "seg" and not same_voice(out[-1]["emb"], p["emb"]))
         if ok:
             out.append(dict(p))
         else:
@@ -733,15 +772,33 @@ class Hearing:
             if d:
                 meta["doa"] = {k: d[k] for k in ("lags", "peak", "az", "az_strength") if k in d}
         record = bool(meta.get("record"))
-        split = not meta.get("window") and not record and meta["dur"] >= SPLIT_MIN
+        split = not meta.get("window") and not record and meta["dur"] >= SEG_MIN
         # what the sound is, in parallel with STT (~0.2 s on the CPU, no added wait)
         snd = {}
         th = None
         if not meta.get("window") and not record:
             th = threading.Thread(target=lambda: snd.update(r=sound_of(seg)), daemon=True)
             th.start()
+        who_ = {}
+        tw = None
+        if not meta.get("window") and not record and len(norm) >= SEG_MIN * SR:
+            def turns_():
+                try:
+                    who_["turns"] = st.speaker_turns(norm)
+                except Exception as e:
+                    log("turns:", e)
+            tw = threading.Thread(target=turns_, daemon=True)
+            tw.start()
         text, letters = st.decode(norm)
         meta["voice_from"] = voice_from(letters, len(norm) / SR)
+        turns = None
+        if tw is not None:
+            tw.join(timeout=2)
+            turns = who_.get("turns")
+            if turns and len({t[2] for t in turns}) > 1:
+                meta["voice_spans"] = voice_spans(turns, letters, len(norm) / SR)
+                log(f"#{meta.get('seq')} voices: " + " ".join(f"{a:g}-{b:g} {k}" for a, b, k in turns)
+                    + (f"; asking: {meta['voice_spans']}" if meta.get("voice_spans") else ""))
         if meta.get("music") and mics is not None and not meta.get("window") and not record:
             # over her music AEC3 + NS gate the room to -66 dB between words and bite their starts:
             # «Ева, стоп» came out «евосток» and the music could not be stopped, while the raw mics,
@@ -765,7 +822,7 @@ class Hearing:
                 meta["raw_text"], meta["raw_name"] = whole, True
                 log(f"#{meta.get('seq')} her name on the raw mics only: {text!r} / {whole!r} "
                     f"({int(1000 * (time.time() - t_raw))} ms)")
-        out = st._place_and_split(norm, text, letters, mics if not meta.get("window") else None, split)
+        out = st._place_and_split(norm, text, letters, mics if not meta.get("window") else None, split, turns)
         if (out.get("doa") or {}).get("az") is not None and meta.get("doa"):
             # the place is judged by the direction while the words sound - the one kept in the clip's
             # json and shown on the admin's radar. The whole clip's angle counts the pauses and the
@@ -846,7 +903,8 @@ class Hearing:
                           end=meta["start"] + p["to"], dur=round(p["to"] - p["from"], 2), split=k + 1,
                           audio_span=[p["from"], p["to"] if k < len(parts) - 1 else None],
                           voice_from=max(0.0, round(meta.get("voice_from", 0) - p["from"], 2))
-                          if p["to"] - meta.get("voice_from", 0) >= VOICE_MIN else 0.0)
+                          if p["to"] - meta.get("voice_from", 0) >= VOICE_MIN else 0.0,
+                          voice_spans=part_spans(meta.get("voice_spans"), p["from"], p["to"]))
                 if p.get("lags"):
                     m_["doa"] = {"lags": p["lags"], "az": p.get("az"), "peak": (meta.get("doa") or {}).get("peak")}
                 if meta.get("_blocks"):
@@ -879,11 +937,18 @@ class Hearing:
             # 0.71 whole (2026-12-15). A mixed phrase keeps its clean head.
             full = v
             vf = int(SR * (meta.get("voice_from") or 0))
-            if meta.get("mixed") is None and seg is not None and (vf or len(seg) > SR * (SPK_SECONDS + 0.5)):
+            spans = meta.get("voice_spans")
+            if meta.get("mixed") is None and seg is not None and (spans or vf or len(seg) > SR * (SPK_SECONDS + 0.5)):
                 try:
-                    p0 = float(np.abs(seg[vf:]).max()) or 1.0
-                    full = v = S().spk_emb((seg[vf:] / p0 * 0.9).astype(np.float32)).round(5).tolist()
-                    if vf:
+                    if spans:                   # only the asking voice's stretches (voice_spans)
+                        piece = np.concatenate([seg[int(SR * x):int(SR * y)] for x, y in spans])
+                    else:
+                        piece = seg[vf:]
+                    p0 = float(np.abs(piece).max()) or 1.0
+                    full = v = S().spk_emb((piece / p0 * 0.9).astype(np.float32)).round(5).tolist()
+                    if spans:
+                        log(f"#{meta.get('seq')} the voice from {spans} only (the one who asked)")
+                    elif vf:
                         log(f"#{meta.get('seq')} the voice from {vf / SR:.2f} s (her name / the first word)")
                 except Exception as e:
                     log("whole print:", e)
@@ -931,6 +996,14 @@ class Hearing:
             self.utterance(meta)
         elif not window:
             self.ui("none")
+
+
+def part_spans(spans, a, b):
+    """The asking voice's stretches inside a part, from its start; None if under 1 s there."""
+    if not spans:
+        return None
+    out = [[round(max(x, a) - a, 2), round(min(y, b) - a, 2)] for x, y in spans if y > a and x < b]
+    return out if sum(y - x for x, y in out) >= 1.0 else None
 
 
 def memory_key(audio, span):
