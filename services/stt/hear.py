@@ -88,6 +88,33 @@ EVA_STOP = re.compile(r"^его\s+(стоп|хватит|подожди|пого
 FIXES = []                        # [(compiled regex, name)]: POST /hear/config {"stt_fixes"}
 
 
+VOICE_LEAD = 0.4       # s before a word's first letter: the letters are emitted a little after their sound
+VOICE_MIN = 1.5        # s of the phrase that must be left from that word on to tell a voice by
+
+
+def voice_from(letters, dur):
+    """Where the voice of the phrase is told from (s, or 0): her name, when the words from it on are long enough -
+    whoever said «Ева» is the one asking; else the first word - the sound before it is not this phrase.
+    2026-12-15: Аэлита talked 0.5-4.5 s with no word recognised, Alex said «ева, ты можешь включить сказку…» from
+    5.04 s; the voice was read from the first 3 s and the whole clip, the girl's and his together: «unknown»."""
+    words, prev = [], " "
+    for ch, ts in letters:
+        if not ch.isspace():
+            if prev.isspace():
+                words.append([float(ts), ""])
+            words[-1][1] += ch
+        prev = ch
+    if not words:
+        return 0.0
+    t = words[0][0]
+    for ts, w in words:
+        if NAME_IN.fullmatch(w.lower().replace("ё", "е")) and dur - ts >= VOICE_MIN:
+            t = ts
+            break
+    t = max(0.0, t - VOICE_LEAD)
+    return round(t, 2) if t >= 0.5 and dur - t >= VOICE_MIN else 0.0
+
+
 def fix(text):
     """app/names.py fix(): "Ева" at the start, the family's mangled names."""
     t = text.lower().replace("ё", "е").strip()
@@ -714,6 +741,7 @@ class Hearing:
             th = threading.Thread(target=lambda: snd.update(r=sound_of(seg)), daemon=True)
             th.start()
         text, letters = st.decode(norm)
+        meta["voice_from"] = voice_from(letters, len(norm) / SR)
         if meta.get("music") and mics is not None and not meta.get("window") and not record:
             # over her music AEC3 + NS gate the room to -66 dB between words and bite their starts:
             # «Ева, стоп» came out «евосток» and the music could not be stopped, while the raw mics,
@@ -816,7 +844,9 @@ class Hearing:
                 m_ = dict({k_: v_ for k_, v_ in meta.items() if not (meta.get("raw_name") and k_ == "raw_text")},
                           start=meta["start"] + p["from"], speech_start=meta["start"] + p["from"],
                           end=meta["start"] + p["to"], dur=round(p["to"] - p["from"], 2), split=k + 1,
-                          audio_span=[p["from"], p["to"] if k < len(parts) - 1 else None])
+                          audio_span=[p["from"], p["to"] if k < len(parts) - 1 else None],
+                          voice_from=max(0.0, round(meta.get("voice_from", 0) - p["from"], 2))
+                          if p["to"] - meta.get("voice_from", 0) >= VOICE_MIN else 0.0)
                 if p.get("lags"):
                     m_["doa"] = {"lags": p["lags"], "az": p.get("az"), "peak": (meta.get("doa") or {}).get("peak")}
                 if meta.get("_blocks"):
@@ -848,10 +878,13 @@ class Hearing:
             # sound (ear_stream.phrase_start), and «ева ты можешь …» was like the girls in its first 3 s and Alex
             # 0.71 whole (2026-12-15). A mixed phrase keeps its clean head.
             full = v
-            if meta.get("mixed") is None and seg is not None and len(seg) > SR * (SPK_SECONDS + 0.5):
+            vf = int(SR * (meta.get("voice_from") or 0))
+            if meta.get("mixed") is None and seg is not None and (vf or len(seg) > SR * (SPK_SECONDS + 0.5)):
                 try:
-                    p0 = float(np.abs(seg).max()) or 1.0
-                    full = v = S().spk_emb((seg / p0 * 0.9).astype(np.float32)).round(5).tolist()
+                    p0 = float(np.abs(seg[vf:]).max()) or 1.0
+                    full = v = S().spk_emb((seg[vf:] / p0 * 0.9).astype(np.float32)).round(5).tolist()
+                    if vf:
+                        log(f"#{meta.get('seq')} the voice from {vf / SR:.2f} s (her name / the first word)")
                 except Exception as e:
                     log("whole print:", e)
             # the nearest voice and its lead over the next, before identify() may learn this very
