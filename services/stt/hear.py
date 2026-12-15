@@ -844,6 +844,16 @@ class Hearing:
             if not self.dry and meta.get("audio") and text:
                 mark_muted(meta["audio"], muted)
         if v and vb is not None and not window and text:
+            # the whole phrase tells the voice, not its first 3 s: the start may now reach 2 s back into the room's
+            # sound (ear_stream.phrase_start), and «ева ты можешь …» was like the girls in its first 3 s and Alex
+            # 0.71 whole (2026-12-15). A mixed phrase keeps its clean head.
+            full = v
+            if meta.get("mixed") is None and seg is not None and len(seg) > SR * (SPK_SECONDS + 0.5):
+                try:
+                    p0 = float(np.abs(seg).max()) or 1.0
+                    full = v = S().spk_emb((seg / p0 * 0.9).astype(np.float32)).round(5).tolist()
+                except Exception as e:
+                    log("whole print:", e)
             # the nearest voice and its lead over the next, before identify() may learn this very
             # print (then the phrase is 1.0 like itself): the lead is the confidence, shown in the
             # logs and the journal - one sim said nothing about the sisters, 0.62-0.67 apart (todo 2)
@@ -865,12 +875,8 @@ class Hearing:
                          lead=meta["speaker"].get("lead"), near=near)
                 # the phrase's print, whole, kept once: a rescan reads it instead of the sound
                 try:
-                    full = v
                     if meta.get("mixed") is not None:
                         mark_mixed(meta["audio"], meta["mixed"], meta.get("head"))
-                    elif seg is not None and len(seg) > SR * (SPK_SECONDS + 0.5):
-                        p0 = float(np.abs(seg).max()) or 1.0
-                        full = S().spk_emb((seg / p0 * 0.9).astype(np.float32)).round(5).tolist()
                     vb.store_print(memory_key(meta["audio"], meta.get("audio_span")), full, meta.get("dur", 0))
                 except Exception as e:
                     log("print not kept:", e)

@@ -58,6 +58,11 @@ ENROLL_MATCH = tune("voices.enroll_match", 0.55)   # an enrollment sample / a gu
 # thrown away as the elder's and she could not be enrolled (2026-11-24)
 ENROLL_LEAD = tune("voices.enroll_lead", 0.05)
 CLUSTER_MATCH = tune("voices.cluster_match", 0.62)
+# a family voice on top keeps its name when a stranger's profile is this far behind; the full ID_MARGIN is for the
+# family between themselves (the sisters). Family clips marked «-» on the admin page became one-print strangers as close
+# as the voice itself: «Неизвестный 200», a phrase of 2026-12-03, took 66 family phrases in 5 days, 423 were lost in all,
+# Alex 0.71 vs a stranger 0.63 was «too close» (2026-12-15). On the 183 corrected clips: family named 57 -> 69, none wrong.
+STRANGER_LEAD = tune("voices.stranger_lead", 0.05)
 CLUSTER_MAX_EMB = 10
 CLUSTER_MIN_SEC = tune("voices.cluster_min_sec", 1.2)       # short shouts are not clustered
 ENROLL_SECONDS = 60
@@ -306,6 +311,20 @@ class VoiceBase:
             return sorted(((max(float(e @ np.asarray(p, dtype=np.float32)) for p in v), k)
                            for k, v in self.profiles.items() if v), reverse=True)
 
+    def _second(self, name, best):
+        """best: {voice: its best similarity} -> (the next voice `name` must lead by the full margin: any for a
+        stranger, the family's own for a family voice; the best stranger's profile, which a family voice leads by
+        STRANGER_LEAD only - or -1)."""
+        fam = self.family(name)
+        others = [(s, self.family(k)) for k, s in best.items() if k != name]
+        second = max((s for s, f in others if f or not fam), default=-1.0)
+        guard = max((s for s, f in others if not f), default=-1.0) if fam else -1.0
+        return second, guard
+
+    def _leads(self, name, sim, best, need):
+        second, guard = self._second(name, best)
+        return sim - second >= need and sim - guard >= STRANGER_LEAD, max(second, guard)
+
     def identify(self, emb, dur, learn=True, skip_same=None):
         """(label, similarity, known). label: profile name, or a guest cluster.
         learn=False: only look (a replay, a test) - no learning, no guest
@@ -334,8 +353,9 @@ class VoiceBase:
             if name is not None and sim >= LOW_THRESHOLD:
                 # a known name only with a lead over the other known voices; below
                 # THRESHOLD a bigger lead is enough (another room)
-                _, second = self._best(emb, ((k, v) for k, v in voices.items() if k != name))
-                if sim - second >= (ID_MARGIN if sim >= THRESHOLD else LOW_MARGIN):
+                best = {k: self._best(emb, [(k, v)])[1] for k, v in voices.items() if v}
+                ok, second = self._leads(name, sim, best, ID_MARGIN if sim >= THRESHOLD else LOW_MARGIN)
+                if ok:
                     if learn:
                         self._learn(name, emb, sim, second, dur)
                     return name, round(sim, 3), self.family(name)
@@ -414,7 +434,8 @@ class VoiceBase:
             second = float(B[i, order[1]]) if len(names) > 1 else -1.0
             if (durs[i] or 0) < SHORT_SEC and not (sim >= SHORT_MIN and sim - second >= LOW_MARGIN):
                 out.append(("unknown", round(sim, 3), False))
-            elif sim >= LOW_THRESHOLD and sim - second >= (ID_MARGIN if sim >= THRESHOLD else LOW_MARGIN):
+            elif sim >= LOW_THRESHOLD and self._leads(name, sim, {k: float(B[i, j]) for j, k in enumerate(names)},
+                                                      ID_MARGIN if sim >= THRESHOLD else LOW_MARGIN)[0]:
                 out.append((name, round(sim, 3), self.family(name)))
             else:
                 out.append(("unknown", round(sim, 3), False))
