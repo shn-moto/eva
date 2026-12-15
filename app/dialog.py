@@ -102,7 +102,7 @@ WEAK_STOP = {"все", "всё", "тихо", "тише"}
 # "стоп" said over her). Measured 2026-11-19: family voices 0.0-0.22, her
 # clean TTS 0.72-1.0; through the room it is lower - to be tuned on the logs.
 SELF_SIM, SELF_MARGIN = profile.tune("dialog.self_sim", 0.45), profile.tune("dialog.self_margin", 0.1)
-# "запомни мой голос, я Маша" / "я Лиза, запомни мой голос" / "меня зовут Миша, запомни голос"
+# "запомни мой голос, я Маша" / "я Лиза, запомни мой голос" / "меня зовут Иван, запомни голос"
 ENROLL = re.compile(r"запомни\s+(?:мой\s+)?голос\w*(?:\s+как|\s*,?\s*я|\s*,?\s*это)?\s+([а-яёa-z]+)", re.I)
 INTRO = re.compile(r"(?:\bя\s+|меня\s+зовут\s+|это\s+)([а-яё]+)\b.*запомни\s+(?:мой\s+)?голос", re.I)
 # family names by the stem: the recogniser bends them ("я Иван" -> "ля ивана")
