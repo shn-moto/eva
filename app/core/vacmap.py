@@ -544,12 +544,16 @@ def _near(p, gx, gy, d):
     return out
 
 
-def rects(poly_plan, align, most=5, cover=0.98, min_m2=0.2, cell_cm=5, holes=(), margin_m=0.0, min_side_cm=30, cuts=()):
+def rects(poly_plan, align, most=5, cover=0.98, min_m2=0.2, cell_cm=5, holes=(), margin_m=0.0, min_side_cm=30, cuts=(),
+          reach_cm=20):
     """An outline in plan metres -> up to `most` rectangles [x1, y1, x2, y2] in robot cm, axis-aligned in the
     robot's frame, inside the outline, greedily largest first until `cover` of it is taken. `holes` (outlines in
     plan metres: the built-ins) are left out with `margin_m` round them - the zone stops short of a cabinet the
     robot can drive into (2026-12-07: the corridor's zone took the shoe cabinet in, and he went for it). A strip
-    narrower than `min_side_cm` is not a zone (the robot is 35 cm wide). Cover 98 %: at 92 the corridor's niche
+    narrower than `min_side_cm` is not a zone (the robot is 35 cm wide) when it runs along a rectangle already taken
+    (within `reach_cm`: the robot's body sweeps it from there) - a passage of its own between two built-ins is
+    (2026-12-17: the bedroom's strip between the bed and the wardrobes, the margins leave its centre 17 cm, was
+    dropped and the room's zone was one strip by the east wall). Cover 98 %: at 92 the corridor's niche
     by the bathroom (8 % of it) was left out (2026-12-07). Cells of 5 cm: with 10 the cabinet's
     margin grew to 25 cm on a map turned half a degree. `cuts`: outlines taken out as they are, no margin -
     floor that belongs to another zone."""
@@ -577,7 +581,14 @@ def rects(poly_plan, align, most=5, cover=0.98, min_m2=0.2, cell_cm=5, holes=(),
             break
         left[i0:i1 + 1, j0:j1 + 1] = False
         if min(i1 - i0 + 1, j1 - j0 + 1) * cell_cm < min_side_cm:
-            continue
+            r = int(reach_cm / cell_cm)
+            near = np.zeros_like(left)
+            for x1, y1, x2, y2 in out:
+                a, b = int(round((y1 - lo[1]) / cell_cm)), int(round((x1 - lo[0]) / cell_cm))
+                c, d = int(round((y2 - lo[1]) / cell_cm)), int(round((x2 - lo[0]) / cell_cm))
+                near[max(0, a - r):c + r, max(0, b - r):d + r] = True
+            if near[i0:i1 + 1, j0:j1 + 1].mean() > 0.5:
+                continue
         out.append([round(float(lo[0] + j0 * cell_cm)), round(float(lo[1] + i0 * cell_cm)),
                     round(float(lo[0] + (j1 + 1) * cell_cm)), round(float(lo[1] + (i1 + 1) * cell_cm))])
     return out
