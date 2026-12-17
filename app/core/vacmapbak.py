@@ -123,6 +123,44 @@ cat {R}/ChargerPos.data; echo ===; cat $G/ChargerPos.data""", timeout=8) or ""
     return pose_off(mine, ref)
 
 
+def relocation(since, wait):
+    """Its own relocation at a start from the dock `since` s ago against the pose its boot gave it there (set_pose
+    from slam_info.cfg: it stands on the dock) - both in SLAM's frame. Waits up to `wait` s for the line.
+    -> ((cm, degrees) apart, the pose it took (x, y, yaw m / rad)) or None: no line, a failed relocation (its own
+    relocate_failed path), no ssh. (2026-12-17 11:47: «relocate_result 1 0.299 0.340 -1.730» against «set_pose
+    0.024 0.107 -1.591», the dock where it was - 36 cm and 8 degrees; it said ~0.5 s before the wheels moved.)"""
+    import subprocess
+    import threading
+    from core import vacvoice
+    cmd = vacvoice.ssh_cmd(f"""L=/run/shm/SLAM_fprintf.log; U=$(awk '{{print $1 - {since + 3:.0f}}}' /proc/uptime)
+grep -a ' set_pose ' $L | tail -1
+timeout {int(wait) + 1} tail -n 400 -f $L | awk -v u=$U '$2 == "relocate_result" && $1 + 0 > u {{print; fflush(); exit}}'""")
+    if not cmd:
+        return None
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
+    lines = []
+
+    def read():
+        for ln in proc.stdout:
+            lines.append(ln.split())
+    t = threading.Thread(target=read, daemon=True)
+    t.start()
+    t0 = time.time()
+    while time.time() - t0 < wait + 2 and not any(len(f) > 1 and f[1] == "relocate_result" for f in lines):
+        time.sleep(0.1)
+    proc.kill()
+    try:
+        boot = next(f for f in lines if len(f) > 4 and f[1] == "set_pose")
+        res = next(f for f in lines if len(f) > 5 and f[1] == "relocate_result")
+        if res[2] != "1":
+            return None
+        a, b = [float(v) for v in res[3:6]], [float(v) for v in boot[2:5]]
+    except (StopIteration, ValueError):
+        return None
+    turn = math.degrees((a[2] - b[2] + math.pi) % (2 * math.pi) - math.pi)
+    return (math.hypot(a[0] - b[0], a[1] - b[1]) * 100, abs(turn)), tuple(a)
+
+
 def _valetudo():
     """Valetudo's map now, as bytes for a copy, or None."""
     try:

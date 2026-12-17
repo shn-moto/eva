@@ -36,6 +36,7 @@ ZONE_TRIES = profile.tune("vacuum.zone_retries", 3)      # zone_failed: sent aga
 ZONE_WATCH = profile.tune("vacuum.zone_watch", 120)      # s past the first look to wait for its zone_failed
 OFF_CM = profile.tune("vacuum.start_off_cm", 10)         # its dock this far off the reference's at a start = lost
 OFF_DEG = profile.tune("vacuum.start_off_deg", 5)
+START_TRIES = profile.tune("vacuum.start_tries", 3)        # misplaced starts in a row before it stays on the dock
 # Roborock codes a new try can help with: bumper stuck, wheel blocked, stuck among obstacles; a lifted robot,
 # a full bin or a wound brush need hands (error3, 9, 5...)
 RETRY_ERRORS = {"2", "7", "8"}
@@ -296,9 +297,16 @@ WHY_NOT = {"relocate_failed": "не понял, где он: его карта �
 
 
 def _misplaced(asked, after):
-    """Watches the first seconds of a start from the dock: (cm, degrees) when the robot placed itself wrong on the
-    reference map (vacmapbak.start_off), None when right, not told or a command came."""
+    """Watches the first seconds of a start from the dock -> ((cm, degrees), the pose on the dock it took) when the
+    robot placed itself wrong on the reference map, None when right, not told or a command came. Its relocation
+    line first (vacmapbak.relocation: ~8.5 s in, before the wheels move), else the dock's place it writes as it
+    leaves the dock (vacmapbak.start_off, ~9 s in, once it moved)."""
     from core import vacmapbak
+    rel = vacmapbak.relocation(time.time() - asked, max(5.0, after - 12))
+    if rel:
+        off, pose = rel
+        log(f"vacuum: at the start it took itself {off[0]:.0f} cm, {off[1]:.0f}° off its place on the dock")
+        return (off, pose) if off[0] > OFF_CM or off[1] > OFF_DEG else None
     while time.time() - asked < after - 4:
         time.sleep(2)
         if _job["cmd_at"] > asked:
@@ -306,7 +314,7 @@ def _misplaced(asked, after):
         off = vacmapbak.start_off(time.time() - asked)
         if off:
             log(f"vacuum: at the start its dock is {off[0]:.0f} cm, {off[1]:.0f}° off the reference's")
-            return off if off[0] > OFF_CM or off[1] > OFF_DEG else None
+            return (off, None) if off[0] > OFF_CM or off[1] > OFF_DEG else None
     return None
 
 
@@ -333,42 +341,96 @@ def _ref_ready(asked):
     return "a command came" if _job["cmd_at"] > asked else None
 
 
-def _replace(what, after, asked, again, off):
-    """It left the dock misplaced on its map: home, the reference map again, the same start again - once.
-    -> True when taken care of here."""
-    for _ in range(5):
-        if _attrs().get("status") in ("cleaning", "moving"):
-            break
-        time.sleep(2)
-    else:
-        return False                    # refused by itself: the ordinary check tells
+def _status_now():
+    try:
+        return _attrs().get("status")
+    except Exception:
+        return None
+
+
+def _onto_dock(pose, asked):
+    """Back onto the dock it just left, without its navigation: its map is turned in its head, and «home» on it
+    misses a dock 30 cm away and drives into the wardrobe's corner (2026-12-17 11:48, it gave up near the dock).
+    Its own moves are still right relative to each other, so it is driven by hand to `pose` - where it stood on the
+    dock in that same frame (vacmapbak.relocation) - and only then told to dock. -> True when on the dock."""
+    from core import vacslip as s
+    if _status_now() == "docked":
+        return True
+    if pose:
+        try:
+            s._put({"action": "disable"})
+            time.sleep(1)
+            s._put({"action": "enable"})
+            time.sleep(1)
+            s._stream_start()
+            p = s._pose()
+            if p:
+                dx, dy = pose[0] - p[0], pose[1] - p[1]
+                d = math.hypot(dx, dy)
+                log(f"vacuum: {d * 100:.0f} cm from where it stood on the dock")
+                if 0.02 < d < 0.8:
+                    h = math.atan2(dy, dx)
+                    fwd = abs(s._ang(h - p[2])) < math.pi / 2
+                    moved = s._drive(asked, heading=h if fwd else s._ang(h + math.pi), dist=d + 0.04, back=not fwd, limit=12)
+                    log(f"vacuum: driven back to the dock by hand: {moved * 100:.0f} cm")
+        except Exception as e:
+            log(f"vacuum: back to the dock by hand: {e}")
+        finally:
+            try:
+                s._put({"action": "disable"})
+            except Exception:
+                pass
+            s._stream_stop()
+        time.sleep(4)
+        if _status_now() == "docked":
+            return True
+    if _job["cmd_at"] > asked:
+        return False
+    _vac()._call(_vac().BASIC, {"action": "home"})
+    t0 = time.time()
+    while time.time() - t0 < 120 and _job["cmd_at"] <= asked:
+        time.sleep(3)
+        if _status_now() == "docked":
+            return True
+    return False
+
+
+def _replace(what, after, asked, again, off, n):
+    """It left the dock misplaced on its map (n: the starts misplaced before this one): paused at once, back onto the
+    dock by hand, the reference map again, the same start again - up to vacuum.start_retries times; then it stays on
+    the dock and the family is told. Never left to clean on a turned map: it cleans the wrong rooms (2026-12-14, the
+    kitchen for the hall). -> True when taken care of here."""
+    (cm, deg), pose = off
     name = _vac().conf().get("name") or "Пылесос"
     HOLD[0] = True
     try:
-        log(f"vacuum: misplaced on its map, {what} stopped: home for the reference map")
-        _vac().send_home()
-        t0, st = time.time(), None
-        while st != "docked" and time.time() - t0 < 180 and _job["cmd_at"] <= asked:
-            time.sleep(3)
-            try:
-                st = _attrs().get("status")
-            except Exception:
-                continue
-        why = _ref_ready(asked) if st == "docked" else "a command came" if _job["cmd_at"] > asked else f"not home, {st}"
+        _vac()._call(_vac().BASIC, {"action": "pause"})
+        log(f"vacuum: misplaced on its map ({cm:.0f} cm, {deg:.0f}°), {what} paused: back onto the dock")
+        time.sleep(2)
+        if not _onto_dock(pose, asked):
+            if _job["cmd_at"] <= asked:
+                log(f"vacuum: {what}: did not get back onto the dock")
+                _note(f"неверно понял, где он на карте, и не смог вернуться на базу; {what} не убрано")
+                _tell(f"{name} при старте неверно понял, где он на карте ({cm:.0f} см, {deg:.0f}°), и не смог заехать "
+                      f"обратно на базу. Поставь его на базу, пожалуйста: {what} не убрано.")
+            return True
+        last = n + 1 >= START_TRIES
+        why = "gave up" if last else _ref_ready(asked)
         if why:
             log(f"vacuum: {what} not started again: {why}")
             if why != "a command came":
-                _note(f"неверно понял, где он, остановила; {what} не убрано")
-                _tell(f"{name} неверно понял, где он на карте, я его остановила. Снова отправить не вышло, не убрано: {what}.")
+                _note(f"{n + 1} {'раза' if 2 <= n + 1 <= 4 else 'раз'} подряд неверно понял при старте, где он на карте; оставила на базе, {what} не убрано")
+                _tell(f"{name} {n + 1} {'раза' if 2 <= n + 1 <= 4 else 'раз'} подряд при старте неверно понял, где он на карте ({cm:.0f} см, {deg:.0f}°). "
+                      f"Оставила его на базе, {what} не убрано.")
             return True
         again()
-        log(f"vacuum: started again after a misplaced start: {what}")
-        _note(f"неверно понял, где он на карте ({off[0]:.0f} см, {off[1]:.0f}°); вернула домой, напомнила карту и "
-              f"запустила {what} снова")
-        verify_start(what, after, again=again, replaced=True)
+        log(f"vacuum: started again after a misplaced start ({n + 1}/{START_TRIES}): {what}")
+        _note(f"при старте неверно понял, где он на карте ({cm:.0f} см, {deg:.0f}°); вернула на базу, напомнила карту "
+              f"и запустила {what} снова")
+        verify_start(what, after, again=again, replaced=n + 1)
         for _ in range(10):             # the rooms waiting see it cleaning, not docked
             time.sleep(2)
-            if _attrs().get("status") in ("cleaning", "moving"):
+            if _status_now() in ("cleaning", "moving"):
                 break
     except Exception as e:
         log(f"vacuum: a misplaced start: {e}")
@@ -377,7 +439,7 @@ def _replace(what, after, asked, again, off):
     return True
 
 
-def verify_start(what, after=30, again=None, n=0, replaced=False):
+def verify_start(what, after=30, again=None, n=0, replaced=0):
     """Eva said «поехал» right away; half a minute later she looks whether it did (2026-12-07: a zone from the dock,
     the robot lost in a map from an earlier boot said relocate_failed and was charging again in 10 s - and she had
     said it went). A failed start goes to vacuum.notify in Telegram, with the robot's own reason.
@@ -387,24 +449,18 @@ def verify_start(what, after=30, again=None, n=0, replaced=False):
     not the same each time: 2026-12-11 21:57 it stood a minute in the nursery's doorway, a wall of the reference
     map (made with that door shut) in front of it, and gave up; sent again at 22:04 it took another way in
     (user: «сделай чтоб ева отправляла его несколько раз при фэйле»).
-    With `again` the robot's place on the map is looked at first, ~10 s in (user, 2026-12-14): misplaced - home, the
-    map, the start again (`replaced`). Misplaced the second time too it goes on - the dock may have been moved, it
-    would never clean again otherwise - and the family is told that the zones are shifted."""
+    With `again` the robot's place on the map is looked at first, ~9 s in (user, 2026-12-14): misplaced - paused,
+    back onto the dock, the map, the start again (`replaced`: the times so far; _replace)."""
     asked = time.time()
 
     def run():
-        off = None
         if again:
             try:
                 off = _misplaced(asked, after)
-                if off and not replaced and _replace(what, after, asked, again, off):
+                if off and _replace(what, after, asked, again, off, replaced):
                     return
             except Exception as e:
                 log(f"vacuum: the place at the start: {e}")
-        if off and replaced:
-            _note(f"и со второго раза стоит на карте со сдвигом {off[0]:.0f} см, {off[1]:.0f}°; {what} убирает так")
-            _tell(f"{_vac().conf().get('name') or 'Пылесос'} и со второго раза неверно понял, где он: сдвиг "
-                  f"{off[0]:.0f} см, поворот {off[1]:.0f}°. Убирает ({what}), но может заехать не туда. Проверь, не сдвинута ли база.")
         time.sleep(max(0.0, after - (time.time() - asked)))
         try:
             st = _attrs()
