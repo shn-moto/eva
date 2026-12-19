@@ -21,7 +21,8 @@ stays. Eva never deletes or edits an approved copy.
 - relocate_failed at the dock: the same, and the start is sent again once; zone_failed: the zone sent again from the
   dock up to vacuum.zone_retries times once the reference is back (core/vacrescue.py verify_start);
 - the right map and a wrong place on it: start_off() compares the dock's place it writes as it leaves the dock with
-  the reference's; off - home, the reference again, the start again (core/vacrescue.py verify_start).
+  the reference's, relocation() does it before it leaves; off - paused, the reference again, the start again
+  (core/vacrescue.py verify_start).
 """
 import json
 import math
@@ -123,42 +124,54 @@ cat {R}/ChargerPos.data; echo ===; cat $G/ChargerPos.data""", timeout=8) or ""
     return pose_off(mine, ref)
 
 
-def relocation(since, wait):
-    """Its own relocation at a start from the dock `since` s ago against the pose its boot gave it there (set_pose
-    from slam_info.cfg: it stands on the dock) - both in SLAM's frame. Waits up to `wait` s for the line.
-    -> ((cm, degrees) apart, the pose it took (x, y, yaw m / rad)) or None: no line, a failed relocation (its own
-    relocate_failed path), no ssh. (2026-12-17 11:47: «relocate_result 1 0.299 0.340 -1.730» against «set_pose
-    0.024 0.107 -1.591», the dock where it was - 36 cm and 8 degrees; it said ~0.5 s before the wheels moved.)"""
-    import subprocess
-    import threading
-    from core import vacvoice
-    cmd = vacvoice.ssh_cmd(f"""L=/run/shm/SLAM_fprintf.log; U=$(awk '{{print $1 - {since + 3:.0f}}}' /proc/uptime)
-grep -a ' set_pose ' $L | tail -1
-timeout {int(wait) + 1} tail -n 400 -f $L | awk -v u=$U '$2 == "relocate_result" && $1 + 0 > u {{print; fflush(); exit}}'""")
-    if not cmd:
-        return None
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
-    lines = []
+# Runs on the robot (perl is all it has): reads SLAM's log itself and gives the pause to its own Valetudo.
+GUARD = r"""
+use strict; use IO::Socket::INET; $|=1;
+my ($since,$wait,$cm,$deg)=@ARGV;
+sub up { open my $u,'<','/proc/uptime'; my $l=<$u>; (split ' ',$l)[0] }
+my $from=up()-$since-2; my $end=up()+$wait; my (@boot,$buf); $buf='';
+open F,'<','/run/shm/SLAM_fprintf.log' or die;
+while (1) {
+  while (defined(my $l=<F>)) {
+    $buf.=$l; next unless $buf=~/\n$/; my @f=split ' ',$buf; $buf='';
+    if (@f>1 and $f[1] eq 'resume' and $f[0]<=$from) { print "ran\n"; exit }
+    next unless @f>4;
+    @boot=@f[2..4] if $f[1] eq 'set_pose';
+    next unless $f[1] eq 'relocate_result' and $f[0]>$from;
+    if ($f[2] ne '1' or !@boot) { print "failed\n"; exit }
+    my $d=100*sqrt(($f[3]-$boot[0])**2+($f[4]-$boot[1])**2);
+    my $t=$f[5]-$boot[2]; $t-=6.2831853 while $t>3.1415927; $t+=6.2831853 while $t<-3.1415927;
+    $t=abs($t)*57.29578; my $s='-';
+    if ($d>$cm or $t>$deg) {
+      my $b='{"action":"pause"}'; $s='no answer';
+      my $c=IO::Socket::INET->new(PeerAddr=>'127.0.0.1:80',Timeout=>3);
+      if ($c) { print $c "PUT /api/v2/robot/capabilities/BasicControlCapability HTTP/1.0\r\nHost: localhost\r\n".
+        "Content-Type: application/json\r\nContent-Length: ".length($b)."\r\n\r\n$b"; $s=(split ' ',<$c>||'x x')[1]; } }
+    printf "%.1f %.1f %s %s %s %s %.2f\n",$d,$t,@f[3..5],$s,up()-$f[0]; exit;
+  }
+  seek(F,0,1); last if up()>$end; select(undef,undef,undef,0.02);
+}
+"""
 
-    def read():
-        for ln in proc.stdout:
-            lines.append(ln.split())
-    t = threading.Thread(target=read, daemon=True)
-    t.start()
-    t0 = time.time()
-    while time.time() - t0 < wait + 2 and not any(len(f) > 1 and f[1] == "relocate_result" for f in lines):
-        time.sleep(0.1)
-    proc.kill()
+
+def relocation(since, wait, cm, deg):
+    """Its own relocation at a start from the dock `since` s ago against the pose its boot gave it there (set_pose
+    from slam_info.cfg: it stands on the dock) - both in SLAM's frame. More than `cm` or `deg` apart - the robot is
+    paused on the spot, by a script on the robot itself: the line comes 0.25 s before its wheels are let go, and
+    paused within that it has not left the dock. -> ((cm, degrees) apart, the pose it took (x, y, yaw m / rad),
+    paused) or None: no line in `wait` s, a failed relocation (its own relocate_failed path), no ssh, or not the
+    first start since its boot (it may stand anywhere then, the boot's pose says nothing).
+    (2026-12-19: the same map, the same dock, the same command - 3 starts of 6 landed in one and the same false place,
+    33-36 cm and 12 degrees off, the others within 7 cm. It is chance, so a new boot and a new start cure it. The line
+    used to be watched from the hub through awk, which holds a pipe's lines back: 11 s late, 58 cm off the dock.)"""
+    out = (_ssh(f"perl - {since:.1f} {wait:.0f} {cm} {deg}", timeout=wait + 12, data=GUARD.encode()) or "").split()
     try:
-        boot = next(f for f in lines if len(f) > 4 and f[1] == "set_pose")
-        res = next(f for f in lines if len(f) > 5 and f[1] == "relocate_result")
-        if res[2] != "1":
-            return None
-        a, b = [float(v) for v in res[3:6]], [float(v) for v in boot[2:5]]
-    except (StopIteration, ValueError):
+        d, turn, x, y, yaw = (float(q) for q in out[:5])
+    except ValueError:
         return None
-    turn = math.degrees((a[2] - b[2] + math.pi) % (2 * math.pi) - math.pi)
-    return (math.hypot(a[0] - b[0], a[1] - b[1]) * 100, abs(turn)), tuple(a)
+    if out[5] != "-":
+        log(f"vacuum: misplaced start: paused {out[6]} s after its relocation (answer {out[5]})")
+    return (d, turn), (x, y, yaw), out[5] == "200"
 
 
 def _valetudo():

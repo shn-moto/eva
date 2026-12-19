@@ -524,7 +524,13 @@ def watch():
                 if st != last and last is not None:      # the page's journal (admin «Пылесос»: eva_log)
                     log(f"vacuum: status {last} -> {st}" + (f" ({s['flag']})" if s.get("flag") not in (None, "none") else "")
                         + f", battery {s.get('battery')}%" + (f", error: {s['error']}" if s.get("error") else ""))
-                if st == "docked" and last not in (None, "docked", "idle"):
+                if vacrescue.HOLD[0]:           # a misplaced start is being done again: its map, its dock are there
+                    last = st
+                    time.sleep(20)
+                    continue
+                # idle -> docked: put there by hand, or by the rescue between two polls (2026-12-19: the run's
+                # turned map stayed in its head)
+                if st == "docked" and (last not in (None, "docked", "idle") or last == "idle" and vacmapbak.in_head() is False):
                     vacmapbak.after_run()       # the run kept aside, the reference map back in its head
                 elif st == "idle" and last not in (None, "docked", "idle"):
                     fit_now()
