@@ -111,9 +111,11 @@ function move(k) { T += k * (+$('win').value) * 0.8; strip(); draw(); }
 
 function summary() {
   const bs = D.beats.filter(b => b), rr = bs.map(b => b[1]).sort((a, b) => a - b);
-  const q = p => rr.length ? Math.round(60000 / rr[Math.floor((1 - p) * (rr.length - 1))]) : '—';
-  $('sum').innerHTML = `<p>${D.notes} пакетов, ${bs.length} ударов; пульс по интервалам: медиана ${q(.5)}, ` +
-    `нижний 1 % ${q(.01)}, верхний 1 % ${q(.99)} уд/мин; потерь: ${D.lost.reduce((a, c) => a + c.lost, 0)}; без контакта: ${D.no_contact}</p>`;
+  const v = rr.length ? rr.map(r => 60000 / r).sort((a, b) => a - b) : D.bpm.map(x => x[1]).filter(x => x).sort((a, b) => a - b);
+  const q = p => v.length ? Math.round(v[Math.floor(p * (v.length - 1))]) : '—';
+  $('sum').innerHTML = `<p>${D.notes} пакетов, ${bs.length} ударов` + (rr.length ? '' : ' (датчик не шлёт RR-интервалы: только его пульс)') +
+    `; пульс ${rr.length ? 'по интервалам' : 'датчика'}: медиана ${q(.5)}, нижний 1 % ${q(.01)}, верхний 1 % ${q(.99)} уд/мин; ` +
+    `потерь: ${D.lost.reduce((a, c) => a + c.lost, 0)}; без контакта: ${D.no_contact}</p>`;
   const name = {pause: 'длинный интервал', missed: 'похоже, пропущенный удар', low: 'низкий пульс за минуту'};
   $('marks').innerHTML = D.marks.slice(-300).map(m => `<div data-t="${m.t}">${hms(m.t)} — ${name[m.kind]}: ` +
     (m.kind === 'low' ? m.bpm + ' уд/мин' : m.rr + ' мс (соседние ' + m.near + ')') + '</div>').join('');

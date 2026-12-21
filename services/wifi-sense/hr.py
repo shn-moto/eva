@@ -138,10 +138,21 @@ def beats(ls):
     return out
 
 
-def marks(bs, low=40, pause=2000):
+def marks(bs, low=40, pause=2000, bpm=()):
     """What stands out in the beats: long intervals (each with the neighbours' median: ~2x = a beat the strap missed,
-    more likely than a pause), minutes whose median rate is under `low`."""
+    more likely than a pause), minutes whose median rate is under `low`. A strap that sends no RR (Garmin HRM-Pro Plus
+    over BLE: flags 0, bpm only - 2026-12-21): the low minutes by its own bpm."""
     out, run = [], [b for b in bs if b]
+    if not run:
+        minute = {}
+        for t, v in bpm:
+            if v:
+                minute.setdefault(int(t // 60), []).append(v)
+        for m, vs in sorted(minute.items()):
+            vs.sort()
+            if vs[len(vs) // 2] < low and len(vs) >= 10:
+                out.append({"t": m * 60, "kind": "low", "bpm": vs[len(vs) // 2]})
+        return out
     for i, (t, r) in enumerate(run):
         if r < pause:
             continue
@@ -165,5 +176,6 @@ def data(t0, t1, low=40, pause=2000):
     bs = beats(ls)
     cuts = [{"t": x["t"], "lost": x["gap"]} for x in ls if x.get("gap")]
     off = [x["t"] for x in ls if x.get("c") == 2]
-    return {"from": t0, "to": t1, "bpm": [[round(x["t"], 1), x["bpm"]] for x in ls], "beats": bs,
-            "marks": marks(bs, low, pause), "lost": cuts, "no_contact": len(off), "notes": len(ls)}
+    bpm = [[round(x["t"], 1), x["bpm"]] for x in ls]
+    return {"from": t0, "to": t1, "bpm": bpm, "beats": bs, "marks": marks(bs, low, pause, bpm), "lost": cuts,
+            "no_contact": len(off), "notes": len(ls)}
