@@ -59,7 +59,7 @@ def main():
                      "nearest_node": {"enabled": True, "max_distance": 10}},
         "floors": [{"id": "home", "name": "Квартира", "bounds": [[0, 0, 0], [w, h, home.get("height", 2.6)]], "rooms": rooms}],
         "nodes": out_nodes,
-        "devices": [{"id": "irk:*"}],
+        "devices": [{"id": "irk:*"}, {"id": "phone:*"}],          # phone:<who> = an IRK enrolled under that name
     }
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     fd = os.open(OUT + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
