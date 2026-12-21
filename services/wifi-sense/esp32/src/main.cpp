@@ -36,7 +36,7 @@
 #define BOARD_NAME "bare"
 #endif
 
-static const int VERSION = 10;
+static const int VERSION = 11;
 static const int RATE = 40, NC = 51, MAX_TX = 24, HTTP_PORT = 8915, UDP_PORT = 8916;
 static const uint8_t ALL[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
@@ -164,6 +164,7 @@ static void hr_task(void *) {
     if (!ok) vTaskDelay(pdMS_TO_TICKS(17000));    // no strap on (it sleeps off the chest): look again in 20 s
   }
 }
+
 
 static void hr_start() {
   if (hr_started) return;
@@ -612,6 +613,10 @@ void setup() {
   in_portal = false;
   WiFi.setAutoReconnect(true);
   Serial.printf("# wifi %s ch %d %s\n", WiFi.SSID().c_str(), WiFi.channel(), WiFi.localIP().toString().c_str());
+  // the core frees the BT controller's memory at boot unless btInUse() says yes, and its "yes" (esp32-hal-bt.c) is
+  // linked only when something of that file is used: v10 had the weak "no", and BLE started later by the hub's word
+  // crashed the node in a loop (2026-12-21, node 10). Kept on every node: some tens of KB of RAM.
+  Serial.printf("# bt %d\n", btStarted());
   start_radio();
   udp.begin(UDP_PORT + 1);
 }
