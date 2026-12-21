@@ -53,7 +53,7 @@ def main():
         "map": {"flip_x": False, "flip_y": False, "wall_thickness": 0.1},
         "timeout": 30,
         "away_timeout": 120,
-        "device_retention": "30d",
+        "device_retention": "1d",          # the nodes send only "phone:" and "node:" ids (their "include"), nothing else is kept
         "optimization": {"enabled": False},
         "locators": {"nadaraya_watson": {"enabled": True, "floors": ["home"], "bandwidth": 0.5, "kernel": "gaussian"},
                      "nearest_node": {"enabled": True, "max_distance": 10}},
