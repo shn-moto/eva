@@ -36,7 +36,7 @@
 #define BOARD_NAME "bare"
 #endif
 
-static const int VERSION = 11;
+static const int VERSION = 12;
 static const int RATE = 40, NC = 51, MAX_TX = 24, HTTP_PORT = 8915, UDP_PORT = 8916;
 static const uint8_t ALL[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
@@ -169,6 +169,10 @@ static void hr_task(void *) {
 static void hr_start() {
   if (hr_started) return;
   hr_started = true;
+  // Wi-Fi and BT together need the Wi-Fi's modem sleep, else the coexistence library aborts ("Should enable WiFi modem
+  // sleep when both WiFi and Bluetooth are enabled": v10-v11 looped on node 10, 2026-12-21). It costs this node's CSI.
+  WiFi.setSleep(true);
+  esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
   hrq = xQueueCreate(16, sizeof(HrNote));
   NimBLEDevice::init("");
   xTaskCreatePinnedToCore(hr_task, "strap", 6144, NULL, 1, NULL, 0);
@@ -399,6 +403,10 @@ static void read_config(const String &body) {
   if (strcmp(pin, hr_pin)) snprintf(hr_pin, sizeof(hr_pin), "%s", pin);
   hr_want = (hv.is<bool>() && hv.as<bool>()) || pin[0];
   if (hr_want) hr_start();
+  else if (hr_started) {                                  // taken off: BLE and the modem sleep go with a restart
+    delay(300);
+    ESP.restart();
+  }
   bool o = d["off"] | false;
   if (o != off) {                                         // sensing switched on the hub (admin «Датчики»)
     off = o;
@@ -468,7 +476,7 @@ static void hello() {
   String u = "http://" + hub.toString() + ":" + String(HTTP_PORT) + "/node/hello?mac=" + mac + "&board=" BOARD_NAME "&ver=" + String(VERSION)
              + "&ip=" + WiFi.localIP().toString() + "&bssid=" + WiFi.BSSIDstr() + "&ch=" + String(WiFi.channel())
              + "&rssi=" + String(WiFi.RSSI()) + "&up=" + String(millis() / 1000) + "&heard=" + String(v_heard)
-             + "&ssid=" + urlsafe(WiFi.SSID()) + "&join=" + join_state + "&lost=" + String((unsigned)n_lost) + "&drop=" + String((unsigned)n_drop);
+             + "&ssid=" + urlsafe(WiFi.SSID()) + "&join=" + join_state + "&lost=" + String((unsigned)n_lost) + "&drop=" + String((unsigned)n_drop) + "&rst=" + String((int)esp_reset_reason());
   if (hr_started)
     u += "&hr=" + String(hr_held ? 1 : 0) + "&hrdev=" + String(hr_dev) + "&hrname=" + urlsafe(String(hr_name)) + "&hrbat=" + String(hr_batt);
   if (h.begin(u)) {

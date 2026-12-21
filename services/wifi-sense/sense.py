@@ -435,7 +435,7 @@ def node_hello(request: Request):
             nodes_save(d)
         me = d[mac]
         n = NODES.setdefault(me["id"], {})
-        n.update({k: q.get(k) for k in ("board", "ip", "bssid", "ch", "rssi", "up", "heard", "lost_tx", "drop", "ssid", "join")}, hello=time.time())
+        n.update({k: q.get(k) for k in ("board", "ip", "bssid", "ch", "rssi", "up", "heard", "lost_tx", "drop", "ssid", "join", "rst")}, hello=time.time())
     tx = [[v["id"], m] for m, v in d.items() if v["id"] != me["id"]]
     tx += [[int(i), t["mac"].lower()] for i, t in c.get("transmitters", {}).items()]
     fw = int(c.get("fw_try", {}).get(str(me["id"]), c.get("fw", 0)))
@@ -543,7 +543,7 @@ def nodes_get():
             n = NODES.get(v["id"], {})
             lk = {k: x for k, x in LINKS.items() if k.endswith(f">{v['id']}") and x.times and now - x.times[-1] < 3}
             out.append({"mac": mac, **v, "ver": n.get("ver"), "ip": n.get("ip"), "wifi": names.get((n.get("bssid") or "").lower(), n.get("bssid")),
-                        "ssid": n.get("ssid"), "rssi": n.get("rssi"), "up": n.get("up"),
+                        "ssid": n.get("ssid"), "rssi": n.get("rssi"), "up": n.get("up"), "rst": n.get("rst"),
                         "join": JOINS.get(mac), "scan": SCANS.get(mac, {}).get("nets"), "scan_at": SCANS.get(mac, {}).get("t"), "joined": n.get("join"), "lost": n.get("lost", 0), "age": round(now - n["seen"], 1) if n.get("seen") else None,
                         "links": {k.split(">")[0]: round(x.rssi) for k, x in sorted(lk.items())}})
     return sorted(out, key=lambda x: x["id"])

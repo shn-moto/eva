@@ -60,8 +60,9 @@ strap takes 2-3 connections): one writes at a time. `GET /hr/page`: the night - 
 beats with their intervals, the long ones (~2x the neighbours = a beat the strap missed, not a pause), low minutes.
 No waveform comes over BLE: a rhythm, not an ECG. Nodes without it never start BLE.
 
-BLE and Wi-Fi share one radio: what it costs the CSI of that node is to be measured with sensing on (it was off when
-v10 went in). A new firmware goes to one node first: `deploy/wifi-sense-fw.sh --node N` ("fw_try" in sense.json).
+BLE and Wi-Fi share one radio, and with both on the Wi-Fi must use modem sleep (the coexistence library aborts
+otherwise: v10-v11 looped on a node) - the strap's node switches to it, which costs its CSI: what is left is to be
+measured with sensing on. Taken off the list, the node restarts without BLE. `/nodes` "rst" = esp_reset_reason(). A new firmware goes to one node first: `deploy/wifi-sense-fw.sh --node N` ("fw_try" in sense.json).
 
 ## Teaching (the tablet page `http://<hub>:8908/teach`)
 
