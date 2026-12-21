@@ -153,7 +153,7 @@ mqtt)
 printf 'listener 1883\nallow_anonymous false\npassword_file /mosquitto/config/passwd\npersistence true\npersistence_location /mosquitto/data/\nlog_dest stdout\nlog_type error\nlog_type warning\n' > \$d/mosquitto.conf; \
 . \$d/eva.env; rm -f \$d/passwd; touch \$d/passwd; \
 docker run --rm -v \$d:/mosquitto/config $image mosquitto_passwd -b /mosquitto/config/passwd \$MQTT_USER \$MQTT_PASS; \
-docker run --rm -v \$d:/mosquitto/config $image sh -c 'chown mosquitto:mosquitto /mosquitto/config/passwd /mosquitto/config/data; chmod 600 /mosquitto/config/passwd'; \
+docker run --rm -v \$d:/mosquitto/config $image sh -c 'chown mosquitto:root /mosquitto/config/passwd; chown mosquitto:mosquitto /mosquitto/config/data; chmod 600 /mosquitto/config/passwd'; \
 docker rm -f $name >/dev/null 2>&1; docker run -d --name $name --restart unless-stopped -p 1883:1883 \
 -v \$d/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro -v \$d/passwd:/mosquitto/config/passwd:ro -v \$d/data:/mosquitto/data $image >/dev/null; \
 for i in \$(seq 20); do docker exec $name mosquitto_pub -h 127.0.0.1 -u \$MQTT_USER -P \$MQTT_PASS -t eva/ping -m 1 2>/dev/null && echo $name up && exit 0; sleep 1; done; echo $name NOT up; docker logs --tail 15 $name; exit 1"
