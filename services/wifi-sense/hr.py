@@ -7,7 +7,7 @@ A beat the strap missed (a dry contact) shows as one interval ~twice its neighbo
 
     DATA/hr/conf.json      {"nodes": [10], "mac": ""}  which nodes look for a strap; mac "" = the first one found
                            is kept (nobody else's strap is held after that)
-    DATA/hr/<day>.jsonl    one line a notification: {"t", "bpm", "rr": [ms...], "c": contact, "n": node, "seq",
+    DATA/hr/<day>.jsonl    one line a notification: {"t", "bpm", "rr": [ms...], "c": contact, "n": node, "seq", "f": flags,
                            "gap": notifications lost before it}. The day is the hub's local date.
 
 Packets (UDP :8916, little-endian): "EVH1", u8 node, u8 version, u8 flags, i8 battery, u32 seq, u32 us now,
@@ -85,7 +85,7 @@ def packet(data):
         t = now - ((us - at) % (1 << 32)) / 1e6
         contact = (flags >> 1) & 3                # 3 = touching, 2 = not touching, 0/1 = the strap does not say
         NOW.update(node=node, bpm=bpm, t=t, battery=batt, contact=contact, rssi=rssi, rr=rr)
-        line = {"t": round(t, 3), "bpm": bpm, "rr": rr, "c": contact, "n": node, "seq": seq}
+        line = {"t": round(t, 3), "bpm": bpm, "rr": rr, "c": contact, "n": node, "seq": seq, "f": flags}
         if gap:
             line["gap"] = gap
         day = datetime.date.fromtimestamp(t).isoformat()
