@@ -18,7 +18,7 @@ HUB_KEY=${HUB_KEY:?set HUB_KEY in deploy/local.env}
 HUB_KEY=${HUB_KEY/#\~/$HOME}
 SSH=(ssh -i "$HUB_KEY" -o ConnectTimeout=10 "$HOST")
 
-svc=${1:?service: stt | music | router | gpu-arbiter | admin | print | eyes | rtmp | gopro | wifi-sense | brain | go2rtc}
+svc=${1:?service: stt | music | router | gpu-arbiter | admin | print | eyes | rtmp | gopro | wifi-sense | brain | go2rtc | mqtt | espresense}
 ref=${2:-origin/main}
 git fetch -q origin
 sha=$(git rev-parse --verify "$ref^{commit}")
@@ -143,6 +143,29 @@ go2rtc)
 docker rm -f $name >/dev/null 2>&1; docker pull -q $image >/dev/null; docker run -d --name $name --restart unless-stopped --network host \
 -v \$HOME/eva-data/go2rtc:/config -v /etc/localtime:/etc/localtime:ro $image >/dev/null \
 && for i in \$(seq 30); do curl -sf localhost:$port/api >/dev/null && echo $name up && exit 0; sleep 1; done; echo $name NOT up; docker logs --tail 15 $name; exit 1"
+    exit $? ;;
+mqtt)
+    # no source of ours: mosquitto for the BLE presence nodes (ESPresense) and their companion. One user, made here once:
+    # ~/eva-data/mqtt/eva.env (600, MQTT_USER / MQTT_PASS - never printed), passwd hashed from it. No anonymous clients.
+    image=eclipse-mosquitto:2; name=eva-mqtt; port=1883
+    "${SSH[@]}" "set -e; d=~/eva-data/mqtt; mkdir -p \$d/data; chmod 700 \$d; \
+[ -f \$d/eva.env ] || { umask 077; printf 'MQTT_USER=eva\nMQTT_PASS=%s\n' \$(head -c 18 /dev/urandom | base64 | tr -dc A-Za-z0-9) > \$d/eva.env; }; \
+printf 'listener 1883\nallow_anonymous false\npassword_file /mosquitto/config/passwd\npersistence true\npersistence_location /mosquitto/data/\nlog_dest stdout\nlog_type error\nlog_type warning\n' > \$d/mosquitto.conf; \
+. \$d/eva.env; rm -f \$d/passwd; touch \$d/passwd; \
+docker run --rm -v \$d:/mosquitto/config $image mosquitto_passwd -b /mosquitto/config/passwd \$MQTT_USER \$MQTT_PASS; \
+docker run --rm -v \$d:/mosquitto/config $image sh -c 'chown mosquitto:mosquitto /mosquitto/config/passwd /mosquitto/config/data; chmod 600 /mosquitto/config/passwd'; \
+docker rm -f $name >/dev/null 2>&1; docker run -d --name $name --restart unless-stopped -p 1883:1883 \
+-v \$d/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro -v \$d/passwd:/mosquitto/config/passwd:ro -v \$d/data:/mosquitto/data $image >/dev/null; \
+for i in \$(seq 20); do docker exec $name mosquitto_pub -h 127.0.0.1 -u \$MQTT_USER -P \$MQTT_PASS -t eva/ping -m 1 2>/dev/null && echo $name up && exit 0; sleep 1; done; echo $name NOT up; docker logs --tail 15 $name; exit 1"
+    exit $? ;;
+espresense)
+    # no source of ours: ESPresense-companion - phones' positions on the plan from the BLE presence nodes (MQTT).
+    # ~/eva-data/espresense/espresense/config.yaml (600, not in git: the plan, the nodes, the broker's password) is made by
+    # services/espresense/make_config.py. Its page :8267.
+    image=espresense/espresense-companion:2.6.8; name=eva-espresense; port=8267
+    "${SSH[@]}" "docker rm -f $name >/dev/null 2>&1; docker pull -q $image >/dev/null; docker run -d --name $name --restart unless-stopped --network host \
+-v \$HOME/eva-data/espresense:/config -v /etc/localtime:/etc/localtime:ro --memory 1g $image >/dev/null \
+&& for i in \$(seq 60); do curl -sf localhost:$port/ >/dev/null && echo $name up && exit 0; sleep 1; done; echo $name NOT up; docker logs --tail 25 $name; exit 1"
     exit $? ;;
 *) echo "unknown service $svc" >&2; exit 1 ;;
 esac
