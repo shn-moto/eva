@@ -14,6 +14,11 @@
 //   the data  UDP :8916, little-endian: "EVS5", u8 id, u8 version, u8 count, u8 0, u32 seq, u32 us of the packet,
 //             then count x {u8 tx, i8 rssi, u32 us, u8 amplitude[51]}
 //   the beat  a broadcast ESP-NOW frame RATE times a second: what the other nodes measure this one by
+//   a strap   (v10, only where the hub's hello says "hr": true or a strap's address) a BLE heart-rate strap (service
+//             0x180D) is found and held; every notification goes to the hub by UDP :8916: "EVH1", u8 id, u8 version,
+//             u8 flags (0x2A37's own), i8 battery %, u32 seq, u32 us now, u32 us of the notification, u16 bpm, u8 n,
+//             i8 rssi, n x u16 RR (1/1024 s). Independent of the sensing switch. BLE shares the radio with Wi-Fi: it
+//             scans 3 s in 20 at a 30 % window while no strap is held, a connection costs a slot a second.
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
@@ -23,6 +28,7 @@
 #include <WiFiManager.h>
 #include <WiFiMulti.h>
 #include <WiFiUdp.h>
+#include <NimBLEDevice.h>
 #include "esp_now.h"
 #include "esp_wifi.h"
 
@@ -30,7 +36,7 @@
 #define BOARD_NAME "bare"
 #endif
 
-static const int VERSION = 9;
+static const int VERSION = 10;
 static const int RATE = 40, NC = 51, MAX_TX = 24, HTTP_PORT = 8915, UDP_PORT = 8916;
 static const uint8_t ALL[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
@@ -58,6 +64,115 @@ static Live *lives[32];
 static volatile uint32_t n_heard = 0, n_drop = 0, n_sent = 0, n_pkts = 0, n_lost = 0;
 static volatile int v_heard = 0, v_sent = 0, v_up = 0;
 static uint32_t hub_seen = 0;
+
+// ---- a heart-rate strap (v10) ----
+struct HrNote { uint32_t us; uint16_t bpm; uint8_t flags, n; int8_t rssi; uint16_t rr[9]; };
+struct __attribute__((packed)) HrHead { char magic[4]; uint8_t id, ver, flags; int8_t batt; uint32_t seq, us, at; uint16_t bpm; uint8_t n; int8_t rssi; };
+static QueueHandle_t hrq;
+static volatile bool hr_want = false, hr_started = false, hr_held = false;
+static volatile int8_t hr_batt = -1, hr_rssi = 0;
+static char hr_pin[18] = "";                      // the strap the hub names: no other is connected (a neighbour's)
+static char hr_dev[18] = "", hr_name[24] = "";    // the strap held now / last
+static NimBLEClient *hr_client = nullptr;
+static NimBLERemoteCharacteristic *hr_char = nullptr;
+
+static void on_hr(NimBLERemoteCharacteristic *, uint8_t *d, size_t n, bool) {   // the BLE host task
+  if (n < 2) return;
+  HrNote b = {};
+  b.us = micros();
+  b.flags = d[0];
+  size_t i;
+  if (d[0] & 1) {                                 // bpm as u16
+    if (n < 3) return;
+    b.bpm = d[1] | (d[2] << 8);
+    i = 3;
+  } else {
+    b.bpm = d[1];
+    i = 2;
+  }
+  if (d[0] & 8) i += 2;                           // energy expended: skipped
+  if (d[0] & 16)
+    for (; i + 1 < n && b.n < 9; i += 2) b.rr[b.n++] = d[i] | (d[i + 1] << 8);
+  b.rssi = hr_rssi;                                // read by the strap's task: no HCI call from the host's callback
+  xQueueSend(hrq, &b, 0);
+}
+
+static bool hr_connect(const NimBLEAddress &a, const std::string &name) {
+  if (!hr_client) {
+    hr_client = NimBLEDevice::createClient();
+    hr_client->setConnectTimeout(6);
+    // 0.5-1 s between connection events: the strap notifies once a second, the Wi-Fi keeps the rest of the air
+    hr_client->setConnectionParams(400, 800, 0, 600);
+  }
+  if (!hr_client->connect(a)) return false;
+  NimBLERemoteService *s = hr_client->getService(NimBLEUUID((uint16_t)0x180D));
+  hr_char = s ? s->getCharacteristic(NimBLEUUID((uint16_t)0x2A37)) : nullptr;
+  if (!hr_char || !hr_char->canNotify() || !hr_char->subscribe(true, on_hr)) {
+    hr_client->disconnect();
+    return false;
+  }
+  NimBLERemoteService *bs = hr_client->getService(NimBLEUUID((uint16_t)0x180F));
+  NimBLERemoteCharacteristic *bc = bs ? bs->getCharacteristic(NimBLEUUID((uint16_t)0x2A19)) : nullptr;
+  if (bc && bc->canRead()) hr_batt = (int8_t)bc->readValue<uint8_t>();
+  snprintf(hr_dev, sizeof(hr_dev), "%s", a.toString().c_str());
+  snprintf(hr_name, sizeof(hr_name), "%s", name.c_str());
+  Serial.printf("# strap %s %s, battery %d\n", hr_dev, hr_name, hr_batt);
+  return true;
+}
+
+static void hr_task(void *) {
+  uint32_t batt_at = 0;
+  for (;;) {
+    if (hr_client && hr_client->isConnected()) {
+      if (!hr_want) { hr_client->disconnect(); vTaskDelay(pdMS_TO_TICKS(500)); continue; }
+      hr_held = true;
+      hr_rssi = (int8_t)hr_client->getRssi();
+      if (millis() - batt_at > 1800000) {          // the battery every half hour
+        batt_at = millis();
+        NimBLERemoteService *bs = hr_client->getService(NimBLEUUID((uint16_t)0x180F));
+        NimBLERemoteCharacteristic *bc = bs ? bs->getCharacteristic(NimBLEUUID((uint16_t)0x2A19)) : nullptr;
+        if (bc && bc->canRead()) hr_batt = (int8_t)bc->readValue<uint8_t>();
+      }
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+    hr_held = false;
+    if (!hr_want) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
+    NimBLEScan *sc = NimBLEDevice::getScan();
+    sc->setActiveScan(true);                      // the name comes in the scan response
+    sc->setInterval(100);
+    sc->setWindow(30);
+    NimBLEScanResults r = sc->start(3, false);
+    int best = -1, level = -200;
+    for (int k = 0; k < r.getCount(); k++) {
+      NimBLEAdvertisedDevice d = r.getDevice(k);
+      if (!d.isAdvertisingService(NimBLEUUID((uint16_t)0x180D))) continue;
+      if (hr_pin[0] && strcasecmp(d.getAddress().toString().c_str(), hr_pin)) continue;
+      if (d.getRSSI() > level) { level = d.getRSSI(); best = k; }
+    }
+    bool ok = false;
+    if (best >= 0) {
+      NimBLEAdvertisedDevice d = r.getDevice(best);
+      NimBLEAddress a = d.getAddress();
+      std::string nm = d.getName();
+      sc->clearResults();
+      ok = hr_connect(a, nm);
+      batt_at = millis();
+    } else {
+      sc->clearResults();
+    }
+    if (!ok) vTaskDelay(pdMS_TO_TICKS(17000));    // no strap on (it sleeps off the chest): look again in 20 s
+  }
+}
+
+static void hr_start() {
+  if (hr_started) return;
+  hr_started = true;
+  hrq = xQueueCreate(16, sizeof(HrNote));
+  NimBLEDevice::init("");
+  xTaskCreatePinnedToCore(hr_task, "strap", 6144, NULL, 1, NULL, 0);
+  Serial.println("# strap: BLE on");
+}
 
 static void on_csi(void *, wifi_csi_info_t *i) {  // the Wi-Fi task
   if (!i || !i->buf || i->len < 128) return;
@@ -278,6 +393,11 @@ static void read_config(const String &body) {
   }
   n_tx = n;
   hub_seen = millis();
+  JsonVariant hv = d["hr"];                               // true: any strap; "aa:bb:..": only that one
+  const char *pin = hv.is<const char *>() ? hv.as<const char *>() : "";
+  if (strcmp(pin, hr_pin)) snprintf(hr_pin, sizeof(hr_pin), "%s", pin);
+  hr_want = (hv.is<bool>() && hv.as<bool>()) || pin[0];
+  if (hr_want) hr_start();
   bool o = d["off"] | false;
   if (o != off) {                                         // sensing switched on the hub (admin «Датчики»)
     off = o;
@@ -348,6 +468,8 @@ static void hello() {
              + "&ip=" + WiFi.localIP().toString() + "&bssid=" + WiFi.BSSIDstr() + "&ch=" + String(WiFi.channel())
              + "&rssi=" + String(WiFi.RSSI()) + "&up=" + String(millis() / 1000) + "&heard=" + String(v_heard)
              + "&ssid=" + urlsafe(WiFi.SSID()) + "&join=" + join_state + "&lost=" + String((unsigned)n_lost) + "&drop=" + String((unsigned)n_drop);
+  if (hr_started)
+    u += "&hr=" + String(hr_held ? 1 : 0) + "&hrdev=" + String(hr_dev) + "&hrname=" + urlsafe(String(hr_name)) + "&hrbat=" + String(hr_batt);
   if (h.begin(u)) {
     if (h.GET() == 200) read_config(h.getString());
     h.end();
@@ -567,6 +689,28 @@ void loop() {
     pkt_at = millis();
   }
 
+  static HrNote hn;
+  static uint32_t hr_seq = 0;
+  while (hr_started && xQueueReceive(hrq, &hn, 0) == pdTRUE) {   // the strap: whatever the sensing switch says
+    if (!have_hub) continue;
+    uint8_t b[sizeof(HrHead) + 9 * 2];
+    HrHead *h = (HrHead *)b;
+    memcpy(h->magic, "EVH1", 4);
+    h->id = node;
+    h->ver = VERSION;
+    h->flags = hn.flags;
+    h->batt = hr_batt;
+    h->seq = ++hr_seq;
+    h->us = micros();
+    h->at = hn.us;
+    h->bpm = hn.bpm;
+    h->n = hn.n;
+    h->rssi = hn.rssi;
+    memcpy(b + sizeof(HrHead), hn.rr, hn.n * 2);
+    udp.beginPacket(hub, UDP_PORT);
+    udp.write(b, sizeof(HrHead) + hn.n * 2);
+    udp.endPacket();
+  }
   if (!off && (int32_t)(micros() - next_tx) >= 0) {       // the beacon the other nodes measure: none while off
     next_tx = micros() + 1000000 / RATE - 1500 + (esp_random() % 3000);     // a jitter: no two nodes in step for long
     beat++;

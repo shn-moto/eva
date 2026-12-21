@@ -4,6 +4,8 @@
 #
 #   deploy/wifi-sense-fw.sh           build all the boards, put them on the hub, set "fw" = VERSION
 #   deploy/wifi-sense-fw.sh --build   build only
+#   deploy/wifi-sense-fw.sh --node 10 the new firmware on node 10 alone first ("fw_try"); the rest stay where they are
+#                                     until the plain run (2026-12-21: v10 brought BLE - tried on one node)
 #
 # VERSION in src/main.cpp must be raised first: a node updates only to a higher one.
 set -euo pipefail
@@ -18,6 +20,8 @@ git branch -r --contains HEAD | grep -q "origin/" || { echo "push first" >&2; ex
 ver=$(sed -n 's/^static const int VERSION = \([0-9]*\);.*/\1/p' "$D/src/main.cpp")
 "$PIO" run -d "$D" 2>&1 | grep -E "error|SUCCESS|FAILED" | tail -5
 [ "${1:-}" = --build ] && exit 0
+only=""
+[ "${1:-}" = --node ] && only=${2:?node number}
 SSH=(ssh -i "$HUB_KEY" -o ConnectTimeout=10 "$HOST")
 "${SSH[@]}" 'mkdir -p ~/eva-data/wifi-sense/fw'
 for e in heltec tft bare s3; do
@@ -27,7 +31,12 @@ done
 "${SSH[@]}" "python3 - <<'PY'
 import json
 p = '/home/eva/eva-data/wifi-sense/sense.json'
-d = json.load(open(p)); d['fw'] = $ver
+d = json.load(open(p))
+if '$only':
+    d.setdefault('fw_try', {})['$only'] = $ver
+else:
+    d['fw'] = $ver
+    d.pop('fw_try', None)
 json.dump(d, open(p, 'w'), indent=1)
 PY"
-echo "firmware v$ver on the hub for heltec, tft, bare, s3"
+echo "firmware v$ver on the hub for heltec, tft, bare, s3${only:+ - only node $only takes it}"

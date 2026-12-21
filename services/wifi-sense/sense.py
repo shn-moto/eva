@@ -24,15 +24,18 @@ the home Wi-Fi), recordings out; a camera of the eyes as the teacher while a rec
     GET  /net                           the home network's journal (netwatch.py: the router hangs, the hub writes it down)
     GET  /phones; /phone; POST /phone/hi {"name"}   the family's phones at home (phones.py); the page a phone says whose it is
     GET  /position?truth=1              where the person is now; truth: the camera's word next to it
+    GET  /hr; /hr/data?hours=12; /hr/page; POST /hr/conf {"nodes", "mac"?}   a BLE heart-rate strap held by a node
+                                        (hr.py): now, the beats of the last hours, the night's page; which nodes look
 
 A recording: "<tx>><rx>/t", "/rssi", "/amp" (as csi_record.py), and with teach "pose/t", "pose/kp" (people x 17 x
 (x, y, score), in parts of the frame). Times are this machine's clock. No frame of the camera is ever stored.
 
 DATA/sense.json (not in git: the home's addresses):  {"ping": ["<ip behind a router>" | "<ip>@<rate>", ...], "ping_rate": 25,
-    "transmitters": {"6": {"mac": "aa:bb:...", "name": "router"}, ...}, "fw": 5}
+    "transmitters": {"6": {"mac": "aa:bb:...", "name": "router"}, ...}, "fw": 5, "fw_try": {"10": 6}}
 - a router's frames carry the channel only when it sends something: devices behind it, and every node itself, are
 pinged all the time. Numbers 1-5 and 10-31 are the nodes' (nodes.json, by MAC, in the order they came), 6-9 the
-home's routers. DATA/fw/<board>.bin + sense.json "fw": the firmware the nodes update themselves to.
+home's routers. DATA/fw/<board>.bin + sense.json "fw": the firmware the nodes update themselves to; "fw_try" {node: version}: a new
+one tried on that node alone first (deploy/wifi-sense-fw.sh --node N) - the others stay on "fw".
 The poses: RTMPose (Apache 2.0) by rtmlib, its weights are fetched once into DATA/models."""
 import asyncio
 import collections
@@ -50,6 +53,7 @@ import urllib.request
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 
+import hr
 import netwatch
 import phones
 import position
@@ -219,6 +223,12 @@ def receiver():
             continue
         if data[:4] == b"EVA?":                   # a node looks for the hub
             sock.sendto(b"EVA!", addr)
+            continue
+        if data[:4] == b"EVH1":                   # a heart-rate strap: whatever the sensing switch says
+            try:
+                hr.packet(data)
+            except Exception as e:
+                print(time.strftime("%H:%M:%S"), "hr:", e, flush=True)
             continue
         if len(data) < HEAD.size or data[:4] != b"EVS5" or not ON["on"]:
             continue
@@ -428,7 +438,13 @@ def node_hello(request: Request):
         n.update({k: q.get(k) for k in ("board", "ip", "bssid", "ch", "rssi", "up", "heard", "lost_tx", "drop", "ssid", "join")}, hello=time.time())
     tx = [[v["id"], m] for m, v in d.items() if v["id"] != me["id"]]
     tx += [[int(i), t["mac"].lower()] for i, t in c.get("transmitters", {}).items()]
-    out = {"id": me["id"], "name": me["name"], "tx": tx, "fw": int(c.get("fw", 0)), "off": not ON["on"]}
+    fw = int(c.get("fw_try", {}).get(str(me["id"]), c.get("fw", 0)))
+    out = {"id": me["id"], "name": me["name"], "tx": tx, "fw": fw, "off": not ON["on"]}
+    strap = hr.want(me["id"])
+    if strap is not None:
+        out["hr"] = strap
+    if "hr" in q:
+        hr.hello(me["id"], q)
     cmd, at = CMDS.pop(mac, (None, 0))
     if cmd and time.time() - at < 300:
         out["cmd"] = cmd
@@ -485,6 +501,36 @@ def node_firmware(board: str):
     if not re.fullmatch(r"[a-z0-9]{2,12}", board) or not os.path.exists(p):
         raise HTTPException(404, "no firmware")
     return FileResponse(p, media_type="application/octet-stream")
+
+
+@app.get("/hr")
+def hr_get():
+    return hr.status()
+
+
+@app.get("/hr/data")
+def hr_data(hours: float = 12, low: float = 40, pause: int = 2000):
+    t1 = time.time()
+    return hr.data(t1 - min(hours, 72) * 3600, t1, low, pause)
+
+
+@app.get("/hr/page")
+def hr_page():
+    from fastapi.responses import FileResponse
+    return FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), "hr_page.html"), media_type="text/html")
+
+
+@app.post("/hr/conf")
+async def hr_conf(request: Request):
+    b = await request.json()
+    with hr.LOCK:
+        c = hr.conf()
+        if "nodes" in b:
+            c["nodes"] = [int(x) for x in b["nodes"]]
+        if "mac" in b:
+            c["mac"] = str(b["mac"]).lower()
+        hr.conf_save(c)
+    return c
 
 
 @app.get("/nodes")

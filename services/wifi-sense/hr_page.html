@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Пульс</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:12px;background:#111;color:#ddd}
+h1{font-size:18px;margin:0 0 8px}
+.now{font-size:28px;margin:4px 0 10px}.now small{font-size:13px;color:#999}
+canvas{width:100%;background:#1a1a1a;border-radius:6px;display:block;margin:6px 0}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+input{width:70px;background:#222;color:#ddd;border:1px solid #444;border-radius:4px;padding:3px}
+button{background:#2a2a2a;color:#ddd;border:1px solid #555;border-radius:4px;padding:4px 10px;cursor:pointer}
+#marks div{cursor:pointer;padding:2px 0}#marks div:hover{color:#fff}
+.note{color:#888;font-size:12px;max-width:900px}
+</style></head><body>
+<h1>Пульс с нагрудного датчика</h1>
+<div class="now" id="now">…</div>
+<div class="bar">
+  <label>часов назад <input id="hours" type="number" value="12" min="1" max="72"></label>
+  <label>порог низкого, уд/мин <input id="low" type="number" value="40"></label>
+  <label>длинный интервал, мс <input id="pause" type="number" value="2000"></label>
+  <button onclick="load()">показать</button>
+</div>
+<canvas id="night" height="260"></canvas>
+<div class="bar">
+  <button onclick="move(-1)">◀</button><span id="at"></span><button onclick="move(1)">▶</button>
+  <label>окно, с <input id="win" type="number" value="30" min="5" max="600" onchange="strip()"></label>
+</div>
+<canvas id="strip" height="150"></canvas>
+<div id="sum"></div>
+<div id="marks"></div>
+<p class="note">Это ритм, а не кардиограмма: датчик по BLE отдаёт только моменты ударов (RR-интервалы), без формы
+волны. Вверху - пульс, который посчитал сам датчик (линия), и пульс по каждому интервалу (точки). Внизу - удары как
+штрихи с интервалом в мс; разрыв = потерянные пакеты. Интервал ~вдвое длиннее соседних - скорее пропущенный датчиком
+удар (сухой контакт), чем пауза. Не медицинский прибор.</p>
+<script>
+let D = null, T = 0;
+const $ = id => document.getElementById(id);
+const hm = t => new Date(t * 1000).toLocaleTimeString('ru', {hour: '2-digit', minute: '2-digit'});
+const hms = t => new Date(t * 1000).toLocaleTimeString('ru');
+
+async function now() {
+  const s = await (await fetch('/hr')).json(), n = s.now;
+  if (!n) { $('now').innerHTML = 'датчик не слышен <small>(надень пояс; узлы: ' + (s.conf.nodes.join(', ') || 'нет') + ')</small>'; return; }
+  const old = n.age > 10, c = {3: 'контакт есть', 2: 'нет контакта'}[n.contact] || '';
+  $('now').innerHTML = (old ? '— ' : n.bpm + ' уд/мин ') +
+    `<small>${old ? 'последний ' + hms(n.t) : ''} узел ${n.node}, батарея ${n.battery}%, ${c}, ${n.rssi} дБм</small>`;
+}
+
+function canvas(c) {
+  const r = window.devicePixelRatio || 1, w = c.clientWidth, h = c.height / 1;
+  if (!c.dataset.h) c.dataset.h = c.height;
+  const H = +c.dataset.h;
+  c.width = w * r; c.height = H * r; c.style.height = H + 'px';
+  const g = c.getContext('2d'); g.scale(r, r);
+  g.clearRect(0, 0, w, H);
+  return [g, w, H];
+}
+
+async function load() {
+  const h = +$('hours').value, t1 = Date.now() / 1000;
+  D = await (await fetch(`/hr/data?hours=${h}&low=${$('low').value}&pause=${$('pause').value}`)).json();
+  draw();
+  const bs = D.beats.filter(b => b);
+  T = T || (bs.length ? bs[bs.length - 1][0] - (+$('win').value) : t1 - 30);
+  strip();
+  summary();
+}
+
+function draw() {
+  const [g, w, H] = canvas($('night')), L = 34, B = 18;
+  const t0 = D.from, t1 = D.to, lo = 30, hi = 120;
+  const X = t => L + (t - t0) / (t1 - t0) * (w - L - 4), Y = v => H - B - (Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo) * (H - B - 6);
+  g.fillStyle = '#777'; g.font = '11px system-ui';
+  for (let v = 40; v <= hi; v += 20) { g.fillText(v, 4, Y(v) + 4); g.fillStyle = '#2a2a2a'; g.fillRect(L, Y(v), w - L, 1); g.fillStyle = '#777'; }
+  const step = (t1 - t0) > 6 * 3600 ? 3600 : 1800;
+  for (let t = Math.ceil(t0 / step) * step; t < t1; t += step) g.fillText(hm(t), X(t) - 14, H - 4);
+  g.fillStyle = 'rgba(255,80,80,.25)'; g.fillRect(L, Y(+$('low').value), w - L, 1);
+  g.fillStyle = 'rgba(120,180,255,.35)';
+  for (const b of D.beats) if (b) g.fillRect(X(b[0]), Y(60000 / b[1]) - 1, 1.5, 1.5);
+  g.strokeStyle = '#f5a623'; g.lineWidth = 1.2; g.beginPath();
+  let last = 0;
+  for (const [t, v] of D.bpm) { if (t - last > 10) g.moveTo(X(t), Y(v)); else g.lineTo(X(t), Y(v)); last = t; }
+  g.stroke();
+  for (const m of D.marks) { g.fillStyle = m.kind === 'pause' ? '#ff4d4d' : m.kind === 'low' ? '#ff9d4d' : '#777'; g.fillRect(X(m.t), H - B - 4, 2, 4); }
+  if (T) { g.fillStyle = 'rgba(255,255,255,.15)'; g.fillRect(X(T), 0, Math.max(2, X(T + +$('win').value) - X(T)), H - B); }
+  $('night').onclick = e => { const r = $('night').getBoundingClientRect(); T = t0 + (e.clientX - r.left - L) / (w - L - 4) * (t1 - t0) - (+$('win').value) / 2; strip(); draw(); };
+}
+
+function strip() {
+  if (!D) return;
+  const win = +$('win').value, [g, w, H] = canvas($('strip')), X = t => 4 + (t - T) / win * (w - 8);
+  $('at').textContent = hms(T) + ' – ' + hms(T + win);
+  g.fillStyle = '#2a2a2a';
+  for (let s = Math.ceil(T); s < T + win; s++) g.fillRect(X(s), 0, 1, H);
+  g.font = '11px system-ui';
+  let prev = null;
+  for (const b of D.beats) {
+    if (!b) { prev = null; continue; }
+    const [t, r] = b;
+    if (t < T - 3 || t > T + win + 3) { prev = b; continue; }
+    const x = X(t), long = r >= +$('pause').value;
+    g.fillStyle = long ? '#ff4d4d' : '#7cf';
+    g.fillRect(x - 1, 20, 2, H - 50);
+    if (prev && win <= 120) { g.fillStyle = long ? '#ff4d4d' : '#999'; g.fillText(r, (X(prev[0]) + x) / 2 - 10, H - 12); }
+    prev = b;
+  }
+  for (const c of D.lost) if (c.t > T && c.t < T + win) { g.fillStyle = '#555'; g.fillText('потеря ' + c.lost, X(c.t) - 20, 12); }
+}
+
+function move(k) { T += k * (+$('win').value) * 0.8; strip(); draw(); }
+
+function summary() {
+  const bs = D.beats.filter(b => b), rr = bs.map(b => b[1]).sort((a, b) => a - b);
+  const q = p => rr.length ? Math.round(60000 / rr[Math.floor((1 - p) * (rr.length - 1))]) : '—';
+  $('sum').innerHTML = `<p>${D.notes} пакетов, ${bs.length} ударов; пульс по интервалам: медиана ${q(.5)}, ` +
+    `нижний 1 % ${q(.01)}, верхний 1 % ${q(.99)} уд/мин; потерь: ${D.lost.reduce((a, c) => a + c.lost, 0)}; без контакта: ${D.no_contact}</p>`;
+  const name = {pause: 'длинный интервал', missed: 'похоже, пропущенный удар', low: 'низкий пульс за минуту'};
+  $('marks').innerHTML = D.marks.slice(-300).map(m => `<div data-t="${m.t}">${hms(m.t)} — ${name[m.kind]}: ` +
+    (m.kind === 'low' ? m.bpm + ' уд/мин' : m.rr + ' мс (соседние ' + m.near + ')') + '</div>').join('');
+  for (const d of $('marks').children) d.onclick = () => { T = +d.dataset.t - (+$('win').value) / 2; strip(); draw(); window.scrollTo(0, 0); };
+}
+
+now(); setInterval(now, 2000); load(); setInterval(() => { if (+$('hours').value) load(); }, 60000);
+window.onresize = () => { if (D) { draw(); strip(); } };
+</script></body></html>

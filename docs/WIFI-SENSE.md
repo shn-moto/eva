@@ -50,6 +50,19 @@ CPU (py-spy, 2026-12-05): `room_watch` was ~70 % of the service - every link's n
 deque of shapes and group means in Python. A numpy ring (`Live.recent`) and `np.add.reduceat` give the same numbers
 (2e-7) at 0.6 ms a link instead of 1.35; the service 23 % -> 19 % of a core with three nodes.
 
+## A heart-rate strap on a node (firmware v10, 2026-12-21)
+
+`hr.py`. A node named in `DATA/hr/conf.json` {"nodes": [..], "mac": ""} (POST `/hr/conf`) starts BLE (NimBLE) and holds a
+heart-rate strap (standard service 0x180D): scans 3 s in 20 while none is held, the first strap held is kept in "mac" and
+no other is connected after that. Every notification (bpm, RR intervals in 1/1024 s, contact) goes to the hub as an
+`EVH1` datagram, whatever the sensing switch says; the hub writes `DATA/hr/<day>.jsonl`. Several nodes may hold it (a
+strap takes 2-3 connections): one writes at a time. `GET /hr/page`: the night - the strap's bpm, a dot a beat, a strip of
+beats with their intervals, the long ones (~2x the neighbours = a beat the strap missed, not a pause), low minutes.
+No waveform comes over BLE: a rhythm, not an ECG. Nodes without it never start BLE.
+
+BLE and Wi-Fi share one radio: what it costs the CSI of that node is to be measured with sensing on (it was off when
+v10 went in). A new firmware goes to one node first: `deploy/wifi-sense-fw.sh --node N` ("fw_try" in sense.json).
+
 ## Teaching (the tablet page `http://<hub>:8908/teach`)
 
 Stand on a point, tap it on the plan, move until the ring is full (12 s of motion by the near links, 60 s at most).
