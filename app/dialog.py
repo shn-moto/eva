@@ -269,7 +269,8 @@ def answer(text, person, owner=None, note=None, smart=False):
         log(f"reply cut while writing ({len(st['spoken'])} sentences queued)")
         return
     rest = st["buf"].strip()
-    if rest == SILENT or (not st["spoken"] and rest.startswith(SILENT)):
+    # «(сделано)»: the history's own mark of a silent action, now and then copied by Sonnet 5.6 (2026-12-23)
+    if rest in (SILENT, "(сделано)") or (not st["spoken"] and rest.startswith((SILENT, "(сделано)"))):
         if rounds:
             # done without a word (music on: the player is on the TV) - the calls stay in the
             # history, else she does not know she did it and does it again (2026-11-26)

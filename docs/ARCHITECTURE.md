@@ -167,8 +167,8 @@ not a rewrite.
 
 She plans with her tools herself (prompt section AGENT: think what is needed,
 act step by step, look before asking, contact others when that is the point of
-the request, say the result). Up to 8 tool rounds per answer; text channels run
-at effort medium, the voice at low. Tools added for this:
+the request, say the result). Up to 8 tool rounds per answer; every channel
+starts on Sonnet at effort low, Opus at medium takes over by the rules in `core/llm.py` (2026-12-23: both 5.6). Tools added for this:
 
 | Tool (skill) | needs | What |
 |---|---|---|

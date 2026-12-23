@@ -21,7 +21,9 @@ from core import actions, cost, skills
 from core import profile
 from core.util import log, secrets
 
-MODEL = profile.tune("llm.model", "claude-sonnet-5-5")   # user choice 2026-11-18: ~0.4 s faster than Opus
+MODEL = profile.tune("llm.model", "claude-sonnet-5-6")   # user choice 2026-11-18: ~0.4 s faster than Opus
+# 5.6 measured 2026-12-23 on real phrases: low = medium to the first sound (1.0-1.2 s, as 5.5 low), but medium wrote
+# 4x the tokens and twice in 12 answers ran on into invented history lines (see _events)
 EFFORT = profile.tune("llm.effort", "low")
 CLIENT = anthropic.Anthropic(api_key=secrets()["ANTHROPIC_API_KEY"], max_retries=1, timeout=30)
 ROUNDS = profile.tune("llm.rounds", 8)                           # tool rounds in one answer (an agent: look, then act, then report)
@@ -29,7 +31,9 @@ ROUNDS = profile.tune("llm.rounds", 8)                           # tool rounds i
 # the rest - Sonnet low, which also weighs what its tools brought; Opus medium only
 # when _escalate finds a reason (Sonnet asks, or a rule below says so). Text channels
 # take the same ladder.
-AGENT_MODEL = profile.tune("llm.agent_model", "claude-opus-5-5")
+# Opus 5.6: medium is its own default; low was no faster on two of three heavy questions and missed that a month's
+# statements were loaded only in part (2026-12-23, n=3)
+AGENT_MODEL = profile.tune("llm.agent_model", "claude-opus-5-6")
 AGENT_EFFORT = profile.tune("llm.agent_effort", "medium")
 # Tools after which nothing needs weighing (an action done, a picture shown): they
 # never count towards an escalation. «выключи музыку» once went Sonnet -> tool -> Opus,
@@ -311,9 +315,32 @@ def _kept(content, aid=None, whole=None):
     return _cut(str(content), aid, whole)
 
 
+# «[сценарий …] Привет», «[слушатель …] …», «[напоминание …] …», «[пылесос: …]»: what happened without a question,
+# kept as her turns. Her own voice tags ([laughs]) are Latin and stay hers.
+_EVENT = re.compile(r"\[(?=[а-яё])(?:[^\[\]]|\[[^\[\]]*\])*\]\s*", re.I)
+
+
+def _events(history):
+    """The mark of an event goes to the user's side, her words stay hers. As her own turns they stood in long runs
+    (the API joins them into one), and she learned to write such lines herself: Sonnet 5.6 at medium went on after
+    «<молчу>» with invented listeners and scenarios up to max_tokens - all of it for the voice (2026-12-23)."""
+    out = []
+    for m in history:
+        c = m["content"]
+        mark = _EVENT.match(c) if m["role"] == "assistant" and isinstance(c, str) else None
+        if not mark:
+            out.append(m)
+            continue
+        out.append({"role": "user", "content": mark.group().strip()})
+        if c[mark.end():].strip():
+            out.append({"role": "assistant", "content": c[mark.end():].strip()})
+    return out
+
+
 def prepare(history, person):
     """The history for a request: with no tools for this person (a guest) the
     API refuses tool blocks - they are turned into text then."""
+    history = _events(history)
     if skills.specs_for(person):
         return list(history)
     out = []
@@ -521,8 +548,8 @@ def final_text(message):
     return "".join(b.text for b in message.content if b.type == "text").strip()
 
 
-def complete(system, history, person, on_show=None, max_tokens=2048, trace=None, record=None):
-    """The whole answer as text (text channels)."""
+def complete(system, history, person, on_show=None, max_tokens=4096, trace=None, record=None):
+    """The whole answer as text (text channels). max_tokens counts the thinking too."""
     msgs = prepare(history, person)
     params = _params(system, person, max_tokens)          # Sonnet; Opus only when there is data to weigh
     cost.check()                                          # at the start of a turn only (see stream)

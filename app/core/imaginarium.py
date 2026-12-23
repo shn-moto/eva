@@ -69,7 +69,7 @@ CONF = {"hand_camera": "hand", "table_camera": "table", "hand_order": "rtl", "ta
 # Opus, not the ladder's Sonnet (2026-12-12, the same frames): its riddles are better («Один в поле не воин» for a
 # knight alone, where Sonnet named the drawn flower), it misread no card number, and it was no slower (2.6-4.4 s);
 # ~$0.016 a move against $0.008
-MODEL = profile.tune("imaginarium.model", "claude-opus-5-5")
+MODEL = profile.tune("imaginarium.model", "claude-opus-5-6")
 EFFORT = profile.tune("imaginarium.effort", "low")
 ROUND_S = profile.tune("imaginarium.round_s", 1800)      # a riddle older than this is another game's
 AWAIT_S = profile.tune("imaginarium.await_s", 12.0)      # «Ева, загадано» and a pause: the phrase that follows is the riddle

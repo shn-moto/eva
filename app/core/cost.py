@@ -3,7 +3,7 @@ its usage, totals per day on disk, and a daily limit - after it she says so
 once and stays off Claude until midnight (Иван, 2026-11-20: $5.6 in a day,
 the cache was missing; see core/llm.py _params).
 
-Prices per million tokens (claude-api skill, 2026-11): cache writes 1.25x the
+Prices per million tokens (claude-api skill, 2026-12): cache writes 1.25x the
 input price for the 5-minute TTL, 2x for the 1-hour one; reads as listed."""
 import contextlib
 import json
@@ -17,6 +17,8 @@ from core import profile
 SPEND_FILE = "/var/lib/eva/spend.json"
 DAILY_LIMIT = profile.tune("cost.daily_limit", 3.0)      # USD a day
 PRICES = {   # model: (input, output, cache read)
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10),
+    "claude-opus-5-6": (4.0, 20.0, 0.20),
     "claude-sonnet-5-5": (2.0, 10.0, 0.10),
     "claude-opus-5-5": (4.0, 20.0, 0.20),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
@@ -102,7 +104,7 @@ def _save(d):
 
 def price(model, usage):
     """USD of one call from its usage."""
-    pin, pout, pread = PRICES.get(model, PRICES["claude-opus-5-5"])
+    pin, pout, pread = PRICES.get(model, PRICES["claude-opus-5-6"])
     cc = getattr(usage, "cache_creation", None)
     w1h = getattr(cc, "ephemeral_1h_input_tokens", 0) or 0 if cc else 0
     w5m = getattr(cc, "ephemeral_5m_input_tokens", 0) or 0 if cc else 0

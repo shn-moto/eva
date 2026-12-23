@@ -108,7 +108,7 @@
     "voices.threshold": 0.5,
     "dialog.window": 10.0,
     "cost.daily_limit": 3.0,
-    "llm.model": "claude-sonnet-5-5",
+    "llm.model": "claude-sonnet-5-6",
     "slideshow.idle_after": 300,
     "imaginarium.hand_camera": "<eyes.json camera id: her cards>",
     "imaginarium.table_camera": "<eyes.json camera id: the table>",
