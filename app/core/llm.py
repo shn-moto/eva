@@ -22,8 +22,8 @@ from core import profile
 from core.util import log, secrets
 
 MODEL = profile.tune("llm.model", "claude-sonnet-5-6")   # user choice 2026-11-18: ~0.4 s faster than Opus
-# 5.6 measured 2026-12-23 on real phrases: low = medium to the first sound (1.0-1.2 s, as 5.5 low), but medium wrote
-# 4x the tokens and twice in 12 answers ran on into invented history lines (see _events)
+# 5.6 measured 2026-12-23 on real phrases: low = medium to the first sound (1.0-1.2 s, as 5.5 low), but medium
+# twice in 12 answers ran on into invented history lines (see _events), low in none of 21
 EFFORT = profile.tune("llm.effort", "low")
 CLIENT = anthropic.Anthropic(api_key=secrets()["ANTHROPIC_API_KEY"], max_retries=1, timeout=30)
 ROUNDS = profile.tune("llm.rounds", 8)                           # tool rounds in one answer (an agent: look, then act, then report)
