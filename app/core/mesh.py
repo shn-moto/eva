@@ -27,6 +27,8 @@ PLACES = os.environ.get("EVA_PLACES_DB", "/mesh/places.db")
 HOME_M = profile.tune("mesh.home_m", 150)             # this near the home's point = «дома»
 FRESH_S = 15 * 60                                     # an older position is told as the last one, not as «now»
 LEFT_S = 20 * 60                                      # a phone silent this long may have left the house
+AWAY_S = 100 * 60                                     # ... and this long is hardly asleep: the longest false gap was 97 min
+SIGN_S = 3 * 3600                                     # an older voice says nothing about now
 LIVE_S = 3600                                         # how long the map in Telegram lives when not said
 SEP = 2 ** 31 - 1
 
@@ -321,14 +323,19 @@ def live_secs(text):
     return max(60, min(86400, s))
 
 
-def phone(label):
-    """The person's phone on the home Wi-Fi (services/wifi-sense/phones.py) -> (at home?, when it last answered) | None."""
+def phones():
+    """The family's phones as services/wifi-sense/phones.py sees them; [] - it does not answer."""
     try:
         with urllib.request.urlopen(profile.service("sense") + "/phones", timeout=3) as r:
-            ph = next((x for x in json.loads(r.read())["phones"] if x["name"].lower() == label.lower()), None)
+            return json.loads(r.read())["phones"]
     except (OSError, ValueError, KeyError) as e:
         log(f"mesh: phones: {e}")
-        return None
+        return []
+
+
+def phone(label):
+    """The person's phone on the home Wi-Fi -> (at home?, when it last answered) | None."""
+    ph = next((x for x in phones() if x["name"].lower() == label.lower()), None)
     return (bool(ph["home"]), time.time() - ph["ago"]) if ph and ph.get("ago") is not None else None
 
 
@@ -346,7 +353,8 @@ def heard(label):
 def signs(label, person, me):
     """Signs of being at home apart from the board -> ([(when, in words)] newest first, when the phone left | None).
     A phone that answers is at home for certain; a silent one may just sleep (11 false nights in 14 days for one of
-    the phones), so «left» is only a hint. Voices are for adults, as in who_heard."""
+    the phones), so «left» is only a hint; a voice from before the phone fell silent says nothing about now.
+    When a voice was heard is for adults, as in who_heard: a child gets the conclusion only (no words)."""
     out, left = [], None
     ph = phone(label)
     if ph and ph[0]:
@@ -355,12 +363,16 @@ def signs(label, person, me):
         left = ph[1]
     if me and person.channel == "voice":
         out.append((time.time(), "я же тебя слышу"))
-    elif person.may("adult"):
-        ts = heard(label)
-        if ts:
-            ago = time.time() - ts
-            out.append((ts, "только что слышала голос" if ago < 120 else f"слышала голос {lasted(ago)} назад"))
+    else:
+        ts, now = heard(label), time.time()
+        if ts and now - ts < SIGN_S and not (left and left > ts and now - left > LEFT_S):
+            why = "только что слышала голос" if now - ts < 120 else f"слышала голос {lasted(now - ts)} назад"
+            out.append((ts, why if person.may("adult") else ""))
     return sorted(out, reverse=True), left
+
+
+def _at_home(who, ts, why):
+    return f"{who} {'дома' if time.time() - ts <= FRESH_S else 'скорее всего дома'}{': ' + why if why else ''}."
 
 
 def tell(node, label, person, me=False, secs=LIVE_S):
@@ -380,8 +392,7 @@ def tell(node, label, person, me=False, secs=LIVE_S):
     pin, below = ("", "") if voice else ("📍 ", below)
     found, left = signs(label, person, me) if not p or old > FRESH_S else ([], None)
     if found and (not p or found[0][0] > p["ts"]):
-        ts, why = found[0]
-        text = f"{pin}{who} {'дома' if time.time() - ts <= FRESH_S else 'скорее всего дома'}: {why}."
+        text = pin + _at_home(who, *found[0])
         if p and not at_home:                     # the map would show the place they have left
             return text + ("" if voice else f"\nТочка с платы старше, {lasted(old)} назад: {dist}."), None
         return text + (below if p else ""), show
@@ -400,3 +411,41 @@ def tell(node, label, person, me=False, secs=LIVE_S):
         if at_home and left and left > p["ts"] and time.time() - left > LEFT_S:
             text += f" Но телефон не отвечает в домашней сети уже {lasted(time.time() - left)}, так что, может быть, и не дома."
     return f"{pin}{text}{warn}{below}", show
+
+
+def relative(name=None, person=None):
+    """A family member without a board: the name their phone and photolib have, or None (not one of the family)."""
+    import photolib
+    import voices
+    from skills import home as ears
+    if person is not None:
+        name, prof = person.name, person.profile
+    else:
+        prof = ears._profile(name)
+    said = {x.lower() for x in (name, prof, voices.CALL.get(prof or "")) if x}
+    pid = voices.PERSON.get(prof) if prof else None
+    try:
+        users = [u for u in photolib.users() if u.get("person_name")]
+    except (OSError, ValueError) as e:
+        log(f"mesh: photolib: {e}")
+        users = []
+    for u in users:
+        if u["person_name"].lower() in said or (pid is not None and u.get("person_id") == pid):
+            return u["person_name"]
+    return next((x["name"] for x in phones() if x["name"].lower() in said), None)
+
+
+def tell_home(label, person, me=False):
+    """At home or not, for one without a board: by the phone and the voice only (user, 2026-12-24). None - no sign
+    at all: Claude has the cameras. Where they are outside the house nobody here knows."""
+    who = "Ты" if me else label
+    found, left = signs(label, person, me)
+    now = time.time()
+    if found:
+        return _at_home(who, *found[0])
+    if left is None:
+        return None
+    gone = lasted(now - left)
+    if now - left < AWAY_S:
+        return f"Точно не знаю: телефон{'' if me else ' (' + label + ')'} молчит в домашней сети {gone}, может, просто спит."
+    return f"{who}, похоже, не дома: телефона нет в домашней сети уже {gone}."

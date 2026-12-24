@@ -6,6 +6,10 @@ from core.skills import Result, Skill, Tool
 
 def family_position(args, person):
     hit = mesh.node_of(args["name"])
+    label = None if hit else mesh.relative(args["name"])
+    out = label and not person.guessed and mesh.tell_home(label, person)
+    if out:
+        return f"{out} Своей платы в мештастике нет: где человек вне дома, не видно."
     if not hit:
         return (f"У «{args['name']}» нет своей платы в мештастике. Есть у: {', '.join(mesh.nodes().values()) or 'никого'}. "
                 f"Дома ли человек - who_heard.")

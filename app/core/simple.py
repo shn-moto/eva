@@ -256,10 +256,16 @@ def _where(r, person):
     if not person.known:
         return "Не узнала голос: где кто из семьи, рассказываю только своим.", None
     hit = mesh.node_of(person=person) if me else mesh.node_of(name)
-    if not hit:
-        raise NotSimple(f"no mesh board for «{name or person.name}»")     # Claude has who_heard and the cameras
+    label = hit[1] if hit else mesh.relative(person=person) if me else mesh.relative(name)
+    if not label:
+        raise NotSimple(f"«{name or person.name}» is not of the family")
     if person.guessed:
         return "Не уверена, чей это голос. Скажи ещё раз чуть дольше.", None
+    if not hit:                                  # no board: at home or not, by the phone and the voice
+        out = mesh.tell_home(label, person, me=me or mesh.relative(person=person) == label)
+        if not out:
+            raise NotSimple(f"no sign of «{label}»")                     # Claude has who_heard and the cameras
+        return out, ("family_position", {"name": label}, out)
     secs = mesh.live_secs(r.get("_text"))
     out, show = mesh.tell(*hit, person, me=me or mesh.node_of(person=person) == hit, secs=secs)
     if show and person.channel != "voice":
