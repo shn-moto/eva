@@ -79,7 +79,9 @@ def chat_of(name):
     try:
         for u in photolib.users():
             if u.get("telegram_id") and (u.get("person_name") or "").lower() == name.lower():
-                known[name] = str(u["telegram_id"])
+                if known.get(name) != str(u["telegram_id"]):
+                    known[name] = str(u["telegram_id"])
+                    _save()
     except Exception as e:
         _once("photolib", str(e))
     return known.get(name)
