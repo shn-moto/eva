@@ -10,6 +10,7 @@ refusal, and their id is logged (to be added in photolib if they are family).
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -18,7 +19,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import photolib  # noqa: E402
-from core import commands, profile  # noqa: E402
+from core import commands, mesh, profile  # noqa: E402
 from core.util import log, secrets  # noqa: E402
 
 OFFSET = "/var/lib/eva/telegram-offset"
@@ -70,6 +71,8 @@ def present(chat, p):
     """A tool's presentation as Telegram sees it (docs/ARCHITECTURE.md,
     "Presentations"): photos and a person's photos as an album, one photo as a photo."""
     kind = p.get("kind")
+    if kind == "live_location":
+        return live_start(chat, p)
     if kind == "photo":
         upload("sendPhoto", {"p": image(f"/image/{p['id']}/full")}, chat_id=chat,
                photo="attach://p", caption=p.get("caption", "")[:1000])
@@ -109,6 +112,86 @@ def present(chat, p):
         upload("sendPhoto", files, chat_id=chat, photo=media[0]["media"], caption=media[0].get("caption", ""))
     elif media:
         upload("sendMediaGroup", files, chat_id=chat, media=media)
+
+
+# --- a live map of a family member (core/mesh.py): Telegram's own live location, moved when a new point comes -----
+LIVE = "/var/lib/eva/live-maps.json"     # [{"chat", "msg", "node", "ts", "lat", "lon", "until"}]: a deploy must not freeze a map
+LIVE_POLL = 15
+_live_lock = threading.Lock()
+
+
+def _live_load():
+    try:
+        with open(LIVE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+
+def _live_save(items):
+    with open(LIVE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(items, f)
+    os.replace(LIVE + ".tmp", LIVE)
+
+
+def live_start(chat, p):
+    """One live map of a person per chat: a new request stops the old map."""
+    m = call("sendLocation", chat_id=chat, latitude=p["lat"], longitude=p["lon"], live_period=p["secs"])
+    new = {"chat": chat, "msg": m["message_id"], "node": p["node"], "ts": p["ts"], "lat": p["lat"], "lon": p["lon"],
+           "until": time.time() + p["secs"]}
+    with _live_lock:
+        items = _live_load()
+        old = [x for x in items if x["chat"] == chat and x["node"] == p["node"]]
+        _live_save([x for x in items if x not in old] + [new])
+    for x in old:
+        try:
+            call("stopMessageLiveLocation", http_timeout=10, chat_id=chat, message_id=x["msg"])
+        except (OSError, RuntimeError):      # over or deleted already
+            pass
+
+
+def live_step():
+    with _live_lock:
+        items = _live_load()
+    if not items:
+        return
+    gone, moved, now = set(), {}, time.time()
+    for x in items:
+        key = (x["chat"], x["msg"])
+        if x["until"] < now:
+            gone.add(key)
+            continue
+        p = mesh.last(x["node"])
+        if not p or p["ts"] <= x["ts"]:
+            continue
+        if (p["lat"], p["lon"]) != (x["lat"], x["lon"]):
+            try:
+                call("editMessageLocation", http_timeout=10, chat_id=x["chat"], message_id=x["msg"],
+                     latitude=p["lat"], longitude=p["lon"])
+            except urllib.error.HTTPError as e:
+                body = e.read().decode(errors="replace")
+                if e.code != 400:            # busy (429) or Telegram's own trouble: the next round
+                    continue
+                if "not modified" not in body:      # the message was deleted or its time is over
+                    log(f"live map: {body[:120]}")
+                    gone.add(key)
+                    continue
+        moved[key] = p
+    if gone or moved:
+        with _live_lock:                     # read again: a map may have started meanwhile
+            items = _live_load()
+            for x in items:
+                x.update(moved.get((x["chat"], x["msg"]), {}))
+            _live_save([x for x in items if (x["chat"], x["msg"]) not in gone])
+
+
+def live_loop():
+    while True:
+        try:
+            live_step()
+        except Exception as e:
+            log("live map:", e)
+        time.sleep(LIVE_POLL)
 
 
 def remote_call(uid, action=None, to=None):
@@ -239,7 +322,7 @@ def handle(msg, group=()):
         call("sendMessage", chat_id=chat, text=reply[:4000], **more)
     for p in res.get("show") or []:
         try:
-            call("sendChatAction", chat_id=chat, action="upload_photo")
+            call("sendChatAction", chat_id=chat, action="find_location" if p.get("kind") == "live_location" else "upload_photo")
             present(chat, p)
         except Exception as e:
             log(f"present {p.get('kind')}: {e}")
@@ -289,6 +372,7 @@ def main():
     except Exception:
         n = "?"
     log(f"telegram up: @{me['username']}, family accounts from photolib: {n}")
+    threading.Thread(target=live_loop, daemon=True, name="live-maps").start()
     while True:
         menus()
         try:

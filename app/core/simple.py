@@ -17,6 +17,8 @@ fills the arguments; this module checks them and acts with the same tools Claude
     youtube_link     «привяжи мой ютуб» (a sure voice or Telegram) / «отвяжи»
     imaginarium      «загадывай», «загадано ...», «угадывай»  -> core/imaginarium.py: the one that is not the router's
                      (fixed words, parse()) and does cost a Claude call, its own small one
+    where            «где Иван», «где я», «покажи Машу на карте»  -> core/mesh.py: the last point of their Meshtastic board;
+                     aloud - the place in words + a map on the TV, in Telegram - with a live map. No board - Claude's (who_heard)
     vacuum           «запусти пылесос», «убери зал», «пылесос на базу», «где пылесос»  -> core/vacuum.py (tool vacuum)
 
 A repeat («каждый день», «по будням»), a reminder for someone else, another city's weather: the router
@@ -30,7 +32,7 @@ from core import router
 from core.util import log
 
 INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing", "photo_search", "calendar_day",
-           "power", "youtube_play", "youtube_stop", "youtube_link", "vacuum", "imaginarium")
+           "power", "youtube_play", "youtube_stop", "youtube_link", "vacuum", "imaginarium", "where")
 TEXT_MAX = 200               # longer Telegram text is a conversation, never a standard command
 
 
@@ -174,6 +176,10 @@ def run(intent, r, person, ask=False):
     if intent == "imaginarium":
         from core import imaginarium
         return imaginarium.run(r, person)
+    if intent == "where" and _vacuum_said(r.get("_text")):
+        return run("vacuum", dict(r, action="locate"), person, ask)      # «где Максим» is the robot
+    if intent == "where":
+        return _where(r, person)
     if intent == "weather":
         from skills import weather
         day = r.get("day") if r.get("day") in ("today", "tomorrow", "week") else "today"
@@ -237,6 +243,31 @@ def run(intent, r, person, ask=False):
         out = calendar.add(args, person)
         return (ok if out.startswith("Добавила") else out), ("calendar_add", args, out)
     raise ValueError(f"not a standard command: {intent}")
+
+
+def _where(r, person):
+    """Where a family member is by their Meshtastic board (core/mesh.py). Known family only, never a guessed voice:
+    it is where somebody is now."""
+    from core import mesh
+    name = (r.get("query") or "").strip(" .,!?")
+    me = name.lower() in ("", "я", "меня", "мы")
+    if name.lower() == "" and not re.search(r"\b(я|мы|меня)\b", (r.get("_text") or "я").lower()):
+        raise NotSimple("where is who?")
+    if not person.known:
+        return "Не узнала голос: где кто из семьи, рассказываю только своим.", None
+    hit = mesh.node_of(person=person) if me else mesh.node_of(name)
+    if not hit:
+        raise NotSimple(f"no mesh board for «{name or person.name}»")     # Claude has who_heard and the cameras
+    if person.guessed:
+        return "Не уверена, чей это голос. Скажи ещё раз чуть дольше.", None
+    secs = mesh.live_secs(r.get("_text"))
+    out, show = mesh.tell(*hit, voice=person.channel == "voice", me=me or mesh.node_of(person=person) == hit, secs=secs)
+    if show:
+        r["_show"] = show
+    elif person.channel == "voice":
+        from core import meshmap
+        meshmap.show(*hit)                       # the map on the TV, if it is on (user, 2026-12-24)
+    return out, ("family_position", {"name": hit[1]}, out)
 
 
 def _photos(r, person):

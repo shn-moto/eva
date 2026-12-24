@@ -80,7 +80,8 @@ def main(src, dst):
                    (n, kind, t.get("name") or t.get("brand") or t.get("ref"), t.get("name:ru"), area, cls, pack(geom)))
         db.execute("insert into box values(?,?,?,?,?)", (n, x0, x1, y0, y1))
 
-    for o in osmium.FileProcessor(src).with_areas():
+    # the bare nodes of the lines are dropped before Python sees them: 40 M of them took most of the time
+    for o in osmium.FileProcessor(src).with_areas().with_filter(osmium.filter.EmptyTagFilter()):
         t = o.tags
         try:
             if o.is_node():

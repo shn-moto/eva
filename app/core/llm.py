@@ -39,7 +39,7 @@ AGENT_EFFORT = profile.tune("llm.agent_effort", "medium")
 # never count towards an escalation. «выключи музыку» once went Sonnet -> tool -> Opus,
 # and Opus (cold cache) wrote 26k tokens to say "Выключила музыку" - $0.16 (2026-11-21).
 LIGHT_TOOLS = profile.tune("llm.light_tools", {"music_play", "music_control", "screen", "panel", "avatar", "say_at_home", "send_message", "wake_device", "vacuum",
-               "eva_spend", "photo_indexing", "show_html", "show_feed", "weather",
+               "eva_spend", "photo_indexing", "show_html", "show_feed", "weather", "family_position",
                "home_api_index", "home_api_get",
                "file_print", "print_photos", "print_text", "print_url", "printer_status", "print_cancel",
                "print_page", "print_screen",

@@ -59,6 +59,8 @@ ARTIST = {k: v for k, v in dict(_P.get("artist", {})).items() if not k.startswit
 LOCATION = {k: v for k, v in dict(_H.get("location", {})).items() if v and not k.startswith("_")}
 # home for the weather skill: {"lat", "lon", "name"} (household.weather)
 WEATHER = {k: v for k, v in dict(_H.get("weather", {})).items() if not k.startswith("_")}
+# Meshtastic boards: {"nodes": {"!1a2b3c4d": "Иван"}, "base": "!5e6f7a8b"} (core/mesh.py)
+MESH = {k: v for k, v in dict(_P.get("mesh", {})).items() if not k.startswith("_")}
 # computers she wakes over the network (core/devices.py): {"комп": {"mac", "ip", "names": [...]}}
 DEVICES = {k: v for k, v in dict(_P.get("devices", {})).items() if not k.startswith("_") and isinstance(v, dict)}
 STT_FIXES = [tuple(x) for x in _S.get("stt_fixes", [])]
