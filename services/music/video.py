@@ -254,11 +254,12 @@ def keyframe_before(path, t):
 
 
 # a resumed / sought stream re-encoded so it starts on the very frame (a copy starts only on a keyframe: 1-8 s
-# earlier in an XviD film - the remote's pause at 0:30 came back at ~0:20, 2026-12-04). The same codec the TV
-# already plays from the copy; only light video (SD/HD-ready MPEG-4, H.264 up to 1280) - 30 s of an XviD film
-# cost 0.74 s of CPU; anything heavier is copied from the keyframe before the point.
-EXACT = {"mpeg4": ["-c:v", "mpeg4", "-q:v", "3"],
-         "h264": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-g", "50"]}
+# earlier in an XviD film - the remote's pause at 0:30 came back at ~0:20, 2026-12-04). Only light video
+# (SD/HD-ready MPEG-4, H.264 up to 1280); anything heavier is copied from the keyframe before the point.
+# MPEG-4 (XviD / DivX) goes out as H.264, from the film's start too: re-encoded to mpeg4 the stream was clean,
+# yet the Vestel TV ran it fast, picture and sound apart (2026-12-10; 2026-12-24: 136 s of film in 83 s).
+H264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-g", "50"]
+EXACT = {"mpeg4": H264, "h264": H264}
 EXACT_MAX_W = 1280
 
 
@@ -436,8 +437,10 @@ def serve_remux(h, tok):
             base, mode = start, "guess"
     start = max(0.0, min(start, max(0.0, dur - 5))) if dur else start
     vcodec = ["-c:v", "copy"]
-    if start > 0:
-        codec, width = vinfo(p)
+    codec, width = vinfo(p)
+    if codec == "mpeg4" and width <= EXACT_MAX_W:
+        vcodec = EXACT[codec]
+    elif start > 0:
         if codec in EXACT and width <= EXACT_MAX_W:
             vcodec = EXACT[codec]
         else:
@@ -462,13 +465,17 @@ def serve_remux(h, tok):
     # we found (it moves the target ~0.13 s back for B-frames: before 2325.668 s -> 2319.46 s); the sound,
     # decoded, was cut exactly at -ss - the stream began with 6 s of picture and no sound and the TV kept
     # it silent to the end (2026-12-10, Toy Story 5 after a seek). -noaccurate_seek starts both together.
-    seek = ["-noaccurate_seek"] if vcodec[1] == "copy" and start > 0 else []
+    # At the film's start no -ss at all: "-ss 0.00" on an AVI "could not seek", the copied picture then began
+    # at the second keyframe, 8 s after the sound (2026-12-24).
+    seek = []
+    if start > 0:
+        seek = (["-noaccurate_seek"] if vcodec[1] == "copy" else []) + ["-ss", f"{start:.2f}"]
     # +genpts: an AVI has no timestamps - "first pts and dts value must be set", ffmpeg died at once
     # and the TV hung waiting for the stream (2026-12-02, an XviD + AC3 film)
-    ff = subprocess.Popen(["ffmpeg", "-v", "error", "-fflags", "+genpts", *seek, "-ss", f"{start:.2f}", "-i", p, "-map", "0:v:0",
+    ff = subprocess.Popen(["ffmpeg", "-v", "error", "-fflags", "+genpts", *seek, "-i", p, "-map", "0:v:0",
                            "-map", f"0:{aidx}", *vcodec, "-c:a", "mp2", "-b:a", "256k", "-ac", "2",
                            "-ar", "48000", "-f", "mpegts", "pipe:1"], stdout=subprocess.PIPE, stderr=sys.stderr)
-    err(f"remux from {start:.1f} s ({'exact, ' + vcodec[1] if vcodec[1] != 'copy' else 'copy'}): {os.path.basename(p)}")
+    err(f"remux from {start:.1f} s ({vcodec[1]}): {os.path.basename(p)}")
     sent, t0 = 0, time.time()
     split = _stream_limit()          # the renderer's own limit of one stream (its profile), None: none
     try:

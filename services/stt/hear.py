@@ -390,12 +390,21 @@ def sources(blocks, db=None):
     return sorted(((_cmean(g), len(g)) for g in groups), key=lambda g: -g[1])
 
 
-def muted_by_dirs(blocks, db=None):
+# A voice 3 m in front of the Station, with the room's reflections, came out now in front, now straight behind
+# (the opposite direction had 0.88-0.99 of the best score): «включи четыре», «продолжить» went as the TV's,
+# which stands opposite him (2026-12-24). The TV's own blocks have 0.35 (median), 0.43 at 75 %. A block that
+# does not tell front from back is no direction to mute by.
+OPP_MAX = float(os.environ.get("EVA_HEAR_OPP_MAX", "0.8"))
+
+
+def muted_by_dirs(blocks, db=None, opp=None):
     """-> {"place", "why", "sources"} when every source of the sound is a muted place, else None.
     No source of CLUSTER_MIN blocks: the direction is not known and nothing is dropped (2026-12-10).
     The whole angle decided before - one search over a nearly flat curve: a girl at the table behind
     the partition, 146° in her blocks, came out 170° whole and her short pieces went as the toilet's
     (171 such drops in 3 days; the TV's pieces with no source were 33 of ~2100)."""
+    if opp:
+        blocks = [[b[0], None, None] if k < len(opp) and (opp[k] or 0) > OPP_MAX else b for k, b in enumerate(blocks)]
     big = [(a, n) for a, n in sources(blocks, db) if n >= CLUSTER_MIN]
     if not big:
         return None
@@ -416,7 +425,7 @@ def muted_by_sound(mics, dur):
     if fr is None or len(fr[0]) < 2:
         return None
     d = st.dir_summary(fr, dur)
-    return muted_by_dirs(d["blocks"], d.get("block_db"))
+    return muted_by_dirs(d["blocks"], d.get("block_db"), d.get("block_opp"))
 
 
 def mark_muted(audio, muted):
@@ -831,7 +840,7 @@ class Hearing:
             meta["doa"]["az"] = out["doa"]["az"]
         if (out.get("doa") or {}).get("blocks"):
             # the sources inside the words, for the muting (deliver) - a split part gets its own share of them
-            meta["_blocks"] = (out["doa"]["blocks"], out["doa"].get("block_db"))
+            meta["_blocks"] = (out["doa"]["blocks"], out["doa"].get("block_db"), out["doa"].get("block_opp"))
         mix = mixed_at((out.get("doa") or {}).get("blocks"))
         if mix is not None:
             # two places in one phrase: the voice is told by the head, before the other place
@@ -908,9 +917,10 @@ class Hearing:
                 if p.get("lags"):
                     m_["doa"] = {"lags": p["lags"], "az": p.get("az"), "peak": (meta.get("doa") or {}).get("peak")}
                 if meta.get("_blocks"):
-                    bl, db = meta["_blocks"]
+                    bl, db, opp = meta["_blocks"]
                     keep_k = [k for k, b in enumerate(bl) if p["from"] - 0.25 <= b[0] < p["to"] - 0.25]
-                    m_["_blocks"] = ([bl[k] for k in keep_k], [db[k] for k in keep_k] if db else None)
+                    m_["_blocks"] = ([bl[k] for k in keep_k], [db[k] for k in keep_k] if db else None,
+                                     [opp[k] for k in keep_k] if opp else None)
                 a, b = int(p["from"] * SR), int(p["to"] * SR)
                 self.deliver(seg[a:b], None, m_, p["text"], p["emb"], hold=False)
             return
@@ -981,7 +991,7 @@ class Hearing:
         log(f"#{meta.get('seq')} {'window' if window else 'phrase'} {meta['dur']:.1f}s playback {meta.get('playback', 0):.0%} "
             f"residual {meta.get('residual')} stt {meta.get('stt_ms')}ms self {meta.get('self_sim')} "
             f"fam {meta.get('fam_sim')} {voice_note(meta.get('speaker'))}"
-            f"{' sources ' + str([[round(x), n] for x, n in sources(*meta['_blocks'])]) if meta.get('_blocks') else ''}"
+            f"{' sources ' + str([[round(x), n] for x, n in sources(*meta['_blocks'][:2])]) if meta.get('_blocks') else ''}"
             f"{' [muted: ' + str(muted['place'] or 'outside') + ']' if muted else ''}: {text!r}")
         # her own echo is never held: joined with his next phrase it swallowed his
         # "хорошо" (echo "снова я" held, the merge came out "снова я" again, 2026-11-19)

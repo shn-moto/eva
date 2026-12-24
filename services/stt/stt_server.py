@@ -413,8 +413,9 @@ def _curves(X, pairs, unit=True):
 _AZ = np.radians(np.arange(0, 360, 2))
 
 
-def angle(X, pairs):
-    """-> (degrees, strength) of the voice in these frames, or None without a geometry."""
+def angle(X, pairs, opposite=False):
+    """-> (degrees, strength) of the voice in these frames, or None without a geometry. opposite: also the share
+    of the best score the opposite direction has (near 1: front and back are not told apart)."""
     g = geometry()
     if g is None or len(X) < 2 or len(pairs) != len(g["pairs"]):
         return None
@@ -428,7 +429,10 @@ def angle(X, pairs):
     rows = np.arange(len(pairs))[:, None]
     score = ((1 - f) * R[rows, lo] + f * R[rows, hi]).mean(0)
     k = int(np.argmax(score))
-    return round(float(np.degrees(_AZ[k])), 1), round(float(score[k]), 3)
+    best = round(float(np.degrees(_AZ[k])), 1), round(float(score[k]), 3)
+    if opposite:
+        return best + (round(float(score[(k + len(_AZ) // 2) % len(_AZ)] / max(score[k], 1e-9)), 2),)
+    return best
 
 
 def _unit_curves(S, n):
@@ -541,12 +545,13 @@ def dir_summary(fr, length_s):
     X, t, pairs = fr
     whole = angle(X, pairs)
     E = (np.abs(X) ** 2).sum((1, 2))
-    blocks, db = [], []
+    blocks, db, opp = [], [], []
     b = 0.0
     while b < length_s:
         sel = (t >= b) & (t < b + DOA_BLOCK)
-        a = angle(X[sel], pairs) if sel.sum() >= 2 else None
-        blocks.append([round(b, 2)] + (list(a) if a else [None, None]))
+        a = angle(X[sel], pairs, opposite=True) if sel.sum() >= 2 else None
+        blocks.append([round(b, 2)] + (list(a[:2]) if a else [None, None]))
+        opp.append(a[2] if a else None)
         # each block's loudness: a block far under the rest is the room in a pause (a reflection of the
         # TV came from 330° where it was 45° in its words, 2026-12-05 box 13:00) - hear.sources drops it
         db.append(round(float(10 * np.log10(E[sel].mean() + 1e-20)), 1) if sel.sum() else None)
@@ -554,7 +559,8 @@ def dir_summary(fr, length_s):
     az = blocks_angle(blocks, db)
     if az is None and whole:
         az = whole[0]                       # too short for a block of its own: the pooled frames
-    return {"az": az, "strength": whole[1] if whole else None, "blocks": blocks, "block_db": db}
+    return {"az": az, "strength": whole[1] if whole else None, "blocks": blocks, "block_db": db,
+            "block_opp": opp}
 
 
 # the raw mics of a phrase wait here for its /stt (same X-Phrase id)
@@ -872,7 +878,7 @@ def _finish(audio, out, raw, record, t):
     if name:
         out = dict(out, audio=name)
     if out.get("doa"):
-        out["doa"] = {k: v for k, v in out["doa"].items() if k not in ("blocks", "block_db")}   # the ear needs the angle only
+        out["doa"] = {k: v for k, v in out["doa"].items() if k not in ("blocks", "block_db", "block_opp")}   # the ear needs the angle only
     return out
 
 
