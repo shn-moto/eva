@@ -277,7 +277,7 @@ def answer(text, person, owner=None, note=None, smart=False):
             history.extend(rounds)
             history.append({"role": "assistant", "content": "(сделано)"})
             llm.trim(history)
-            ui({"type": "hear", "state": "called", "text": text})
+            took(text)
         else:
             history.pop()
             ui({"type": "hear", "state": "ignored", "text": text})
@@ -520,7 +520,7 @@ def local(text, person, r):
             VOICE.say(early)
             ui({"type": "chat", "who": "eva", "text": early})
             log(f"local {intent}: slow, said first: {early!r}")
-            state["last_spoke"] = state["last_answer"] = time.time()
+            state["last_spoke"] = time.time()
         else:
             early = None
         th.join()
@@ -544,9 +544,11 @@ def local(text, person, r):
         for sent in _sentences(reply):
             VOICE.say(sent)
         ui({"type": "chat", "who": "eva", "text": reply})
-        state["last_spoke"] = state["last_answer"] = time.time()
+        state["last_spoke"] = time.time()
     else:
-        ui({"type": "hear", "state": "called", "text": text})
+        took(text)
+    if intent == "unclear" or (reply or "").rstrip().endswith("?"):
+        state["last_answer"] = time.time()       # she asked: the answer comes without her name
     if intent != "unclear":
         history.append({"role": "user", "content": f"[{ru_now()}] [{person.name or 'голос не узнан'}] {text}"})
         call = _local_call(intent, r, result, reply or reply_said)
@@ -791,7 +793,7 @@ def on_phrase(item):
         # a music listener took the phrase (its words, no model question): it plays the track itself.
         # The dialog also sent «рошом включи сборку» to Claude: $0.18 for a silence (2026-11-27 17:51)
         log(f"taken by a music listener, not to the dialog: {text!r}")
-        ui({"type": "hear", "state": "called", "text": text})
+        took(text)
         _remember_command(text, item)
         return
     if item.get("end") and not item.get("window"):
@@ -931,7 +933,10 @@ def on_phrase(item):
         log(f"the rest of the request: {text!r}")
         pend(text, person, None, open_end=False)
         return
-    following = not other and began - state.get("asked_at", 0.0) < FOLLOW_WINDOW
+    # ... only a request to Claude has a second half: a command is whole, and with the paid API off there is no talk
+    talking = cost.paid_on() or smart_talk(person)
+    following = talking and not other and state.get("asked_at", 0.0) > state.get("closed_at", 0.0) \
+        and began - state.get("asked_at", 0.0) < FOLLOW_WINDOW
     unanswered = following and state.get("asked_at", 0.0) > state["last_spoke"]
     in_dialog = in_dialog or following
     called = began < state["called_until"]
@@ -980,6 +985,7 @@ def on_phrase(item):
             ui({"type": "hear", "state": "called", "text": text})
             return
         state.update(talker=person, talker_voice=item.get("voice"), talker_doa=item.get("doa"), asked_at=began)
+        close_talk()
         WORK.put((text, person, g))
         return
     if game:
@@ -1031,7 +1037,7 @@ def on_phrase(item):
         if r["intent"] == "ignore" and (maybe_named or called):
             r["intent"] = "claude"         # called by name: never dropped
         addressed = r["intent"] != "ignore"
-        if in_dialog and r["intent"] in ("ignore", "unclear"):
+        if in_dialog and talking and r["intent"] in ("ignore", "unclear"):
             # in a conversation with this same person nothing is dropped: Claude
             # has the context and answers <молчу> if it was not for her. The answer
             # to her own question «Что написать маме?» came as "unclear" and was
@@ -1058,6 +1064,7 @@ def on_phrase(item):
                      at=item.get("heard_at"))
     if addressed and r is not None and r["intent"] != "claude":
         state.update(talker=person, talker_voice=item.get("voice"), talker_doa=item.get("doa"), asked_at=began)
+        close_talk()
         WORK.put((text, person, r))
         return
     if addressed:
@@ -1252,6 +1259,7 @@ def _remember_command(text, item):
         if near:
             label, known = near["label"], True
         person = identity.from_voice(label, known)
+        close_talk()
         memory.write("user", text, speaker=person.profile if person.known else None, dialog=False, addressed=True,
                      voice_sim=sim, dur=item.get("dur"), audio=item.get("audio"), audio_span=item.get("audio_span"),
                      at=item.get("heard_at"))
@@ -1306,7 +1314,7 @@ def music_command(words, item, addressed=False):
             else:
                 p.louder(action == "louder")
             log(f"music command: {' '.join(words)!r} -> {action}")
-            ui({"type": "hear", "state": "called", "text": " ".join(words)})
+            took(" ".join(words))
             return True
     return False
 
@@ -1364,7 +1372,7 @@ def film_command(words, item, addressed=False):
         log(f"film command: {' '.join(core)!r} -> {action} already done on the music (ignored)")
         return True
     state.update(film_cmd=action, film_cmd_at=time.time(), called_until=0.0)
-    ui({"type": "hear", "state": "called", "text": " ".join(core)})
+    took(" ".join(core))
     to = None
     if action in ("louder", "quieter"):
         action, to = "volume", f"{FILM_VOLUME_STEP if action == 'louder' else -FILM_VOLUME_STEP:+d}"
@@ -1400,7 +1408,7 @@ def resume_answer(text, words, item):
     out = library.play(args, person)
     result = getattr(out, "text", out)
     log(f"film resume answer: {j!r} -> {frm}: {result[:80]!r}")
-    ui({"type": "hear", "state": "called", "text": j})
+    took(j)
     # the action as a real call in the history (she would open it again otherwise)
     tid = f"toolu_local{int(time.time() * 1000)}"
     history.append({"role": "user", "content": f"[{ru_now()}] [{person.name or 'голос не узнан'}] {text}"})
@@ -1433,8 +1441,8 @@ def attention_until():
     if imaginarium.on():                # a board game: only her name opens her ears
         until = state["called_until"]
         return (until, CALL_WINDOW) if until > time.time() else (0.0, 0.0)
-    if VOICE.speaking():
-        return time.time() + DIALOG_WINDOW, DIALOG_WINDOW
+    if VOICE.speaking() and state.get("last_answer", 0.0) >= state.get("closed_at", 0.0):
+        return time.time() + DIALOG_WINDOW, DIALOG_WINDOW      # not over «поехал убирать»: no window comes after it
     talk = dialog_end() + DIALOG_WINDOW
     until, total = max((talk, DIALOG_WINDOW), (state["called_until"], CALL_WINDOW))
     return (until, total) if until > time.time() else (0.0, 0.0)
@@ -1616,6 +1624,31 @@ def guess_near(item, known):
     return None
 UNKNOWN_SAY = profile.tune("dialog.unknown_say_every", 120.0)   # s between two «я тебя не узнала»
 _unknown_said = [0.0]
+
+
+def close_talk():
+    """A command was understood: her attention goes off at once, no window after it (user, 2026-12-24: «если команда
+    понята как типовая - надо сразу рубить внимание, удерживать только в диалогах»). A short command is given in the
+    middle of the home's noise; 10 s of an open window after it took «сейчас взбесится собака», said to somebody else,
+    for the next command. The window stays after Claude's answers (the talk) and after her own question."""
+    state.update(closed_at=time.time(), last_answer=0.0, called_until=0.0)
+
+
+TOOK_S = 0.8
+
+
+def took(text):
+    """A command done without a word: a short flash of the ring and the bar - she took it - then dark. «called» alone
+    kept both lit for 6 s, as if she still listened."""
+    ui({"type": "hear", "state": "called", "text": text})
+    at = state["took_at"] = time.time()
+
+    def off():
+        if state.get("took_at") == at and state["called_until"] < time.time():      # not called again meanwhile
+            ui({"type": "hear", "state": "text", "text": text})
+    t = threading.Timer(TOOK_S, off)
+    t.daemon = True
+    t.start()
 
 
 def dialog_end():

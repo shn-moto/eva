@@ -163,6 +163,9 @@ service log or `eva_log`. Say plainly what could not be checked live (e.g. no sp
   library's tiles she has just opened) -> the router is not even asked (`dialog.on_phrase`). A name lost by the ear is
   mended in the ear; a workaround made before the cause was found is taken out once it is (her look changed without
   the name since 12-10: room talk made her say «Аниме лицо»).
+- **A command understood = her attention off at once** (user, 2026-12-24; `dialog.close_talk`): no window after it, in both
+  modes. The window (10 s) stays only after Claude's answers - the talk of the smart mode - and after her own question;
+  with the paid API off there is no talk at all, commands are short and named. The library's tiles keep their own minute.
 - **Over music only her name interrupts**: no unnamed commands, no router exception, no ducking.
 - **The switch «платный API» has one way past it** (2026-11-29): `@# text` in Telegram, «Ева, будь умницей, …» aloud - that turn and the same talk going on
   (`cost.forced`; aloud 10 s by the same person, 5 min in Telegram), no router for the asked phrase, the daily limit still holds.
