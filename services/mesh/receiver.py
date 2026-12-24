@@ -3,13 +3,18 @@
 The brain reads the file (app/core/mesh.py: «где Иван»), this container has no network at all.
 
 Stored: positions of OUR nodes only (they come decrypted, the board holds the `family` key); for every other packet
-only sender id, type, hops and signal - never texts, never strangers' positions. Nothing is sent to the mesh.
+only sender id, type, hops and signal - never strangers' positions. Of texts only commands to Eva («@ivan>sos 52.5,13.4»,
+user, 2026-12-24): from OUR nodes and in the family channel alone - on the public one anybody can sign as our node.
+Sent to the mesh: only Eva's answers to them, files she puts into OUT.
 One run = one connection: when the board goes away the process ends and docker starts it again.
 """
-import glob, os, sqlite3, sys, threading, time
+import glob, json, os, re, sqlite3, sys, threading, time
 
 DB = os.environ.get('DB', '/data/mesh.db')
 OURS = set(filter(None, os.environ.get('OUR_NODES', '').split(',')))      # !<8 hex>,... - ~/eva-data/mesh.env
+OUT = os.environ.get('OUT', '/out')                                       # answers: *.json {"text"}
+FAMILY = os.environ.get('FAMILY_CHANNEL', 'family')
+OUT_OLD = 600                                                             # s: a later answer is of no use
 KEEP_DAYS = int(os.environ.get('KEEP_DAYS', '30'))
 
 SCHEMA = """
@@ -18,6 +23,8 @@ create table if not exists position(id integer primary key, ts integer, node tex
   unique(node, packet));
 create table if not exists heard(id integer primary key, ts integer, node text, port text, hops integer,
   rssi integer, snr real, relay integer, via_mqtt integer);
+create table if not exists command(id integer primary key autoincrement, ts integer, node text, text text, lat real, lon real,
+  packet integer, unique(node, packet));
 create table if not exists battery(id integer primary key, ts integer, node text, level integer, voltage real);
 """
 
@@ -27,7 +34,7 @@ def open_db(path):
     # not WAL: the brain reads the file from a read-only mount, where WAL's side files cannot be made
     db.execute('pragma journal_mode=delete')
     db.executescript(SCHEMA)
-    for t in ('position', 'heard', 'battery'):
+    for t in ('position', 'heard', 'battery', 'command'):
         db.execute(f'delete from {t} where ts < ?', (int(time.time()) - KEEP_DAYS * 86400,))
     db.commit()
     return db
@@ -39,7 +46,25 @@ def hops_of(p):
     return None if start is None else start - p.get('hopLimit', 0)
 
 
-def store(db, p, now=None):
+def point(text):
+    """Coordinates in a command -> (lat, lon) or None. An iPhone set to Russian writes 52,5 for 52.5."""
+    n = [float(x.replace(',', '.')) for x in re.findall(r'-?\d{1,3}[.,]\d+', text)[:2]]
+    return tuple(n) if len(n) == 2 and abs(n[0]) <= 90 and abs(n[1]) <= 180 and any(n) else None
+
+
+def command(db, p, node, now, hops, rssi, snr, relay, mqtt):
+    text = (p['decoded'].get('text') or '').strip()
+    if not re.match(r'@\w+\s*>', text):
+        return
+    lat, lon = point(text) or (None, None)
+    new = db.execute('insert or ignore into command(ts,node,text,lat,lon,packet) values(?,?,?,?,?,?)',
+                     (now, node, text[:200], lat, lon, p.get('id'))).rowcount
+    if new and lat is not None:                    # the newest point of the person: the map and «где Иван» take it too
+        db.execute('insert or ignore into position(ts,node,lat,lon,fix_ts,hops,rssi,snr,relay,via_mqtt,packet) '
+                   'values(?,?,?,?,?,?,?,?,?,?,?)', (now, node, lat, lon, now, hops, rssi, snr, relay, mqtt, p.get('id')))
+
+
+def store(db, p, now=None, family=None):
     now = int(now or time.time())
     node = p.get('fromId') or '!%08x' % p['from']
     d = p.get('decoded', {})
@@ -55,6 +80,8 @@ def store(db, p, now=None):
                        'values(?,?,?,?,?,?,?,?,?,?,?,?)',
                        (now, node, pos['latitude'], pos['longitude'], pos.get('altitude'), pos.get('time'),
                         hops, rssi, snr, relay, mqtt, p.get('id')))
+        if port == 'TEXT_MESSAGE_APP' and family and p.get('channel', 0) == family:
+            command(db, p, node, now, hops, rssi, snr, relay, mqtt)
         m = d.get('telemetry', {}).get('deviceMetrics', {})
         if m:
             db.execute('insert into battery(ts,node,level,voltage) values(?,?,?,?)',
@@ -68,10 +95,26 @@ def find_port():
     return ports[0] if ports else None
 
 
+def answers(send):
+    """Eva's answers waiting in OUT go to the family channel, oldest first; a failed one stays for the next time."""
+    for f in sorted(glob.glob(os.path.join(OUT, '*.json'))):
+        try:
+            with open(f, encoding='utf-8') as h:
+                text = json.load(h)['text']
+            if time.time() - os.path.getmtime(f) < OUT_OLD:
+                while len(text.encode()) > 200:    # the radio's limit is in bytes, a Russian letter takes two
+                    text = text[:-1]
+                send(text)
+                print('answer sent', flush=True)
+        except (ValueError, KeyError, TypeError) as e:
+            print('bad answer:', type(e).__name__, flush=True)
+        os.remove(f)
+
+
 def main():
     from pubsub import pub
     import meshtastic.serial_interface as si
-    db, lock, gone = open_db(DB), threading.Lock(), threading.Event()
+    db, lock, gone, chan = open_db(DB), threading.Lock(), threading.Event(), {}
     print('waiting for the board', flush=True)
     while not (port := find_port()):
         time.sleep(3)
@@ -79,7 +122,7 @@ def main():
     def rx(packet, interface):
         try:
             with lock:
-                node, kind, hops, rssi = store(db, packet)
+                node, kind, hops, rssi = store(db, packet, family=chan.get('family'))
             print('rx', node, kind, 'hops', hops, 'rssi', rssi, flush=True)  # no coordinates in the log
         except Exception as e:
             print('store failed:', type(e).__name__, e, flush=True)
@@ -91,9 +134,16 @@ def main():
     pub.subscribe(lost, 'meshtastic.connection.lost')
     iface = si.SerialInterface(port)
     print('connected to !%08x on %s, nodes known: %d' % (iface.myInfo.my_node_num, port, len(iface.nodes or {})), flush=True)
-    while not gone.wait(5):
+    chan['family'] = next((c.index for c in iface.localNode.channels or [] if c.role and c.settings.name == FAMILY), None)
+    print('family channel:', chan['family'], flush=True)     # None or 0 (public): no commands, no answers
+    while not gone.wait(2):
         if not os.path.exists(port):
             break
+        if chan['family']:
+            try:
+                answers(lambda t: iface.sendText(t, channelIndex=chan['family']))
+            except Exception as e:
+                print('answer failed:', type(e).__name__, e, flush=True)
     print('board gone', flush=True)
     os._exit(1)  # the reader thread may hang on a vanished port
 

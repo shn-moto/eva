@@ -1,0 +1,260 @@
+"""Commands to Eva over the mesh (user, 2026-12-24): «@ivan>sos 52.5,13.4» from a family board, typed or sent by an
+iPhone shortcut. services/mesh takes them from OUR boards in the family channel only and keeps them in /mesh/mesh.db;
+who sent it is the board, the name before «>» is for the eye.
+
+    sos | сос        the people of profile mesh.sos get a Telegram message with the place, the pin and the button
+                     «Вижу»; again every REPEAT_S until one of them presses it, TIMES at most
+    sos test         the same whole way, marked as a drill, to the sender alone
+    ok | отбой       all is well: they are told, the repeats stop
+
+Every step is answered into the channel (files in /mesh-out, the receiver sends them): out there it is the only way to
+know that home got it. Lives in the Telegram process: no brain, no paid API, works while the brain restarts.
+
+    /var/lib/eva/sos.json  {"last": [id, ts], "chats": {name: telegram id}, "alarms": [...]}"""
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+
+from core import mesh, profile
+from core.util import log
+
+FILE = os.environ.get("EVA_SOS", "/var/lib/eva/sos.json")
+OUT = os.environ.get("EVA_MESH_OUT", "/mesh-out")
+EVERY = 3
+REPEAT_S, TIMES = 180, 6
+RETRY_S = 15                                  # Telegram did not take it
+SAME_S = 180                                  # the shortcut sends it several times: one alarm
+OLD_S = 24 * 3600                             # not told any more after a long outage
+WORDS = {"sos": "sos", "сос": "sos", "ok": "ok", "ок": "ok", "отбой": "ok"}
+LOCK = threading.RLock()
+_said = {}
+
+
+def _load():
+    try:
+        with open(FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+    except ValueError as e:                   # a broken file must not stop the alarms
+        log(f"sos: state: {e}")
+        return {}
+
+
+S = _load()
+
+
+def _save():
+    with open(FILE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(S, f, ensure_ascii=False)
+    os.replace(FILE + ".tmp", FILE)
+
+
+def _once(key, text):
+    """The same trouble every 3 s is one line in the log."""
+    if _said.get(key) != text:
+        _said[key] = text
+        if text:
+            log(f"sos: {key}: {text}")
+
+
+def answer(text):
+    """Into the family channel; the radio takes 200 bytes, about 100 Russian letters."""
+    try:
+        name = os.path.join(OUT, f"{time.time_ns()}.json")
+        with open(name + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"text": "Ева: " + text}, f, ensure_ascii=False)
+        os.replace(name + ".tmp", name)
+    except OSError as e:
+        log(f"sos: answer: {e}")
+
+
+def chat_of(name):
+    """A family name -> the Telegram id; the last known one while photolib is away."""
+    import photolib
+    known = S.setdefault("chats", {})
+    try:
+        for u in photolib.users():
+            if u.get("telegram_id") and (u.get("person_name") or "").lower() == name.lower():
+                known[name] = str(u["telegram_id"])
+    except Exception as e:
+        _once("photolib", str(e))
+    return known.get(name)
+
+
+def new_commands():
+    db = sqlite3.connect(f"file:{mesh.DB}?mode=ro", uri=True, timeout=3)
+    try:
+        if "last" not in S:                   # the very first start: what was before is not news
+            S["last"] = list(db.execute("select coalesce(max(id),0), coalesce(max(ts),0) from command").fetchone())
+            _save()
+        return db.execute("select id, ts, node, text, lat, lon from command where id>? or ts>? order by id",
+                          S["last"]).fetchall()
+    finally:
+        db.close()
+
+
+def _where(a):
+    """The place of an alarm in words, never in the way of the message itself."""
+    try:
+        home, dist = mesh.home_part(a["lat"], a["lon"])
+        return "дома" if home else "; ".join(x for x in (mesh.place(a["lat"], a["lon"]), dist) if x)
+    except Exception as e:
+        log(f"sos: place: {e}")
+        return ""
+
+
+def message(a, n=0):
+    at = time.strftime("%H:%M", time.localtime(a["ts"]))
+    head = "🟡 УЧЕБНАЯ ТРЕВОГА, всё в порядке.\n" if a["test"] else ""
+    head += f"🆘 SOS! {a['who']} просит о помощи ({at})." + (f" Напоминаю, раз {n + 1}." if n else "")
+    if a.get("lat") is None:
+        return head + "\nГде сейчас - неизвестно: координат в сигнале нет, и плата их раньше не присылала."
+    old = a["ts"] - a["point_ts"]
+    lines = [head, "Место: " + (_where(a) or "словами не определила") + ".",
+             f"Координаты: {a['lat']:.5f}, {a['lon']:.5f}" + (f" (точка на {mesh.lasted(old)} старше сигнала)." if old > 60 else ".")]
+    return "\n".join(lines + ["Сигнал пришёл по радио: мобильной связи там может не быть."])
+
+
+def handle(row, now):
+    cid, ts, node, text, lat, lon = row
+    who = mesh.nodes().get(node)
+    if not who or now - ts > OLD_S:
+        return log(f"sos: command {cid} skipped: {'too old' if who else 'a board without a name'}")
+    m = re.match(r"@\w+\s*>\s*(\w+)\s*(\w*)", text)
+    word = WORDS.get(m[1].lower()) if m else None
+    test = bool(m) and m[2].lower() in ("test", "тест")
+    log(f"sos: command {cid} from {who}: {word or 'unknown'}{' test' if test else ''}, point: {'yes' if lat is not None else 'no'}")
+    mine = [a for a in S.setdefault("alarms", []) if a["node"] == node and "cancel" not in a]      # seen ones too
+    if word is None:
+        return answer("не знаю такой команды. Есть sos, sos test и ok.")
+    if word == "ok":
+        for a in mine:
+            a["open"] = False
+            a["cancel"] = [r["name"] for r in a["to"] if r["sent"]]
+        return answer("отбой принят, всем сообщу." if mine else "отбой принят, тревоги и не было.")
+    same = next((a for a in mine if a["test"] == test and ts - a["ts"] < SAME_S), None)
+    if same:
+        if lat is not None and not same["exact"]:  # the first one came without coordinates, this one has them
+            same.update(lat=lat, lon=lon, point_ts=ts, exact=True)
+            for r in same["to"]:
+                r["next"] = 0
+        return None
+    p = {"lat": lat, "lon": lon, "ts": ts} if lat is not None else None
+    if p is None:
+        try:
+            p = mesh.last(node)
+        except sqlite3.Error as e:
+            log(f"sos: last point: {e}")
+    for a in mine:                            # a new cry replaces the old one
+        a["open"] = False
+    names = [who] if test else profile.MESH.get("sos", {}).get(who, [])
+    if not names:
+        log(f"sos: nobody to tell about {who}: profile mesh.sos")
+        return answer("SOS принят, но мне не сказали, кому о нём сообщить!")
+    S["alarms"].append({"id": cid, "ts": ts, "node": node, "who": who, "test": test, "open": True, "got": now,
+                        "exact": lat is not None, "told": None, "point_ts": p["ts"] if p else None,
+                        "lat": p["lat"] if p else None, "lon": p["lon"] if p else None,
+                        "to": [{"name": n, "sent": 0, "next": 0} for n in names]})
+    return None
+
+
+def push(a, call, link, now):
+    """The messages of an open alarm that are due; then what the sender should know."""
+    for r in a["to"]:
+        if r["next"] > now or r["sent"] >= TIMES:
+            continue
+        chat = chat_of(r["name"])
+        try:
+            if not chat:
+                raise ValueError("no Telegram account known")
+            rows = [[{"text": "👁 Вижу", "callback_data": f"sos:{a['id']}"}]]
+            url = a["lat"] is not None and link({"node": a["node"], "secs": 12 * 3600}, chat)
+            if url:
+                rows.append([{"text": "🗺 Открыть карту", "web_app": {"url": url}}])
+            call("sendMessage", http_timeout=15, chat_id=chat, text=message(a, r["sent"]), reply_markup={"inline_keyboard": rows})
+            r["sent"], r["next"] = r["sent"] + 1, now + REPEAT_S
+            log(f"sos: {a['id']} told {r['name']}, {r['sent']}")
+        except Exception as e:
+            r["next"] = now + RETRY_S
+            _once(f"{a['id']} to {r['name']}", type(e).__name__ + " " + str(e)[:150])
+            continue
+        if a["lat"] is not None and r["sent"] == 1:      # the pin opens in the phone's own maps: the way there
+            try:
+                call("sendLocation", http_timeout=15, chat_id=chat, latitude=a["lat"], longitude=a["lon"])
+            except Exception as e:
+                log(f"sos: pin: {type(e).__name__} {str(e)[:150]}")
+    got = [r["name"] for r in a["to"] if r["sent"]]
+    if got and a["told"] != "sent":
+        a["told"] = "sent"
+        answer(f"{'учебный ' if a['test'] else ''}SOS принят. Отправлено в Telegram: {', '.join(got)}.")
+    elif not got and a["told"] is None and now - a["got"] > 60:
+        a["told"] = "late"
+        answer("SOS принят, но Telegram не отвечает. Пробую дальше.")
+    if all(r["sent"] >= TIMES and r["next"] <= now for r in a["to"]):
+        a["open"] = False
+        answer(f"сообщение дошло до Telegram, но никто пока не нажал «Вижу»: {', '.join(got)}.")
+
+
+def cancelled(a, call):
+    for name in list(a["cancel"]):
+        try:
+            call("sendMessage", http_timeout=15, chat_id=chat_of(name), text=f"✅ Отбой тревоги. {a['who']} сообщает: всё в порядке.")
+            a["cancel"].remove(name)
+        except Exception as e:
+            _once(f"{a['id']} cancel", str(e)[:150])
+
+
+def seen(alarm_id, uid):
+    """The button «Вижу» -> the words to show on it."""
+    with LOCK:
+        a = next((a for a in S.get("alarms", []) if str(a["id"]) == str(alarm_id)), None)
+        name = a and next((r["name"] for r in a["to"] if S.get("chats", {}).get(r["name"]) == str(uid)), None)
+        if not name:
+            return "Эта тревога уже закрыта."
+        if not a.get("seen"):
+            a["seen"], a["open"] = name, False
+            _save()
+            log(f"sos: {a['id']} seen by {name}")
+            answer(f"{name} видит твой SOS.")
+        return "Отправила по радио, что ты видишь сигнал."
+
+
+def step(call, link, now=None):
+    now = now or time.time()
+    with LOCK:
+        before = json.dumps(S)
+        try:
+            for row in new_commands():
+                try:
+                    handle(row, now)
+                except Exception as e:        # one bad command must not hold up the next one
+                    log(f"sos: command {row[0]}: {e!r}")
+                S["last"] = [max(row[0], S["last"][0]), max(row[1], S["last"][1])]
+            _once("mesh.db", "")
+        except sqlite3.Error as e:
+            _once("mesh.db", str(e))
+        for a in S.get("alarms", []):
+            if a["open"]:
+                push(a, call, link, now)
+            if a.get("cancel"):
+                cancelled(a, call)
+        S["alarms"] = [a for a in S.get("alarms", []) if now - a["got"] < OLD_S]
+        if json.dumps(S) != before:
+            _save()
+
+
+def run(call, link):
+    for name in {n for v in profile.MESH.get("sos", {}).values() for n in v}:
+        if not chat_of(name):
+            log(f"sos: {name} has no Telegram in photolib: will not be told")
+    log(f"sos: watching the mesh, {sum(map(len, profile.MESH.get('sos', {}).values()))} to tell")
+    while True:
+        try:
+            step(call, link)
+        except Exception as e:
+            _once("step", repr(e))
+        time.sleep(EVERY)

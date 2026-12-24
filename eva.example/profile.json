@@ -72,11 +72,12 @@
     }
   },
   "mesh": {
-    "_comment": "Meshtastic boards of the family (app/core/mesh.py, services/mesh): node id -> the name; base: the board at home, on the hub's USB.",
+    "_comment": "Meshtastic boards of the family (app/core/mesh.py, services/mesh): node id -> the name; base: the board at home, on the hub's USB; sos: whose alarm -> who is told (app/core/sos.py).",
     "nodes": {
       "!1a2b3c4d": "Иван"
     },
     "base": "!5e6f7a8b",
+    "sos": {"Иван": ["Маша"]},
     "map_url": "",
     "home": {"lat": 52.5, "lon": 13.4}
   },

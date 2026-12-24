@@ -22,7 +22,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import photolib  # noqa: E402
-from core import commands, mesh, profile  # noqa: E402
+from core import commands, mesh, profile, sos  # noqa: E402
 from core.util import log, secrets  # noqa: E402
 
 OFFSET = "/var/lib/eva/telegram-offset"
@@ -236,6 +236,8 @@ def on_button(cq):
     """A button of the remote: the action, then the same message shows the film's state anew."""
     uid, data = str(cq.get("from", {}).get("id")), cq.get("data") or ""
     msg = cq.get("message") or {}
+    if data.startswith("sos:"):               # core/sos.py: «Вижу» under an alarm
+        return call("answerCallbackQuery", callback_query_id=cq["id"], text=sos.seen(data[4:], uid))
     if not data.startswith("tv:"):
         return call("answerCallbackQuery", callback_query_id=cq["id"])
     action, _, to = data[3:].partition(":")
@@ -394,6 +396,7 @@ def main():
         n = "?"
     log(f"telegram up: @{me['username']}, family accounts from photolib: {n}")
     threading.Thread(target=live_loop, daemon=True, name="live-maps").start()
+    threading.Thread(target=sos.run, args=(call, map_link), daemon=True, name="sos").start()
     while True:
         menus()
         try:

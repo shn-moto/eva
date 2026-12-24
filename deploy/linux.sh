@@ -92,10 +92,12 @@ mesh)
     # all: positions go to ~/eva-data/mesh/data, read by the brain. ~/eva-data/mesh.env (not in git): OUR_NODES=!..,!..
     # --init: else the tty becomes the container's terminal and a signal from it kills python (2026-12-24).
     # places.db there is made by services/mesh/places/build.sh
+    # out: Eva's answers to commands from the mesh; made here, else docker makes it root's
+    "${SSH[@]}" 'mkdir -p ~/eva-data/mesh/out'
     src=services/mesh; image=eva-mesh; name=eva-mesh; port=0
     run="--init --network none --memory 200m --cap-drop ALL --security-opt no-new-privileges --user \$(id -u):\$(id -g) \
 --group-add \$(getent group dialout | cut -d: -f3) --log-opt max-size=5m --log-opt max-file=2 --env-file \$HOME/eva-data/mesh.env \
--v /etc/localtime:/etc/localtime:ro -v /dev:/dev --device-cgroup-rule 'c 188:* rmw' -v \$HOME/eva-data/mesh/data:/data"
+-v /etc/localtime:/etc/localtime:ro -v /dev:/dev --device-cgroup-rule 'c 188:* rmw' -v \$HOME/eva-data/mesh/data:/data -v \$HOME/eva-data/mesh/out:/out"
     cmd=""; check="docker logs eva-mesh 2>&1 | grep -q 'waiting for the board'" ;;
 print)
     # files sent to Eva in Telegram (kept a week) + printing through the home's CUPS
@@ -112,7 +114,7 @@ brain)
     STATION=${STATION:?set STATION in deploy/local.env}
     run="--network host -e EVA_BODY_URL=http://${STATION#*@}:8085 -e EVA_HEAR_EVENTS=1 -e EVA_LOG_UNIT=eva-brain \
 -v /etc/localtime:/etc/localtime:ro -v \$HOME/eva-data/brain/data:/var/lib/eva -v \$HOME/eva-data/brain/eva:/opt/eva/eva:ro \
--v \$HOME/eva-data/mesh/data:/mesh:ro -v \$HOME/eva-data/brain/cache:/var/cache/eva -v \$HOME/eva-data/brain/secrets.env:/etc/eva/secrets.env:ro"
+-v \$HOME/eva-data/mesh/data:/mesh:ro -v \$HOME/eva-data/mesh/out:/mesh-out -v \$HOME/eva-data/brain/cache:/var/cache/eva -v \$HOME/eva-data/brain/secrets.env:/etc/eva/secrets.env:ro"
     cmd=""; health=/health ;;
 gpu-arbiter)
     # stops eva-router while photolib indexes (indexing gets the whole GPU), starts it after
