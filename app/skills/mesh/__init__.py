@@ -11,10 +11,11 @@ def family_position(args, person):
                 f"Дома ли человек - who_heard.")
     if person.guessed:
         return "Голос узнан неуверенно: где человек, не говори, попроси повторить чуть дольше."
-    text, show = mesh.tell(*hit, voice=person.channel == "voice")
-    if person.channel == "voice":
+    text, show = mesh.tell(*hit, person)
+    if show and person.channel == "voice":
         from core import meshmap
         meshmap.show(*hit)
+        show = None
     return Result(text, show=show)
 
 
@@ -24,7 +25,7 @@ SKILL = Skill(
     tools=[Tool(
         name="family_position",
         description=("Where a family member is outdoors: the last position of their Meshtastic radio board, in words (landmarks, "
-                     "distance from home) and how old it is; a map is shown by itself (on the TV; live in Telegram). Never say coordinates. "
+                     "distance from home) and how old it is; when it is old, whether their phone or voice is at home; a map is shown by itself (on the TV; live in Telegram). Never say coordinates. "
                      "An old point is not «now»: say its age."),
         schema={"type": "object", "additionalProperties": False, "required": ["name"],
                 "properties": {"name": {"type": "string", "description": "who, as the family calls them"}}},

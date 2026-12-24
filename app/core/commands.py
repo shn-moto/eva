@@ -228,7 +228,7 @@ def where(name, person):
     from core import mesh
     hit = mesh.node_of(name)
     if hit:                          # their Meshtastic board: the place in words (the live map - by «где Иван»)
-        lines.append(mesh.tell(*hit, voice=False)[0].split("\n")[0])
+        lines.append(mesh.tell(*hit, person)[0].split("\n")[0])
     return "\n".join(lines)
 
 

@@ -7,13 +7,17 @@ learns where the family is. In Telegram the answer brings a live map (telegram.p
 when somebody of the family asked, the position does pass Telegram's servers (the user's choice, 2026-12-24).
 
 Private profile (profile.json): "mesh": {"nodes": {"!1a2b3c4d": "Иван"}, "base": "!5e6f7a8b"} - the names as the family
-says them; base: the board at home, its silence is told. Without it there is no such feature."""
+says them; base: the board at home, its silence is told. Without it there is no such feature.
+
+An old point gives way to newer signs of being at home (tell, signs): the phone on the home Wi-Fi, the voice."""
+import json
 import math
 import os
 import re
 import sqlite3
 import struct
 import time
+import urllib.request
 
 from core import profile
 from core.util import log
@@ -22,6 +26,7 @@ DB = os.environ.get("EVA_MESH_DB", "/mesh/mesh.db")
 PLACES = os.environ.get("EVA_PLACES_DB", "/mesh/places.db")
 HOME_M = profile.tune("mesh.home_m", 150)             # this near the home's point = «дома»
 FRESH_S = 15 * 60                                     # an older position is told as the last one, not as «now»
+LEFT_S = 20 * 60                                      # a phone silent this long may have left the house
 LIVE_S = 3600                                         # how long the map in Telegram lives when not said
 SEP = 2 ** 31 - 1
 
@@ -316,27 +321,82 @@ def live_secs(text):
     return max(60, min(86400, s))
 
 
-def tell(node, label, voice, me=False, secs=LIVE_S):
-    """-> (the answer, the live map for Telegram or None)."""
+def phone(label):
+    """The person's phone on the home Wi-Fi (services/wifi-sense/phones.py) -> (at home?, when it last answered) | None."""
+    try:
+        with urllib.request.urlopen(profile.service("sense") + "/phones", timeout=3) as r:
+            ph = next((x for x in json.loads(r.read())["phones"] if x["name"].lower() == label.lower()), None)
+    except (OSError, ValueError, KeyError) as e:
+        log(f"mesh: phones: {e}")
+        return None
+    return (bool(ph["home"]), time.time() - ph["ago"]) if ph and ph.get("ago") is not None else None
+
+
+def heard(label):
+    """When the Station last surely heard the person's voice (24 h), or None."""
+    from skills import home as ears
+    try:
+        prof = ears._profile(label)
+        return max((ts for ts, _, sure in ears.heard_rows(prof, 24) if sure), default=None) if prof else None
+    except (OSError, ValueError, KeyError) as e:
+        log(f"mesh: voices: {e}")
+        return None
+
+
+def signs(label, person, me):
+    """Signs of being at home apart from the board -> ([(when, in words)] newest first, when the phone left | None).
+    A phone that answers is at home for certain; a silent one may just sleep (11 false nights in 14 days for one of
+    the phones), so «left» is only a hint. Voices are for adults, as in who_heard."""
+    out, left = [], None
+    ph = phone(label)
+    if ph and ph[0]:
+        out.append((ph[1], "телефон в домашней сети"))
+    elif ph:
+        left = ph[1]
+    if me and person.channel == "voice":
+        out.append((time.time(), "я же тебя слышу"))
+    elif person.may("adult"):
+        ts = heard(label)
+        if ts:
+            ago = time.time() - ts
+            out.append((ts, "только что слышала голос" if ago < 120 else f"слышала голос {lasted(ago)} назад"))
+    return sorted(out, reverse=True), left
+
+
+def tell(node, label, person, me=False, secs=LIVE_S):
+    """-> (the answer, the map to show: {"kind": "live_location", ...} or None). A point of the last FRESH_S is the
+    answer; an older one gives way to a newer sign of being at home - the phone, the voice (user, 2026-12-24)."""
+    voice = person.channel == "voice"
     who = "Ты" if me else label
     try:
         p, quiet = last(node), base_silent()
     except sqlite3.Error as e:
         log(f"mesh: {e}")
+        p, quiet = None, None
+    old = time.time() - p["ts"] if p else None
+    at_home, dist = home_part(p["lat"], p["lon"]) if p else (False, "")
+    show = p and {"kind": "live_location", "node": node, "lat": p["lat"], "lon": p["lon"], "ts": p["ts"], "secs": secs}
+    below = f"\nКарта {'по кнопке доступна' if map_url() else 'живая'} {lasted(secs)}: новая точка появится на ней сама."
+    pin, below = ("", "") if voice else ("📍 ", below)
+    found, left = signs(label, person, me) if not p or old > FRESH_S else ([], None)
+    if found and (not p or found[0][0] > p["ts"]):
+        ts, why = found[0]
+        text = f"{pin}{who} {'дома' if time.time() - ts <= FRESH_S else 'скорее всего дома'}: {why}."
+        if p and not at_home:                     # the map would show the place they have left
+            return text + ("" if voice else f"\nТочка с платы старше, {lasted(old)} назад: {dist}."), None
+        return text + (below if p else ""), show
+    if quiet is None:
         return "Не могу посмотреть: приёмник мештастика не отвечает.", None
     warn = f" Домашняя плата молчит уже {lasted(quiet)}, поэтому новых точек может не быть." if quiet else ""
     if not p:
         return f"{'Твоя плата' if me else 'Плата «' + label + '»'} свою точку ещё не присылала.{warn}", None
-    old = time.time() - p["ts"]
     ago = lasted(old) + " назад"
-    at_home, dist = home_part(p["lat"], p["lon"])
     where = "дома" if at_home else "; ".join(x for x in (place(p["lat"], p["lon"], voice), dist) if x) or "место не определила"
     if old <= FRESH_S:
         text = f"{who}: {where}." if not voice else f"{who} {where}."
         text += "" if old < 120 else f" Точка пришла {ago}."
     else:
         text = f"{'Твоя' if me else who + ','} последняя точка {ago}: {where}."
-    if voice:
-        return text + warn, None
-    text = f"📍 {text}{warn}\nКарта {'по кнопке доступна' if map_url() else 'живая'} {lasted(secs)}: новая точка появится на ней сама."
-    return text, {"kind": "live_location", "node": node, "lat": p["lat"], "lon": p["lon"], "ts": p["ts"], "secs": secs}
+        if at_home and left and left > p["ts"] and time.time() - left > LEFT_S:
+            text += f" Но телефон не отвечает в домашней сети уже {lasted(time.time() - left)}, так что, может быть, и не дома."
+    return f"{pin}{text}{warn}{below}", show

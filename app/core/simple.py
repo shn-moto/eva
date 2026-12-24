@@ -261,10 +261,10 @@ def _where(r, person):
     if person.guessed:
         return "Не уверена, чей это голос. Скажи ещё раз чуть дольше.", None
     secs = mesh.live_secs(r.get("_text"))
-    out, show = mesh.tell(*hit, voice=person.channel == "voice", me=me or mesh.node_of(person=person) == hit, secs=secs)
-    if show:
+    out, show = mesh.tell(*hit, person, me=me or mesh.node_of(person=person) == hit, secs=secs)
+    if show and person.channel != "voice":
         r["_show"] = show
-    elif person.channel == "voice":
+    elif show:
         from core import meshmap
         meshmap.show(*hit)                       # the map on the TV, if it is on (user, 2026-12-24)
     return out, ("family_position", {"name": hit[1]}, out)
