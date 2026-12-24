@@ -127,12 +127,31 @@ def labels(db, v, taken):
     return "".join(out)
 
 
-def page(p, title, note):
-    """-> the whole HTML page for the view; None - no map of that place."""
+def face(label):
+    """The family member's face from the photo archive as a data URL, for the mark on the map (user, 2026-12-24:
+    their place - their face); "" - a plain dot. By the family accounts: the tree has namesakes."""
+    import urllib.request
+
+    import photolib
+    try:
+        pid = next((u["person_id"] for u in photolib.users()
+                    if u.get("person_id") and (u.get("person_name") or "").lower() == label.lower()), None)
+        fid = pid and photolib.person(pid).get("cover_face_id")
+        if not fid:
+            return ""
+        with urllib.request.urlopen(f"{photolib.API}/faces/{int(fid)}/thumb", timeout=5) as r:
+            return "data:image/jpeg;base64," + base64.b64encode(r.read()).decode()
+    except (OSError, ValueError) as e:
+        log(f"mesh: map: no face: {e!r}")
+        return ""
+
+
+def page(p, title, note, pic=""):
+    """-> the whole HTML page for the view. pic: the face on the mark (a data URL)."""
     db = mesh._open(mesh.PLACES)
     try:
         v = View(p["lat"], p["lon"], SPAN_M, W, H)
-        home, inset, taken = profile.WEATHER, "", [(W / 2 - 24, H / 2 - 24, W / 2 + 24, H / 2 + 24), (0, H - 60, W, H), (W - 140, H - 84, W, H)]
+        home, inset, taken = profile.WEATHER, "", [(W / 2 - 48, H / 2 - 48, W / 2 + 48, H / 2 + 48), (0, H - 60, W, H), (W - 140, H - 84, W, H)]
         far = mesh.metres(home["lat"], home["lon"], p["lat"], p["lon"]) if "lat" in home and "lon" in home else 0
         src = lambda b: "data:image/png;base64," + base64.b64encode(b).decode()
         if far > SPAN_M * 0.35:
@@ -147,6 +166,7 @@ def page(p, title, note):
         base, names = picture(db, v), labels(db, v, taken)
     finally:
         db.close()
+    mark = f'<img class="who" src="{pic}">' if pic else '<div class="p big" style="left:50%;top:50%"></div>'
     return f"""<!doctype html><meta charset="utf-8"><style>
 body{{margin:0;background:#05070d;color:#fff;font-family:sans-serif;overflow:hidden}}
 #m{{position:absolute;left:50%;top:50%;width:{W}px;height:{H}px;margin:-{H // 2}px 0 0 -{W // 2}px;overflow:hidden}}
@@ -154,11 +174,12 @@ body{{margin:0;background:#05070d;color:#fff;font-family:sans-serif;overflow:hid
 b{{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font-weight:600;text-shadow:0 0 3px #000,0 0 3px #000,0 1px 4px #000}}
 .p{{position:absolute;width:12px;height:12px;margin:-9px 0 0 -9px;border-radius:50%;background:#ff4d4d;border:3px solid #fff}}
 .big{{width:20px;height:20px;margin:-14px 0 0 -14px;border-width:4px;box-shadow:0 0 0 16px rgba(255,77,77,.28)}}
+#m .who{{position:absolute;left:50%;top:50%;width:72px;height:72px;margin:-40px 0 0 -40px;border-radius:50%;border:4px solid #ff4d4d;object-fit:cover;box-shadow:0 0 0 3px #fff}}
 .h{{position:absolute;transform:translate(-50%,-50%);font:700 14px sans-serif;color:#05070d;background:#8fe9ff;border-radius:5px;padding:1px 5px}}
 .in{{position:absolute;right:10px;top:10px;border:2px solid #8fe9ff;border-radius:8px;overflow:hidden}}
 #t{{position:absolute;left:0;right:0;bottom:0;padding:12px 18px;background:rgba(5,7,13,.86);font-size:24px}}
 #t span{{color:#8fe9ff;font-size:19px;margin-left:12px}} #c{{position:absolute;right:10px;bottom:64px;font-size:11px;color:#8b93a3}}
-</style><div id="m"><img src="{src(base)}">{names}<div class="p big" style="left:50%;top:50%"></div>{inset}
+</style><div id="m"><img src="{src(base)}">{names}{mark}{inset}
 <div id="c">© OpenStreetMap</div><div id="t">{html.escape(title)}<span>{html.escape(note)}</span></div></div>"""
 
 
@@ -168,7 +189,7 @@ def presentation(node, label):
         return None
     note = time.strftime("точка %H:%M" if time.time() - p["ts"] < 43200 else "точка %d.%m %H:%M", time.localtime(p["ts"]))
     at_home, dist = mesh.home_part(p["lat"], p["lon"])
-    doc = page(p, f"{label}: {'дома' if at_home else dist}", note)
+    doc = page(p, f"{label}: {'дома' if at_home else dist}", note, face(label))
     return {"kind": "html", "title": f"Где {label}", "html": doc, "full": False, "idle": IDLE, "mesh_ts": p["ts"]}
 
 
