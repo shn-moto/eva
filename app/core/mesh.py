@@ -288,9 +288,15 @@ def place(lat, lon, voice=False):
         db.close()
 
 
+def home():
+    """The home's own point (profile mesh.home). The weather's is only the town's, rounded: it put the house a
+    kilometre away from itself (2026-12-24); used when there is no other."""
+    return profile.MESH.get("home") or profile.WEATHER
+
+
 def home_part(lat, lon):
     """-> (at home?, «12 километров северо-восточнее дома»)."""
-    h = profile.WEATHER                             # the home's point is there already (household.weather)
+    h = home()
     if "lat" not in h or "lon" not in h:
         return False, ""
     d = metres(h["lat"], h["lon"], lat, lon)
@@ -329,8 +335,8 @@ def tell(node, label, voice, me=False, secs=LIVE_S):
         text = f"{who}: {where}." if not voice else f"{who} {where}."
         text += "" if old < 120 else f" Точка пришла {ago}."
     else:
-        text = f"{who}, последняя точка {ago}: {where}."
+        text = f"{'Твоя' if me else who + ','} последняя точка {ago}: {where}."
     if voice:
         return text + warn, None
-    text = f"📍 {text}{warn}\nКарта живая {lasted(secs)}: точка передвинется сама, когда по радио придёт новая."
+    text = f"📍 {text}{warn}\nКарта {'по кнопке доступна' if map_url() else 'живая'} {lasted(secs)}: новая точка появится на ней сама."
     return text, {"kind": "live_location", "node": node, "lat": p["lat"], "lon": p["lon"], "ts": p["ts"], "secs": secs}

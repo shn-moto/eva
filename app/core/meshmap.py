@@ -151,7 +151,7 @@ def page(p, title, note, pic=""):
     db = mesh._open(mesh.PLACES)
     try:
         v = View(p["lat"], p["lon"], SPAN_M, W, H)
-        home, inset, taken = profile.WEATHER, "", [(W / 2 - 48, H / 2 - 48, W / 2 + 48, H / 2 + 48), (0, H - 60, W, H), (W - 140, H - 84, W, H)]
+        home, inset, taken = mesh.home(), "", [(W / 2 - 48, H / 2 - 48, W / 2 + 48, H / 2 + 48), (0, H - 60, W, H), (W - 140, H - 84, W, H)]
         far = mesh.metres(home["lat"], home["lon"], p["lat"], p["lon"]) if "lat" in home and "lon" in home else 0
         src = lambda b: "data:image/png;base64," + base64.b64encode(b).decode()
         if far > SPAN_M * 0.35:

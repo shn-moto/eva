@@ -73,7 +73,8 @@
       "!1a2b3c4d": "Иван"
     },
     "base": "!5e6f7a8b",
-    "map_url": ""
+    "map_url": "",
+    "home": {"lat": 52.5, "lon": 13.4}
   },
   "skills": [
     "screen",
