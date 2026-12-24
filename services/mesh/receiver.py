@@ -5,7 +5,8 @@ The brain reads the file (app/core/mesh.py: «где Иван»), this container
 Stored: positions of OUR nodes only (they come decrypted, the board holds the `family` key); for every other packet
 only sender id, type, hops and signal - never strangers' positions. Of texts only commands to Eva («@ivan>sos 52.5,13.4»,
 user, 2026-12-24): from OUR nodes and in the family channel alone - on the public one anybody can sign as our node.
-Sent to the mesh: only Eva's answers to them, files she puts into OUT.
+Sent to the mesh: Eva's answers to them, files she puts into OUT, and after a command without coordinates a request
+to that board for its position (to put them into an iPhone shortcut is a puzzle, user 2026-12-24).
 One run = one connection: when the board goes away the process ends and docker starts it again.
 """
 import glob, json, os, re, sqlite3, sys, threading, time
@@ -14,6 +15,7 @@ DB = os.environ.get('DB', '/data/mesh.db')
 OURS = set(filter(None, os.environ.get('OUR_NODES', '').split(',')))      # !<8 hex>,... - ~/eva-data/mesh.env
 OUT = os.environ.get('OUT', '/out')                                       # answers: *.json {"text"}
 FAMILY = os.environ.get('FAMILY_CHANNEL', 'family')
+ASK_AT = (0, 20, 60, 200, 400)                                            # s after the command; a board answers once in 3 min
 OUT_OLD = 600                                                             # s: a later answer is of no use
 KEEP_DAYS = int(os.environ.get('KEEP_DAYS', '30'))
 
@@ -95,6 +97,21 @@ def find_port():
     return ports[0] if ports else None
 
 
+def ask(db, asked, send, now=None):
+    """A position request to each board whose fresh command brought no coordinates, until a newer point is here."""
+    now = now or time.time()
+    for cid, ts, node, text in db.execute('select id, ts, node, text from command where ts>? and lat is null', (now - ASK_AT[-1] - 60,)).fetchall():
+        n = asked.get(cid, 0)
+        if n >= len(ASK_AT) or not re.search('sos|сос', text.lower()) or now - ts < ASK_AT[n]:
+            continue
+        if db.execute('select 1 from position where node=? and ts>=?', (node, ts)).fetchone():
+            asked[cid] = len(ASK_AT)
+            continue
+        asked[cid] = n + 1
+        send(node)
+        print('asked', node, 'for its position,', n + 1, flush=True)
+
+
 def answers(send):
     """Eva's answers waiting in OUT go to the family channel, oldest first; a failed one stays for the next time."""
     for f in sorted(glob.glob(os.path.join(OUT, '*.json'))):
@@ -114,7 +131,8 @@ def answers(send):
 def main():
     from pubsub import pub
     import meshtastic.serial_interface as si
-    db, lock, gone, chan = open_db(DB), threading.Lock(), threading.Event(), {}
+    from meshtastic.protobuf import mesh_pb2, portnums_pb2
+    db, lock, gone, chan, asked = open_db(DB), threading.Lock(), threading.Event(), {}, {}
     print('waiting for the board', flush=True)
     while not (port := find_port()):
         time.sleep(3)
@@ -141,6 +159,10 @@ def main():
             break
         if chan['family']:
             try:
+                with lock:
+                    ask(db, asked, lambda node: iface.sendData(
+                        mesh_pb2.Position(), destinationId=node, portNum=portnums_pb2.PortNum.POSITION_APP,
+                        wantResponse=True, channelIndex=chan['family']))
                 answers(lambda t: iface.sendText(t, channelIndex=chan['family']))
             except Exception as e:
                 print('answer failed:', type(e).__name__, e, flush=True)

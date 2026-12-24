@@ -25,6 +25,7 @@ FILE = os.environ.get("EVA_SOS", "/var/lib/eva/sos.json")
 OUT = os.environ.get("EVA_MESH_OUT", "/mesh-out")
 EVERY = 3
 REPEAT_S, TIMES = 180, 6
+POINT_WAIT = 12                               # no coordinates in the signal: the board is asked, worth this wait
 RETRY_S = 15                                  # Telegram did not take it
 SAME_S = 180                                  # the shortcut sends it several times: one alarm
 OLD_S = 24 * 3600                             # not told any more after a long outage
@@ -116,8 +117,9 @@ def message(a, n=0):
     if a.get("lat") is None:
         return head + "\nГде сейчас - неизвестно: координат в сигнале нет, и плата их раньше не присылала."
     old = a["ts"] - a["point_ts"]
+    late = f" (точка в {time.strftime('%H:%M', time.localtime(a['point_ts']))})." if old < -60 else "."
     lines = [head, "Место: " + (_where(a) or "словами не определила") + ".",
-             f"Координаты: {a['lat']:.5f}, {a['lon']:.5f}" + (f" (точка на {mesh.lasted(old)} старше сигнала)." if old > 60 else ".")]
+             f"Координаты: {a['lat']:.5f}, {a['lon']:.5f}" + (f" (точка на {mesh.lasted(old)} старше сигнала)." if old > 60 else late)]
     return "\n".join(lines + ["Сигнал пришёл по радио: мобильной связи там может не быть."])
 
 
@@ -126,7 +128,7 @@ def handle(row, now):
     who = mesh.nodes().get(node)
     if not who or now - ts > OLD_S:
         return log(f"sos: command {cid} skipped: {'too old' if who else 'a board without a name'}")
-    m = re.match(r"@\w+\s*>\s*(\w+)\s*(\w*)", text)
+    m = re.match(r"@\w+\s*>\s*([^\W\d_]+)\s*([^\W\d_]*)", text)
     word = WORDS.get(m[1].lower()) if m else None
     test = bool(m) and m[2].lower() in ("test", "тест")
     log(f"sos: command {cid} from {who}: {word or 'unknown'}{' test' if test else ''}, point: {'yes' if lat is not None else 'no'}")
@@ -134,16 +136,18 @@ def handle(row, now):
     if word is None:
         return answer("не знаю такой команды. Есть sos, sos test и ok.")
     if word == "ok":
+        told = set()                          # two alarms, one «all is well»
         for a in mine:
             a["open"] = False
-            a["cancel"] = [r["name"] for r in a["to"] if r["sent"]]
+            a["cancel"] = [r["name"] for r in a["to"] if r["sent"] and r["name"] not in told]
+            told.update(a["cancel"])
         return answer("отбой принят, всем сообщу." if mine else "отбой принят, тревоги и не было.")
     same = next((a for a in mine if a["test"] == test and ts - a["ts"] < SAME_S), None)
     if same:
         if lat is not None and not same["exact"]:  # the first one came without coordinates, this one has them
             same.update(lat=lat, lon=lon, point_ts=ts, exact=True)
             for r in same["to"]:
-                r["next"] = 0
+                r["next"], r["pin"] = 0, False
         return None
     p = {"lat": lat, "lon": lon, "ts": ts} if lat is not None else None
     if p is None:
@@ -160,12 +164,31 @@ def handle(row, now):
     S["alarms"].append({"id": cid, "ts": ts, "node": node, "who": who, "test": test, "open": True, "got": now,
                         "exact": lat is not None, "told": None, "point_ts": p["ts"] if p else None,
                         "lat": p["lat"] if p else None, "lon": p["lon"] if p else None,
-                        "to": [{"name": n, "sent": 0, "next": 0} for n in names]})
+                        "to": [{"name": n, "sent": 0, "next": 0 if lat is not None else now + POINT_WAIT, "pin": False}
+                               for n in names]})
     return None
+
+
+def follow(a):
+    """A point newer than the alarm's: the board has answered, or the person moves. The first one after the signal goes
+    out at once, the later ones with the reminders."""
+    try:
+        p = mesh.last(a["node"])
+    except sqlite3.Error:
+        return
+    if not p or p["ts"] <= (a["point_ts"] or 0):
+        return
+    first = not a["exact"] and p["ts"] >= a["ts"] - 60
+    a.update(lat=p["lat"], lon=p["lon"], point_ts=p["ts"], exact=a["exact"] or first)
+    for r in a["to"]:
+        r["pin"] = False
+        if first:
+            r["next"] = 0
 
 
 def push(a, call, link, now):
     """The messages of an open alarm that are due; then what the sender should know."""
+    follow(a)
     for r in a["to"]:
         if r["next"] > now or r["sent"] >= TIMES:
             continue
@@ -184,15 +207,17 @@ def push(a, call, link, now):
             r["next"] = now + RETRY_S
             _once(f"{a['id']} to {r['name']}", type(e).__name__ + " " + str(e)[:150])
             continue
-        if a["lat"] is not None and r["sent"] == 1:      # the pin opens in the phone's own maps: the way there
+        if a["lat"] is not None and not r.get("pin"):    # the pin opens in the phone's own maps: the way there
             try:
                 call("sendLocation", http_timeout=15, chat_id=chat, latitude=a["lat"], longitude=a["lon"])
+                r["pin"] = True
             except Exception as e:
                 log(f"sos: pin: {type(e).__name__} {str(e)[:150]}")
     got = [r["name"] for r in a["to"] if r["sent"]]
     if got and a["told"] != "sent":
         a["told"] = "sent"
-        answer(f"{'учебный ' if a['test'] else ''}SOS принят. Отправлено в Telegram: {', '.join(got)}.")
+        fix = "" if a["exact"] else " Свежей точки нет, жду её от платы."
+        answer(f"{'учебный ' if a['test'] else ''}SOS принят. Отправлено: {', '.join(got)}.{fix}")
     elif not got and a["told"] is None and now - a["got"] > 60:
         a["told"] = "late"
         answer("SOS принят, но Telegram не отвечает. Пробую дальше.")
