@@ -124,6 +124,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             req = json.loads(body)
             dialog.VOICE.say(req.get("text") or "Проверка связи.", to=req.get("to"))
             return self._json(200, {"ok": True})
+        if self.path == "/sos":
+            # core/sos.py in the Telegram process: an SOS from the mesh, aloud (127.0.0.1 only)
+            from core import alarm
+            try:
+                alarm.announce(json.loads(body), dialog.VOICE)
+                return self._json(200, {"ok": True})
+            except (ValueError, KeyError):
+                return self._json(400, {"error": "bad request"})
         if self.path == "/chat":
             try:
                 req = json.loads(body)
@@ -341,6 +349,8 @@ if __name__ == "__main__":
     # the fillers and the slow commands' first lines are made ahead: said while an action runs, never late
     early = [x for x in dialog.EARLY_SAY.values() if x != "filler"] + [imaginarium.SHOT_SAY]
     threading.Thread(target=lambda: [say.tts(f) for f in dialog.FILLERS + early], daemon=True).start()
+    from core import alarm             # an SOS from the mesh aloud (core/sos.py asks)
+    threading.Thread(target=alarm.prepare, daemon=True, name="alarm-prepare").start()
     threading.Thread(target=speech.buttons, args=(dialog.VOICE,), daemon=True).start()
     threading.Thread(target=speech.volume_ring, daemon=True).start()
     dsn = secrets().get("ASSISTANT_PG_DSN")

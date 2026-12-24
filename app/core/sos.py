@@ -9,6 +9,7 @@ who sent it is the board, the name before «>» is for the eye.
 
 Every step is answered into the channel (files in /mesh-out, the receiver sends them): out there it is the only way to
 know that home got it. Lives in the Telegram process: no brain, no paid API, works while the brain restarts.
+Each time also aloud at home, at night too (user, 2026-12-24; core/alarm.py in the brain); a drill - by day only, once.
 
     /var/lib/eva/sos.json  {"last": [id, ts], "chats": {name: telegram id}, "alarms": [...]}"""
 import json
@@ -17,6 +18,7 @@ import re
 import sqlite3
 import threading
 import time
+import urllib.request
 
 from core import mesh, profile
 from core.util import log
@@ -27,6 +29,8 @@ EVERY = 3
 REPEAT_S, TIMES = 180, 6
 POINT_WAIT = 12                               # no coordinates in the signal: the board is asked, worth this wait
 RETRY_S = 15                                  # Telegram did not take it
+ALOUD = "http://127.0.0.1:8081/sos"
+DRILL_HOURS = range(9, 21)                    # a drill does not wake the children
 SAME_S = 180                                  # the shortcut sends it several times: one alarm
 OLD_S = 24 * 3600                             # not told any more after a long outage
 WORDS = {"sos": "sos", "сос": "sos", "ok": "ok", "ок": "ok", "отбой": "ok"}
@@ -100,11 +104,25 @@ def new_commands():
         db.close()
 
 
-def _where(a):
+def aloud(a, kind):
+    """The brain says it at home -> taken?"""
+    body = {"kind": kind, "who": a["who"], "node": a["node"], "place": _where(a, True) if a.get("lat") is not None else ""}
+    try:
+        req = urllib.request.Request(ALOUD, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            ok = json.loads(r.read()).get("ok") is True
+        _once("aloud", "")
+        return ok
+    except (OSError, ValueError) as e:
+        _once("aloud", str(e))
+        return False
+
+
+def _where(a, voice=False):
     """The place of an alarm in words, never in the way of the message itself."""
     try:
         home, dist = mesh.home_part(a["lat"], a["lon"])
-        return "дома" if home else "; ".join(x for x in (mesh.place(a["lat"], a["lon"]), dist) if x)
+        return "дома" if home else "; ".join(x for x in (mesh.place(a["lat"], a["lon"], voice), dist) if x)
     except Exception as e:
         log(f"sos: place: {e}")
         return ""
@@ -141,6 +159,8 @@ def handle(row, now):
             a["open"] = False
             a["cancel"] = [r["name"] for r in a["to"] if r["sent"] and r["name"] not in told]
             told.update(a["cancel"])
+        if any(a.get("said") for a in mine if not a["test"]):
+            aloud(mine[-1], "over")
         return answer("отбой принят, всем сообщу." if mine else "отбой принят, тревоги и не было.")
     same = next((a for a in mine if a["test"] == test and ts - a["ts"] < SAME_S), None)
     if same:
@@ -164,6 +184,7 @@ def handle(row, now):
     S["alarms"].append({"id": cid, "ts": ts, "node": node, "who": who, "test": test, "open": True, "got": now,
                         "exact": lat is not None, "told": None, "point_ts": p["ts"] if p else None,
                         "lat": p["lat"] if p else None, "lon": p["lon"] if p else None,
+                        "said": 0, "say_next": 0 if lat is not None else now + POINT_WAIT,
                         "to": [{"name": n, "sent": 0, "next": 0 if lat is not None else now + POINT_WAIT, "pin": False}
                                for n in names]})
     return None
@@ -182,6 +203,8 @@ def follow(a):
     a.update(lat=p["lat"], lon=p["lon"], point_ts=p["ts"], exact=a["exact"] or first)
     for r in a["to"]:
         r["pin"] = False
+        if first and not a.get("said"):
+            a["say_next"] = 0
         if first:
             r["next"] = 0
 
@@ -189,6 +212,10 @@ def follow(a):
 def push(a, call, link, now):
     """The messages of an open alarm that are due; then what the sender should know."""
     follow(a)
+    turns = TIMES if not a["test"] else 1 if time.localtime(now).tm_hour in DRILL_HOURS else 0
+    if a.get("said", 0) < turns and a.get("say_next", 0) <= now:
+        ok = aloud(a, "drill" if a["test"] else "sos")
+        a["said"], a["say_next"] = a.get("said", 0) + ok, now + (REPEAT_S if ok else RETRY_S)
     for r in a["to"]:
         if r["next"] > now or r["sent"] >= TIMES:
             continue
@@ -217,10 +244,11 @@ def push(a, call, link, now):
     if got and a["told"] != "sent":
         a["told"] = "sent"
         fix = "" if a["exact"] else " Свежей точки нет, жду её от платы."
-        answer(f"{'учебный ' if a['test'] else ''}SOS принят. Отправлено: {', '.join(got)}.{fix}")
+        home = " Говорю дома вслух." if a.get("said") else ""
+        answer(f"{'учебный ' if a['test'] else ''}SOS принят. Отправлено: {', '.join(got)}.{home}{fix}")
     elif not got and a["told"] is None and now - a["got"] > 60:
         a["told"] = "late"
-        answer("SOS принят, но Telegram не отвечает. Пробую дальше.")
+        answer("SOS принят, но Telegram не отвечает. " + ("Дома сказала вслух. " if a.get("said") else "") + "Пробую дальше.")
     if all(r["sent"] >= TIMES and r["next"] <= now for r in a["to"]):
         a["open"] = False
         answer(f"сообщение дошло до Telegram, но никто пока не нажал «Вижу»: {', '.join(got)}.")
