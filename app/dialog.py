@@ -1040,6 +1040,11 @@ def on_phrase(item):
             log(f"kept in the conversation ({r['intent']} by the router)")
             r["intent"] = "claude"
             addressed = True
+        if r["intent"] == "vacuum" and not (maybe_named or called):
+            from core import vacuum
+            if not vacuum.meant(text, r):       # people's talk after a command to the robot: not Claude's either
+                log("vacuum: not a word of cleaning, no place, no name - not a command")
+                r["intent"], addressed = "ignore", False
         # garbage said to her by name: "не расслышала" (free); without her name
         # and outside a conversation it is mostly a remark in between - silence
         if r["intent"] == "unclear" and not (maybe_named or called):

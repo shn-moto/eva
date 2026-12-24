@@ -276,6 +276,23 @@ def _misheard(text):
     return hits[0] if len(hits) == 1 else ""
 
 
+START_WORDS = re.compile(r"пылес|убер|убир|уборк|чист|подмет|подмест|запус|старт|начн|начин|продолж|отправ|поезж|поехал")
+
+
+def meant(text, r):
+    """Is a phrase without her name, in a talk going on, a command to the robot? Only a start is doubted: it must
+    have a word of cleaning, the robot's name or a place she knows. (2026-12-24 23:34, right after «отправь …
+    убрать»: «сейчас взбесится собака», said to somebody else, came from the router as a start at «собака», and she
+    read out the whole list of places at night.)"""
+    if r.get("action") != "start":
+        return True
+    low = (text or "").lower().replace("ё", "е")
+    name = (conf().get("name") or "").lower().replace("ё", "е")
+    if START_WORDS.search(low) or len(name) >= 4 and re.search(r"\b" + re.escape(name[:5]), low):
+        return True
+    return bool(targets(low) or _misheard(low) or room(low)[1])
+
+
 def _unknown(where):
     known = ", ".join(dict.fromkeys(_names() + [k for k in (conf().get("zones") or {}) if not k.startswith("_")]))
     return f"Не знаю, где у пылесоса «{where}»." + (f" Знаю: {known}." if known else " Могу убрать всю квартиру.")

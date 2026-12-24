@@ -36,7 +36,10 @@ TRIES = profile.tune("vacuum.retry_max", 5)
 ZONE_TRIES = profile.tune("vacuum.zone_retries", 3)      # zone_failed: sent again this many times
 ZONE_WATCH = profile.tune("vacuum.zone_watch", 120)      # s past the first look to wait for its zone_failed
 OFF_CM = profile.tune("vacuum.start_off_cm", 10)         # its dock this far off the reference's at a start = lost
-OFF_DEG = profile.tune("vacuum.start_off_deg", 5)
+# the angle alone tells little: every false place so far was 32-42 cm off as well, while it stands on the dock a few
+# degrees askew after some dockings (2026-12-24 23:34: 2 cm and 7-8 degrees three times running - three good starts
+# paused and the robot rebooted at night; two starts of 12-19 at 5 degrees cleaned with their map right on the plan)
+OFF_DEG = profile.tune("vacuum.start_off_deg", 20)
 START_TRIES = profile.tune("vacuum.start_tries", 6)        # misplaced starts in a row before it stays on the dock: by chance, 3 of 6 in a test
 NEAR_DOCK = profile.tune("vacuum.near_dock", 2.0)          # m from the dock: the rescue drives it on by hand
 # Roborock codes a new try can help with: bumper stuck, wheel blocked, stuck among obstacles; a lifted robot,
