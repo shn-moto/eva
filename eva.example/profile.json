@@ -67,6 +67,13 @@
       "timezone": "Europe/Berlin"
     }
   },
+  "mesh": {
+    "_comment": "Meshtastic boards of the family (app/core/mesh.py, services/mesh): node id -> the name; base: the board at home, on the hub's USB.",
+    "nodes": {
+      "!1a2b3c4d": "Иван"
+    },
+    "base": "!5e6f7a8b"
+  },
   "skills": [
     "screen",
     "music",

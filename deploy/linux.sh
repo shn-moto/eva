@@ -18,7 +18,7 @@ HUB_KEY=${HUB_KEY:?set HUB_KEY in deploy/local.env}
 HUB_KEY=${HUB_KEY/#\~/$HOME}
 SSH=(ssh -i "$HUB_KEY" -o ConnectTimeout=10 "$HOST")
 
-svc=${1:?service: stt | music | router | gpu-arbiter | admin | print | eyes | rtmp | gopro | wifi-sense | brain | go2rtc | mqtt | espresense}
+svc=${1:?service: stt | music | router | gpu-arbiter | admin | print | eyes | rtmp | gopro | wifi-sense | mesh | brain | go2rtc | mqtt | espresense}
 ref=${2:-origin/main}
 git fetch -q origin
 sha=$(git rev-parse --verify "$ref^{commit}")
@@ -87,6 +87,16 @@ wifi-sense)
     src=services/wifi-sense; image=eva-wifi-sense; name=eva-wifi-sense; port=8915
     run="--network host --cap-add NET_RAW -v /dev:/dev --device-cgroup-rule 'c 166:* rmw' --device-cgroup-rule 'c 188:* rmw' --cpus 4 --memory 2g -v /etc/localtime:/etc/localtime:ro -v \$HOME/eva-data/wifi-sense:/data"
     cmd=""; health=/health ;;
+mesh)
+    # the home end of the Meshtastic mesh (services/mesh): a board on USB, found again after a replug. No network at
+    # all: positions go to ~/eva-data/mesh/data, read by the brain. ~/eva-data/mesh.env (not in git): OUR_NODES=!..,!..
+    # --init: else the tty becomes the container's terminal and a signal from it kills python (2026-12-24).
+    # places.db there is made by services/mesh/places/build.sh
+    src=services/mesh; image=eva-mesh; name=eva-mesh; port=0
+    run="--init --network none --memory 200m --cap-drop ALL --security-opt no-new-privileges --user \$(id -u):\$(id -g) \
+--group-add \$(getent group dialout | cut -d: -f3) --log-opt max-size=5m --log-opt max-file=2 --env-file \$HOME/eva-data/mesh.env \
+-v /etc/localtime:/etc/localtime:ro -v /dev:/dev --device-cgroup-rule 'c 188:* rmw' -v \$HOME/eva-data/mesh/data:/data"
+    cmd=""; check="docker logs eva-mesh 2>&1 | grep -q 'waiting for the board'" ;;
 print)
     # files sent to Eva in Telegram (kept a week) + printing through the home's CUPS
     # (cups_airprint, host network, its default queue)
@@ -102,7 +112,7 @@ brain)
     STATION=${STATION:?set STATION in deploy/local.env}
     run="--network host -e EVA_BODY_URL=http://${STATION#*@}:8085 -e EVA_HEAR_EVENTS=1 -e EVA_LOG_UNIT=eva-brain \
 -v /etc/localtime:/etc/localtime:ro -v \$HOME/eva-data/brain/data:/var/lib/eva -v \$HOME/eva-data/brain/eva:/opt/eva/eva:ro \
--v \$HOME/eva-data/brain/cache:/var/cache/eva -v \$HOME/eva-data/brain/secrets.env:/etc/eva/secrets.env:ro"
+-v \$HOME/eva-data/mesh/data:/mesh:ro -v \$HOME/eva-data/brain/cache:/var/cache/eva -v \$HOME/eva-data/brain/secrets.env:/etc/eva/secrets.env:ro"
     cmd=""; health=/health ;;
 gpu-arbiter)
     # stops eva-router while photolib indexes (indexing gets the whole GPU), starts it after
@@ -189,7 +199,7 @@ git archive "$sha" "$src" | "${SSH[@]}" "rm -rf ~/eva-src/$svc && mkdir -p ~/eva
 wait=""; [ "$svc" = brain ] && wait='for i in $(seq 90); do curl -sf localhost:8081/health | grep -q "\"busy\": true" || break; sleep 2; done; '
 "${SSH[@]}" "cd ~/eva-src/$svc && echo $sha > DEPLOYED && docker build -q -f ${dockerfile:-Dockerfile} -t $image:$short -t $image:latest . >/dev/null \
 && { $wait true; } && docker rm -f $name >/dev/null 2>&1; docker run -d --name $name --restart unless-stopped $run $image:$short $cmd >/dev/null \
-&& for i in \$(seq 60); do curl -sf localhost:$port$health >/dev/null && echo $name up at $short && exit 0; sleep 2; done; echo $name NOT up; docker logs --tail 20 $name; exit 1"
+&& for i in \$(seq 60); do ${check:-curl -sf localhost:$port$health >/dev/null} && echo $name up at $short && exit 0; sleep 2; done; echo $name NOT up; docker logs --tail 20 $name; exit 1"
 
 # the old images of this service go, the 3 newest kept for a rollback: one per deploy,
 # never removed, they filled the hub's disk (2026-12-04: 390 images, 93 % full)
