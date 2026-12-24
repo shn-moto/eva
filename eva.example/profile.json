@@ -45,6 +45,10 @@
     "voice_person": {
       "Ivan": 1
     },
+    "mothers": {
+      "Иван": "Ольга",
+      "Лиза": "Маша"
+    },
     "voice_aliases": {
       "Ivan": [
         "ivan",

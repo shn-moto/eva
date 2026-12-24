@@ -41,6 +41,13 @@ def map_url():
     return profile.MESH.get("map_url") or ""
 
 
+def meant(name, person):
+    """«мама» is another one for every asker (user, 2026-12-24) -> her name; any other name as it is."""
+    if re.fullmatch(r"((моя|мою|наша|нашу)\s+)?(мам(а|у|ы|е|очка|очку|уля|улю)|мать)", name.strip().lower()):
+        return profile.MOTHERS.get(person.name, name)
+    return name
+
+
 def node_of(name=None, person=None):
     """Whose board: a name as said («папа»), or the person asking («где я») -> (node, the name to say) | None."""
     import voices

@@ -253,6 +253,8 @@ def _where(r, person):
     me = name.lower() in ("", "я", "меня", "мы")
     if name.lower() == "" and not re.search(r"\b(я|мы|меня)\b", (r.get("_text") or "я").lower()):
         raise NotSimple("where is who?")
+    said = name
+    name = mesh.meant(name, person)
     if not person.known:
         return "Не узнала голос: где кто из семьи, рассказываю только своим.", None
     hit = mesh.node_of(person=person) if me else mesh.node_of(name)
@@ -263,6 +265,8 @@ def _where(r, person):
         return "Не уверена, чей это голос. Скажи ещё раз чуть дольше.", None
     if not hit:                                  # no board: at home or not, by the phone and the voice
         out = mesh.tell_home(label, person, me=me or mesh.relative(person=person) == label)
+        if not out and name != said:             # «мама» without a phone or a voice here: Claude knows no more
+            out = f"Где {label}, не знаю: ни её телефона в домашней сети, ни голоса у колонки за последнее время не было."
         if not out:
             raise NotSimple(f"no sign of «{label}»")                     # Claude has who_heard and the cameras
         return out, ("family_position", {"name": label}, out)

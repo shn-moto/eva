@@ -8,6 +8,7 @@ texts (BOOTSTRAP.md, LEGEND.md, PRIVATE.md, names.json) live next to it.
     household.voice_call     voice profile label -> how Eva calls that person
     household.voice_person   voice profile label -> person id in the photolib family tree
     household.voice_aliases  voice profile label -> every name it answers to
+    household.mothers        who asks -> whom «мама» means then (photolib's tree has the parents, not which is which)
     household.finance_users  login in the finance service -> the person's name
     speech.stt_fixes         [regex, replacement]: names the recogniser always mangles
     speech.hotwords          names to push up in recognition
@@ -43,6 +44,7 @@ CHILDREN = set(_H.get("children", []))
 NAME_STEMS = [tuple(x) for x in _H.get("name_stems", [])]
 VOICE_CALL = dict(_H.get("voice_call", {}))
 VOICE_PERSON = {k: int(v) for k, v in _H.get("voice_person", {}).items()}
+MOTHERS = dict(_H.get("mothers", {}))
 VOICE_ALIASES = {k: set(v) for k, v in _H.get("voice_aliases", {}).items()}
 FINANCE_USERS = dict(_H.get("finance_users", {}))
 CURRENCY = _H.get("currency", "")

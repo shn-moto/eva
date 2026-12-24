@@ -5,6 +5,7 @@ from core.skills import Result, Skill, Tool
 
 
 def family_position(args, person):
+    args = dict(args, name=mesh.meant(args["name"], person))
     hit = mesh.node_of(args["name"])
     label = None if hit else mesh.relative(args["name"])
     out = label and not person.guessed and mesh.tell_home(label, person)
