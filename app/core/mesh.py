@@ -30,6 +30,10 @@ def nodes():
     return dict(profile.MESH.get("nodes") or {})
 
 
+def map_url():
+    return profile.MESH.get("map_url") or ""
+
+
 def node_of(name=None, person=None):
     """Whose board: a name as said («папа»), or the person asking («где я») -> (node, the name to say) | None."""
     import voices

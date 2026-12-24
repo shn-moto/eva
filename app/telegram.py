@@ -7,6 +7,9 @@ message goes to the brain (127.0.0.1:8081/chat), which decides who it is and
 what they may use; her answer comes back as text. Anybody else gets a polite
 refusal, and their id is logged (to be added in photolib if they are family).
 """
+import base64
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -118,6 +121,19 @@ def present(chat, p):
 LIVE = "/var/lib/eva/live-maps.json"     # [{"chat", "msg", "node", "ts", "lat", "lon", "until"}]: a deploy must not freeze a map
 LIVE_POLL = 15
 _live_lock = threading.Lock()
+
+
+def map_link(p, uid):
+    """The household's own web map (profile mesh.map_url) with the person's face on it: a link signed for one person
+    and a time, checked by that map. Telegram's live location can only show the sender's picture - Eva's, not the
+    person's (user, 2026-12-24). None - no own map: the live location goes as before."""
+    url, key = mesh.map_url(), secrets().get("WHERE_LINK_SECRET")
+    if not url or not key:
+        return None
+    body = json.dumps({"exp": int(time.time() + p["secs"]), "node": p["node"], "uid": int(uid)}, separators=(",", ":"))
+    body = base64.urlsafe_b64encode(body.encode()).decode().rstrip("=")
+    sign = base64.urlsafe_b64encode(hmac.new(key.encode(), body.encode(), hashlib.sha256).digest()).decode().rstrip("=")
+    return f"{url.rstrip('/')}/?{urllib.parse.urlencode({'where': p['node'], 'w': f'{body}.{sign}'})}"
 
 
 def _live_load():
@@ -315,12 +331,17 @@ def handle(msg, group=()):
     except OSError as e:
         log("brain error:", e)
         res, reply = {}, "Ой, у меня что-то с головой, попробуй чуть позже."
+    show, more = res.get("show") or [], {}
+    where = next((p for p in show if p.get("kind") == "live_location"), None)
+    link = where and reply and map_link(where, uid)
+    if link:
+        show = [p for p in show if p is not where]
+        more["reply_markup"] = {"inline_keyboard": [[{"text": "🗺 Открыть карту", "web_app": {"url": link}}]]}
     if reply:
-        more = {}
         if res.get("ask"):            # a menu command waits for its text: the answer field opens
             more["reply_markup"] = {"force_reply": True, "input_field_placeholder": res["ask"][:64]}
         call("sendMessage", chat_id=chat, text=reply[:4000], **more)
-    for p in res.get("show") or []:
+    for p in show:
         try:
             call("sendChatAction", chat_id=chat, action="find_location" if p.get("kind") == "live_location" else "upload_photo")
             present(chat, p)
