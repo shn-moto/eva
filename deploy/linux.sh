@@ -88,14 +88,15 @@ wifi-sense)
     run="--network host --cap-add NET_RAW -v /dev:/dev --device-cgroup-rule 'c 166:* rmw' --device-cgroup-rule 'c 188:* rmw' --cpus 4 --memory 2g -v /etc/localtime:/etc/localtime:ro -v \$HOME/eva-data/wifi-sense:/data"
     cmd=""; health=/health ;;
 mesh)
-    # the home end of the Meshtastic mesh (services/mesh): a board on USB, found again after a replug. No network at
-    # all: positions go to ~/eva-data/mesh/data, read by the brain. ~/eva-data/mesh.env (not in git): OUR_NODES=!..,!..
+    # the home end of the Meshtastic mesh (services/mesh): a board on USB, found again after a replug, or on
+    # Wi-Fi: MESH_HOST=<its address>; without it the container has no network at all. Positions go to
+    # ~/eva-data/mesh/data, read by the brain. ~/eva-data/mesh.env (not in git): OUR_NODES=!..,!.. MESH_HOST=
     # --init: else the tty becomes the container's terminal and a signal from it kills python (2026-12-24).
     # places.db there is made by services/mesh/places/build.sh
     # out: Eva's answers to commands from the mesh; made here, else docker makes it root's
     "${SSH[@]}" 'mkdir -p ~/eva-data/mesh/out'
     src=services/mesh; image=eva-mesh; name=eva-mesh; port=0
-    run="--init --network none --memory 200m --cap-drop ALL --security-opt no-new-privileges --user \$(id -u):\$(id -g) \
+    run="--init --network \$(grep -q ^MESH_HOST=. \$HOME/eva-data/mesh.env && echo bridge || echo none) --memory 200m --cap-drop ALL --security-opt no-new-privileges --user \$(id -u):\$(id -g) \
 --group-add \$(getent group dialout | cut -d: -f3) --log-opt max-size=5m --log-opt max-file=2 --env-file \$HOME/eva-data/mesh.env \
 -v /etc/localtime:/etc/localtime:ro -v /dev:/dev --device-cgroup-rule 'c 188:* rmw' -v \$HOME/eva-data/mesh/data:/data -v \$HOME/eva-data/mesh/out:/out"
     cmd=""; check="docker logs eva-mesh 2>&1 | grep -q 'waiting for the board'" ;;

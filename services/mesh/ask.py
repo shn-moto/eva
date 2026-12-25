@@ -1,6 +1,6 @@
 """Ask one of our nodes for its position over the family channel (index 1) and store the answer.
 Needs the board for itself: stop eva-mesh first. ask.py !<node>   (a node answers at most once per 3 min)"""
-import os, sys, time
+import os, sys, threading, time
 sys.path.insert(0, '/app')
 import receiver as r
 from pubsub import pub
@@ -20,7 +20,8 @@ def rx(packet, interface):
 
 
 pub.subscribe(rx, 'meshtastic.receive')
-iface = si.SerialInterface(r.find_port())
+port = r.find_port()
+iface = si.SerialInterface(port) if port else r.open_tcp(r.HOST, threading.Event())
 print('channels:', [(c.index, c.settings.name or 'primary', c.settings.module_settings.position_precision) for c in iface.localNode.channels if c.role], flush=True)
 time.sleep(6)
 for n in range(2):

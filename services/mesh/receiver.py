@@ -1,6 +1,7 @@
-"""Home end of the mesh: listens to a Meshtastic board on USB and stores what it hears in SQLite.
+"""Home end of the mesh: listens to a Meshtastic board (USB, else Wi-Fi) and stores what it hears in SQLite.
 
-The brain reads the file (app/core/mesh.py: «где Иван»), this container has no network at all.
+The brain reads the file (app/core/mesh.py: «где Иван»), this container has no network at all
+unless the board is on Wi-Fi (MESH_HOST: its address; its port 4403 takes one client at a time).
 
 Stored: positions of OUR nodes only (they come decrypted, the board holds the `family` key); for every other packet
 only sender id, type, hops and signal - never strangers' positions. Of texts only commands to Eva («@ivan>sos 52.5,13.4»,
@@ -9,10 +10,11 @@ Sent to the mesh: Eva's answers to them, files she puts into OUT, and after a co
 to that board for its position (to put them into an iPhone shortcut is a puzzle, user 2026-12-24).
 One run = one connection: when the board goes away the process ends and docker starts it again.
 """
-import glob, json, os, re, sqlite3, sys, threading, time
+import glob, json, os, re, socket, sqlite3, sys, threading, time
 
 DB = os.environ.get('DB', '/data/mesh.db')
 OURS = set(filter(None, os.environ.get('OUR_NODES', '').split(',')))      # !<8 hex>,... - ~/eva-data/mesh.env
+HOST = os.environ.get('MESH_HOST', '').strip()                            # the board on Wi-Fi: address, used when none is on USB
 OUT = os.environ.get('OUT', '/out')                                       # answers: *.json {"text"}
 FAMILY = os.environ.get('FAMILY_CHANNEL', 'family')
 ASK_AT = (0, 20, 60, 200, 400)                                            # s after the command; a board answers once in 3 min
@@ -97,6 +99,35 @@ def find_port():
     return ports[0] if ports else None
 
 
+def open_tcp(host, gone):
+    """The board on Wi-Fi. Unlike the library's own class: no silent reconnects (one run = one connection), and a board
+    that vanished without a goodbye (power, Wi-Fi) is noticed in about a minute, not in a quarter of an hour."""
+    from meshtastic.tcp_interface import TCPInterface
+
+    class Tcp(TCPInterface):
+        def myConnect(self):
+            s = socket.create_connection((self.hostname, self.portNumber), timeout=10)
+            s.settimeout(None)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for opt, val in (('TCP_KEEPIDLE', 30), ('TCP_KEEPINTVL', 10), ('TCP_KEEPCNT', 3), ('TCP_USER_TIMEOUT', 60000)):
+                s.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
+            self.socket = s
+
+        def _reconnect(self):
+            self._wantExit = True
+            gone.set()
+
+    return Tcp(host, timeout=60)
+
+
+def reachable(host):
+    try:
+        socket.create_connection((host, 4403), timeout=5).close()
+        return True
+    except OSError:
+        return False
+
+
 def ask(db, asked, send, now=None):
     """A position request to each board whose fresh command brought no coordinates, until a newer point is here."""
     now = now or time.time()
@@ -134,7 +165,7 @@ def main():
     from meshtastic.protobuf import mesh_pb2, portnums_pb2
     db, lock, gone, chan, asked = open_db(DB), threading.Lock(), threading.Event(), {}, {}
     print('waiting for the board', flush=True)
-    while not (port := find_port()):
+    while not (port := find_port()) and not (HOST and reachable(HOST)):
         time.sleep(3)
 
     def rx(packet, interface):
@@ -150,12 +181,12 @@ def main():
 
     pub.subscribe(rx, 'meshtastic.receive')
     pub.subscribe(lost, 'meshtastic.connection.lost')
-    iface = si.SerialInterface(port)
-    print('connected to !%08x on %s, nodes known: %d' % (iface.myInfo.my_node_num, port, len(iface.nodes or {})), flush=True)
+    iface = si.SerialInterface(port) if port else open_tcp(HOST, gone)
+    print('connected to !%08x on %s, nodes known: %d' % (iface.myInfo.my_node_num, port or 'Wi-Fi', len(iface.nodes or {})), flush=True)
     chan['family'] = next((c.index for c in iface.localNode.channels or [] if c.role and c.settings.name == FAMILY), None)
     print('family channel:', chan['family'], flush=True)     # None or 0 (public): no commands, no answers
     while not gone.wait(2):
-        if not os.path.exists(port):
+        if port and not os.path.exists(port):
             break
         if chan['family']:
             try:
@@ -167,7 +198,7 @@ def main():
             except Exception as e:
                 print('answer failed:', type(e).__name__, e, flush=True)
     print('board gone', flush=True)
-    os._exit(1)  # the reader thread may hang on a vanished port
+    os._exit(1)  # the reader thread may hang on a vanished board
 
 
 if __name__ == '__main__':
