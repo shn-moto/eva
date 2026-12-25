@@ -26,6 +26,7 @@ DB = os.environ.get("EVA_MESH_DB", "/mesh/mesh.db")
 PLACES = os.environ.get("EVA_PLACES_DB", "/mesh/places.db")
 HOME_M = profile.tune("mesh.home_m", 150)             # this near the home's point = «дома»
 FRESH_S = 15 * 60                                     # an older position is told as the last one, not as «now»
+NOW_S = 3 * 60                                        # a sign this fresh = «дома»; older: they may have just left
 LEFT_S = 20 * 60                                      # a phone silent this long may have left the house
 AWAY_S = 100 * 60                                     # ... and this long is hardly asleep: the longest false gap was 97 min
 SIGN_S = 3 * 3600                                     # an older voice says nothing about now
@@ -365,7 +366,8 @@ def signs(label, person, me):
     out, left = [], None
     ph = phone(label)
     if ph and ph[0]:
-        out.append((ph[1], "телефон в домашней сети"))
+        quiet = time.time() - ph[1]              # it counts as at home for 15 min of silence: say how old it is
+        out.append((ph[1], "телефон в домашней сети" if quiet <= NOW_S else f"телефон отвечал в домашней сети {lasted(quiet)} назад"))
     elif ph:
         left = ph[1]
     if me and person.channel == "voice":
@@ -379,7 +381,7 @@ def signs(label, person, me):
 
 
 def _at_home(who, ts, why):
-    return f"{who} {'дома' if time.time() - ts <= FRESH_S else 'скорее всего дома'}{': ' + why if why else ''}."
+    return f"{who} {'дома' if time.time() - ts <= NOW_S else 'скорее всего дома'}{': ' + why if why else ''}."
 
 
 def tell(node, label, person, me=False, secs=LIVE_S):

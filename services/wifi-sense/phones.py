@@ -4,9 +4,12 @@ A sleeping iPhone answers no ping, but its Wi-Fi chip answers ARP (2026-11-29: o
 every ARP), so ARP is the question; behind the repeater everybody has the repeater's MAC - there the address alone names
 the phone, an awake one also has the port only an Apple phone opens. Gone = nobody answered for GONE seconds: a phone
 behind the repeater is silent for minutes at a time.
+The repeater's own address is nobody's phone: its MAC had been taken for a phone's and it answered for its owner day
+and night, a kilometre away too (2026-12-25). It is known by its web panel (port 80, no phone has one) and remembered.
 
     DATA/phones.json       {"<name>": {"ips": {ip: last}, "macs": [mac, ...], "last": t, "home": bool, "since": t}}
-    DATA/phones-log.jsonl  {"t", "name", "what": "came" | "gone"}"""
+    DATA/phones-log.jsonl  {"t", "name", "what": "came" | "gone"}
+    DATA/repeaters.json    [mac, ...]"""
 import fcntl
 import json
 import os
@@ -17,29 +20,34 @@ import time
 
 DATA = os.environ.get("SENSE_DATA", "/data")
 FILE, LOG = os.path.join(DATA, "phones.json"), os.path.join(DATA, "phones-log.jsonl")
+REPEATERS = os.path.join(DATA, "repeaters.json")
 EVERY, GONE = 10.0, 900.0
 OLD = 14 * 86400                                  # s: an address not answering so long is another one's by now
 PORT = 62078
 LOCK = threading.Lock()
 STATE = {"error": None, "gap": {}}
 SHARED = set()                                    # MACs that speak for several addresses: a repeater's
+PANEL = {}                                        # {(ip, mac): (when asked, a web panel there?)}
+PANEL_S = 3600.0
 
 
-def load():
+def load(path=FILE, empty=dict):
     try:
-        with open(FILE, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
-        return {}
+        return empty()
 
 
 P = load()
+KNOWN = set(load(REPEATERS, list))                # repeaters proven by their panel, over restarts
+SHARED |= KNOWN
 
 
-def save():
-    with open(FILE + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(P, f, ensure_ascii=False, indent=1)
-    os.replace(FILE + ".tmp", FILE)
+def save(path=FILE, what=None):
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(P if what is None else what, f, ensure_ascii=False, indent=1)
+    os.replace(path + ".tmp", path)
 
 
 def event(name, what, now):
@@ -104,6 +112,35 @@ def awake(ip):
         return False
 
 
+def panel(ip, mac, now):
+    """A web panel on the address: a repeater itself, never a phone."""
+    t, yes = PANEL.get((ip, mac), (0, False))
+    if now - t > PANEL_S:
+        try:
+            with socket.create_connection((ip, 80), 1.5):
+                yes = True
+        except OSError:
+            yes = False
+        PANEL[ip, mac] = now, yes
+    return yes
+
+
+def repeater(ip, mac):
+    """(LOCK held) The address is the repeater's own: neither it nor its MAC is anybody's phone, and what it has
+    answered for a phone does not count."""
+    SHARED.add(mac)
+    if mac not in KNOWN:
+        KNOWN.add(mac)
+        save(REPEATERS, sorted(KNOWN))
+        print(f"phones: {ip} is a repeater ({mac})", flush=True)
+    for p in P.values():
+        if mac in p["macs"] or ip in p["ips"]:
+            p["macs"] = [m for m in p["macs"] if m != mac]
+            if p["ips"].pop(ip, None):
+                p["last"] = max(p["ips"].values(), default=0)
+            save()
+
+
 def near():
     """The neighbours the kernel knows; those MACs of theirs that stand for several addresses go to SHARED."""
     with open("/proc/net/arp", encoding="ascii") as f:
@@ -159,6 +196,14 @@ def look():
     want = {ip for _, ips, _ in phones for ip in ips} | {ip for ip, m in rows if m in mine}
     got = arp(sorted(want)) if want else {}
     now = time.time()
+    own = {ip: m for ip, m in got.items() if (m in mine or m in SHARED) and panel(ip, m, now)}
+    if own:
+        with LOCK:
+            for ip, m in own.items():
+                repeater(ip, m)
+            phones = [(n, list(p["ips"]), list(p["macs"])) for n, p in P.items()]
+        got = {ip: m for ip, m in got.items() if ip not in own}
+        mine -= set(own.values())
     for n, ips, macs in phones:
         hit = next((ip for ip, m in got.items() if m in macs), None) or next((ip for ip in ips if got.get(ip) in SHARED), None)
         if not hit:                                # awake, its ARP lost on the way
