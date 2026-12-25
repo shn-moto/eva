@@ -18,7 +18,7 @@ HUB_KEY=${HUB_KEY:?set HUB_KEY in deploy/local.env}
 HUB_KEY=${HUB_KEY/#\~/$HOME}
 SSH=(ssh -i "$HUB_KEY" -o ConnectTimeout=10 "$HOST")
 
-svc=${1:?service: stt | music | router | gpu-arbiter | admin | print | eyes | rtmp | gopro | wifi-sense | mesh | brain | go2rtc | mqtt | espresense}
+svc=${1:?service: stt | music | router | gpu-arbiter | admin | print | eyes | rtmp | gopro | wifi-sense | mesh | brain | go2rtc | mqtt | espresense | names}
 ref=${2:-origin/main}
 git fetch -q origin
 sha=$(git rev-parse --verify "$ref^{commit}")
@@ -68,7 +68,7 @@ eyes)
     # ~/eva-data/eyes: eyes.json (the cameras, edited on the admin page «Глаза») + event frames and face crops
     src=services/eyes; image=eva-eyes; name=eva-eyes; port=8913
     # 8554-8556/udp: a GoPro's preview comes to the asker over UDP (gopro://, eyes.py Reader._gopro)
-    run="-p 8913:8913 -p 8554-8556:8554-8556/udp --add-host=host.docker.internal:host-gateway --env-file \$HOME/eva-data/admin.env --cpus 3 \
+    run="-p 8913:8913 -p 8554-8556:8554-8556/udp --add-host=host.docker.internal:host-gateway --dns 172.17.0.1 --dns 192.168.1.1 --env-file \$HOME/eva-data/admin.env --cpus 3 \
 -v /etc/localtime:/etc/localtime:ro -v \$HOME/eva-data/eyes:/eyes"
     cmd=""; health=/health ;;
 gopro)
@@ -87,6 +87,14 @@ wifi-sense)
     src=services/wifi-sense; image=eva-wifi-sense; name=eva-wifi-sense; port=8915
     run="--network host --cap-add NET_RAW -v /dev:/dev --device-cgroup-rule 'c 166:* rmw' --device-cgroup-rule 'c 188:* rmw' --cpus 4 --memory 2g -v /etc/localtime:/etc/localtime:ro -v \$HOME/eva-data/wifi-sense:/data"
     cmd=""; health=/health ;;
+names)
+    # <name>.lan -> the address a device's MAC has now (services/names): for the hub and its containers, not the home.
+    # ~/eva-data/names/names.json {mac: name} (not in git). A bridge container asks it with --dns 172.17.0.1
+    "${SSH[@]}" 'mkdir -p ~/eva-data/names'
+    src=services/names; image=eva-names; name=eva-names; port=53
+    run="--init --network host --read-only --tmpfs /tmp --memory 100m --cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE --cap-add SETUID --cap-add SETGID \
+--cap-add DAC_OVERRIDE --security-opt no-new-privileges --log-opt max-size=5m --log-opt max-file=2 -v /etc/localtime:/etc/localtime:ro -v \$HOME/eva-data/names:/data"
+    cmd=""; check="docker logs eva-names 2>&1 | grep -q '^answering'" ;;
 mesh)
     # the home end of the Meshtastic mesh (services/mesh): a board on USB, found again after a replug, or on
     # Wi-Fi: MESH_HOST=<its address>; without it the container has no network at all. Positions go to
@@ -219,4 +227,8 @@ if [ "$svc" = print ]; then
     # office files -> PDF by the host's own LibreOffice: convert_host.py on the host's
     # system Python, kept alive by the user's crontab (no sudo needed)
     "${SSH[@]}" 'sh ~/eva-src/print/install_host.sh'
+fi
+if [ "$svc" = names ]; then
+    # the hub's own resolver sends *.lan there (sudo, once)
+    "${SSH[@]}" 'sh ~/eva-src/names/install_host.sh'
 fi
