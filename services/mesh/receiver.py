@@ -120,14 +120,6 @@ def open_tcp(host, gone):
     return Tcp(host, timeout=60)
 
 
-def reachable(host):
-    try:
-        socket.create_connection((host, 4403), timeout=5).close()
-        return True
-    except OSError:
-        return False
-
-
 def ask(db, asked, send, now=None):
     """A position request to each board whose fresh command brought no coordinates, until a newer point is here."""
     now = now or time.time()
@@ -164,9 +156,6 @@ def main():
     import meshtastic.serial_interface as si
     from meshtastic.protobuf import mesh_pb2, portnums_pb2
     db, lock, gone, chan, asked = open_db(DB), threading.Lock(), threading.Event(), {}, {}
-    print('waiting for the board', flush=True)
-    while not (port := find_port()) and not (HOST and reachable(HOST)):
-        time.sleep(3)
 
     def rx(packet, interface):
         try:
@@ -181,7 +170,17 @@ def main():
 
     pub.subscribe(rx, 'meshtastic.receive')
     pub.subscribe(lost, 'meshtastic.connection.lost')
-    iface = si.SerialInterface(port) if port else open_tcp(HOST, gone)
+    print('waiting for the board', flush=True)
+    iface = None
+    while not (port := find_port()) and not iface:
+        # straight to the real connection: one opened and closed as a probe hangs the board's API (2026-12-25)
+        try:
+            iface = HOST and open_tcp(HOST, gone)
+        except OSError:
+            pass
+        if not iface:
+            time.sleep(3)
+    iface = iface or si.SerialInterface(port)
     print('connected to !%08x on %s, nodes known: %d' % (iface.myInfo.my_node_num, port or 'Wi-Fi', len(iface.nodes or {})), flush=True)
     chan['family'] = next((c.index for c in iface.localNode.channels or [] if c.role and c.settings.name == FAMILY), None)
     print('family channel:', chan['family'], flush=True)     # None or 0 (public): no commands, no answers
