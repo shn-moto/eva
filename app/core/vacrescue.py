@@ -4,8 +4,9 @@ Stuck = it was going home and stopped off the dock saying it could not get there
 return_yes / back_dock_nearby, read from its live event log), or it stopped with an error a new try may get it out
 of (bumper, wheel blocked, stuck). Then every `vacuum.retry_every` s it says a new phrase and Eva sends it home again,
 from the second try through a detour she picks on the home's plan: a waypoint on a route to the dock that keeps
-away from where it got stuck before. Within `vacuum.near_dock` m of the dock every other try, the first one too, is
-by hand instead (core/vacdock.py): there «home» does the same thing each time (2026-12-19, 25 cm before the dock). After `vacuum.retry_max` tries it says it gives up and Eva writes to the
+away from where it got stuck before. Within `vacuum.near_dock` m of the dock «home» from where it stands does the same
+thing each time (2026-12-19), so there (core/vacdock.py) Eva drives it out of the corner into the open and lets it park
+itself, and the try after that puts it on the dock by hand (at once when its map is off the room). After `vacuum.retry_max` tries it says it gives up and Eva writes to the
 profile's vacuum.notify in Telegram. Any command to the robot, or the robot docked or cleaning, ends it.
 
 (2026-12-07: its first trip to the carpet - the carpet's dark border read as a cliff, it said "couldn't return"
@@ -257,7 +258,7 @@ def _run(why):
                 return False
         return True
 
-    by_hand = False
+    by_hand = parked = False
     for k in range(1, TRIES + 1):
         if not wait(20 if k == 1 or by_hand else EVERY):
             return
@@ -267,8 +268,33 @@ def _run(why):
         _speak(retry[(k - 1) % len(retry)] if retry else None)
         time.sleep(6)                                   # let the phrase play before it drives off
         how = "домой"
-        by_hand = k % 2 == 1 and _near_dock()
-        if by_hand:
+        near, by_hand = _near_dock(), False
+        if near and not parked:
+            from core import vacdock
+            parked = True                               # the next one by hand
+            try:
+                out = vacdock.out_of_corner(stop=lambda: _job["cmd_at"] > t0)
+                if out and _job["cmd_at"] <= t0:
+                    time.sleep(2)                       # manual control let go
+                    v.send_home()
+            except Exception as e:
+                log(f"vacuum rescue: try {k}: out of the corner: {e}")
+                out = False
+            if out:
+                log(f"vacuum rescue: try {k}/{TRIES}: out of the corner, then home by itself")
+                _note(f"попытка {k} из {TRIES}: вывела его из угла, дальше паркуется сам")
+                by_hand = True                          # no long wait: below until it has parked or stopped again
+                time.sleep(10)
+                for _ in range(24):
+                    if _status_now() not in ("returning", None):
+                        break
+                    time.sleep(5)
+                continue
+        if _job["cmd_at"] > t0:
+            log("vacuum rescue: a command came - stepping aside")
+            return
+        if near:
+            by_hand, parked = True, False
             from core import vacdock
             log(f"vacuum rescue: try {k}/{TRIES}: near the dock - onto it by hand")
             try:
