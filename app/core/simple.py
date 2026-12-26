@@ -65,7 +65,7 @@ def _when(r, nearest=False):
     if r.get("day") == "tomorrow" and "завтр" in (r.get("_text") or "завтра").lower():
         return t + dt.timedelta(days=1)
     cands = [t, t + dt.timedelta(days=1)]
-    if nearest and hm[0] < 12:
+    if nearest and hm[0] < 12 and not r.get("part"):         # «6 утра» is the morning (time_by_rules)
         cands += [t + dt.timedelta(hours=12)]
     return min(c for c in cands if c > now)
 
@@ -357,6 +357,41 @@ def _youtube(intent, r, person):
         return f"С ютубом не вышло: {str(e)[:120]}", None
 
 
+def time_by_rules(text):
+    """The time and the subject of a short command read without the router -> {"time" | "minutes", "day", "query"} or
+    None: «7:30», «завтра в 6», «7 вечера», «через 20 минут выключить суп» (2026-12-26: @будильник and @напомни were
+    dead while the GPU was photolib's). Digits only; another day or a repeat is not guessed."""
+    low = " " + (text or "").lower().replace("ё", "е") + " "
+    if re.search(r"послезавтра|кажд|ежедн|по будн|понедельн|вторник|\bсред[уа]\b|четверг|пятниц|суббот|воскрес", low):
+        return None
+    out = {}
+    m = re.search(r"(?<!\w)через\s+(?:(полчаса)|(\d+)?\s*(мин\w*|м|час\w*|ч))(?!\w)", low)
+    if m:
+        out["minutes"] = 30 if m.group(1) else int(m.group(2) or 1) * (60 if m.group(3).startswith("ч") else 1)
+    else:
+        m = (re.search(r"(?<!\w)(?:(?:в|на|к)\s+)?(\d{1,2})[:.](\d{2})(?:\s+(утра|ночи|дня|вечера))?(?![\w.:])", low)
+             or re.search(r"(?<!\w)(?:(?:в|на|к)\s+)?(\d{1,2})()(?:\s*час\w*)?\s+(утра|ночи|дня|вечера)(?!\w)", low)
+             or re.search(r"(?<!\w)(?:в|на|к)\s+(\d{1,2})()()(?:\s*час\w*)?(?![\w.:])", low)
+             or re.fullmatch(r"\s*(?:завтра\s+)?(\d{1,2})()()\s*", low))
+        if not m:
+            return None
+        h, mi, part = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+        if part in ("дня", "вечера") and h < 12:
+            h += 12
+        elif part == "ночи" and h == 12:
+            h = 0
+        if h > 23 or mi > 59:
+            return None
+        out["time"], out["part"] = f"{h:02d}:{mi:02d}", part
+        if re.search(r"(?<!\w)завтра(?!\w)", low):
+            out["day"] = "tomorrow"
+    i, j = max(0, m.start() - 1), m.end() - 1                 # low has one space more in front
+    body = (text or "")
+    left = "" if m.re.pattern.startswith(r"\s*(?:завтра") else body[:i] + " " + body[j:]
+    out["query"] = " ".join(re.sub(r"(?i)(?<!\w)(?:завтра|сегодня)(?!\w)", " ", left).split()).strip(" .,!-")
+    return out
+
+
 # the standard commands Telegram's free text may take without Claude (the voice has the whole catalog)
 TEXT_OK = set(INTENTS) | {"time"}
 
@@ -368,6 +403,10 @@ def route_text(text, person):
         return None
     from core import imaginarium
     r = imaginarium.parse(t) or router.route(t, named=True, in_dialog=True)
+    if r is None:                       # the router is off (photolib has the GPU): the vacuum by rules
+        from core import vacuum
+        hit = vacuum.by_rules(t)
+        r = hit and dict(hit, intent="vacuum")
     if not r or r.get("intent") not in TEXT_OK:
         return None
     r["_text"] = t

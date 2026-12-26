@@ -315,6 +315,15 @@ def targets(where):
     rooms = [dict(r, kind="room") for r in h.get("rooms") or [] if r.get("poly") and r["name"].lower() not in taken]
     spaces = [a for a in areas + rooms if _stem_hit(words, a["name"])]
     places = [p for p in pg.get("places") or [] if _stem_hit(words, p["name"])]
+    # the whole name and nothing else (a click on the page's plan, 2026-12-26): that one only, whatever other names
+    # its words hold
+    whole = (where or "").strip().lower()
+    if not any(p["name"].lower() == whole for p in places):
+        exact = [a for a in spaces if a["name"].lower() == whole]
+        if exact:
+            return [{"kind": exact[0]["kind"], "name": exact[0]["name"], "poly": exact[0]["poly"]}]
+    else:
+        places = [p for p in places if p["name"].lower() == whole]
     if places:
         # «стол в зале» when there is a table in the kitchen too: the room said picks it
         inroom = [p for p in places if any(_stem_hit([sp["name"].lower()], p.get("room") or "") for sp in spaces)]
@@ -860,6 +869,65 @@ def parse(text):
               "locate" if re.search(r"найд|где|голос", low) else
               "start" if re.search(r"убер|убир|пропылес|старт|запус|включ|начн|продолж", low) else "status")
     return action, (room_said(low) if action == "start" else "")
+
+
+CLEAN = re.compile(r"(?:пропылесос\w*|уберись|убери(?:те)?|убрать|убирай|подмети|почисти)$")
+GO = re.compile(r"(?:запусти|запускай|включи|старт\w*|начни|начинай|продолж\w+)$")
+SEND = re.compile(r"(?:отправь|отправляй|пусть|пускай|поставь|верни|вернись|возвращайся|езжай|поезжай|едь|иди|на|домой)$")
+FILLER = {"ева", "пожалуйста", "давай", "ну", "сейчас"}
+PLAIN = {"в", "во", "на", "и", "у", "вокруг", "около", "возле", "рядом", "весь", "всю", "все", "везде", "квартиру", "дом",
+         "через", "завтра", "утра", "вечера", "дня", "ночи", "час", "часа", "часов", "полчаса", "минут", "минуты", "минуту", "мин"}
+
+
+def by_rules(text):
+    """A plain-word command to the robot read without the router -> {"action"} or None (2026-12-26: photolib's
+    indexing holds the GPU for an hour, the router is off and «убери зал» in Telegram went to the switched-off Claude).
+    Strict on purpose: the phrase begins with the command (or the robot's name and the command), and without the
+    robot named every word must be a place she knows or a small word - «убери музыку в зале» is not for it."""
+    low = (text or "").lower().replace("ё", "е")
+    words = [w for w in re.findall(r"\w+", low) if w not in FILLER]
+    if not words or "не" in words or re.search(r"напомн|не забуд", low):
+        return None
+    name = (conf().get("name") or "").lower().replace("ё", "е")
+
+    def is_robot(w):
+        return w.startswith("пылесос") or len(name) >= 4 and w.startswith(name[:5])
+    robot = any(is_robot(w) for w in words)
+    rest = [w for w in words if not is_robot(w)]
+    if not rest:
+        return {"action": "status"}
+    v = rest[0]
+    if robot and v in ("где", "найди"):
+        return {"action": "locate"}
+    if robot and v in ("статус", "сколько", "как", "что"):
+        return {"action": "status"}
+    if "?" in low:
+        return None
+    if robot and v in ("стоп", "стой", "хватит", "останови", "остановить", "остановись"):
+        return {"action": "stop"}
+    if robot and ("паузу" in rest or "пауза" in rest):
+        return {"action": "pause"}
+    if robot and SEND.match(v):
+        if any(w in ("домой", "базу", "зарядку") for w in rest):
+            return {"action": "home"}
+        if v in ("отправь", "отправляй", "пусть", "пускай") and (
+                targets(low) or any(re.match(r"убер|убир|убра|пропылес|подме|почист", w) for w in rest)):
+            return {"action": "start"}
+        return None
+    if robot and GO.match(v):
+        return {"action": "start"}
+    if not CLEAN.match(v):
+        return None
+    found = targets(low)
+    if robot and not found and not is_robot(words[0]) and len(rest) == 1:
+        return None                       # «почисти пылесос», «убери пылесос»: about the robot, not to it
+    if not robot and not v.startswith("пропылесос"):
+        known = [n for t in _names() for n in re.findall(r"\w+", t.lower())]
+        if any(w not in PLAIN and not w.isdigit() and not any(_same_word(w, n) for n in known) for w in rest[1:]):
+            return None
+        if not found and not {"квартиру", "везде", "дом"} & set(rest):
+            return None
+    return {"action": "start"}
 
 
 def where_from(query, text):

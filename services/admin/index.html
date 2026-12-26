@@ -326,6 +326,11 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 #vc-map svg { width: 100%; height: 100%; max-height: 78vh; user-select: none; }
 #vc-map.loading svg { opacity: .4; transition: opacity .15s; }
 #vc-side { border-left: 1px solid var(--line); padding: 12px 14px; font-size: 13px; overflow: auto; }
+@media (max-width: 760px) {              /* a phone: the plan the whole width, the buttons under it */
+  body:has(> #vc:not([hidden])) > :not(#vc):not(#toast):not(script) { display: none; }   /* the journal is wider than a phone */
+  #vc { padding: 0; } #vc .bar { flex-wrap: wrap; } #vc .bar select { max-width: 48%; }
+  #vc-body { grid-template-columns: 1fr; overflow: auto; } #vc-map { padding: 4px; }
+  #vc-side { border-left: 0; border-top: 1px solid var(--line); overflow: visible; } #vc-log { height: 90px; } }
 #vc-side .big { font-size: 22px; font-weight: 600; margin: 2px 0 8px; }
 #vc-side .kv { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 3px 0; border-bottom: 1px solid var(--line); }
 #vc-side .kv b { font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -575,7 +580,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
       <span style="flex:1"></span>
       <select id="vc-hist" title="Карты из истории уборок: эталон (с ним робот уезжает с базы), заезды, вытесненные. Выбери, чтобы посмотреть на плане"><option value="">живая карта</option></select>
       <button class="btn" id="vc-approve" hidden title="Эта карта станет эталоном: с ней робот будет уезжать с базы. Прежний эталон останется в истории">Сделать эталоном</button>
-      <select id="vc-mode" title="Что делает щелчок по плану"><option value="view">смотреть</option><option value="place">ставить места</option><option value="area">рисовать область</option><option value="move">двигать карту</option><option value="pair">совместить по точкам</option></select>
+      <select id="vc-mode" title="Что делает щелчок по плану"><option value="view">убирать щелчком</option><option value="place">ставить места</option><option value="area">рисовать область</option><option value="move">двигать карту</option><option value="pair">совместить по точкам</option></select>
       <label class="tog" title="Стены и пол, как их видит пылесос"><input type="checkbox" id="vc-show" checked> его карта</label>
       <label class="tog" title="Где он проехал за эту уборку"><input type="checkbox" id="vc-track" checked> путь</label>
       <label class="tog" title="Зона, которую он убирает сейчас (комната или область, разрезанная на прямоугольники)"><input type="checkbox" id="vc-zone" checked> зона</label>
@@ -2673,10 +2678,10 @@ function vcFit(P, R, mirror) {           // = vacmap.from_pairs: plan m -> robot
   al.err = Math.sqrt(P.reduce((s, p, i) => { const x = al.m[0] * p[0] + al.m[1] * p[1] + al.t[0] - R[i][0], y = al.m[2] * p[0] + al.m[3] * p[1] + al.t[1] - R[i][1]; return s + x * x + y * y; }, 0) / n);
   return al;
 }
+function vcInside(poly, x, y) { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j];
+  if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; }
 function vcInRoom(x, y) {
-  const inside = (poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j];
-    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; };
-  const r = (VC.home.rooms || []).find(r => r.poly && inside(r.poly)); return r ? r.name : "";
+  const r = (VC.home.rooms || []).find(r => r.poly && vcInside(r.poly, x, y)); return r ? r.name : "";
 }
 function vcRender() {                    // the whole picture: the plan once, the layers above it
   const h = VC.home, H = WSW * h.size[1] / h.size[0]; VC.K = WSW / h.size[0];
@@ -2723,7 +2728,7 @@ function vcPaint() {
   if (d && d.robot) { const [sx, sy] = vcR2S(al, d.robot[0], d.robot[1]);
     top += `<circle cx="${sx}" cy="${sy}" r="${.17 * K}" fill="#fff" stroke="#1d2733" stroke-width="3"/><circle cx="${sx}" cy="${sy}" r="${.06 * K}" fill="#1d2733"/>`; }
   $("#vc-top").innerHTML = top;
-  svg.style.cursor = mode === "view" ? "default" : mode === "move" ? "move" : "crosshair";
+  svg.style.cursor = mode === "view" ? VC.copy ? "default" : "pointer" : mode === "move" ? "move" : "crosshair";
   vcSide(VC.polling);
 }
 function vcActiveZone(d) {               // -> {polys: [[x, y]...] robot cm, name} or null
@@ -2742,7 +2747,7 @@ function vcSide(statusOnly) {             // a poll redraws only the status: the
   const d = VC.map, st = d && d.state || {}, al = vcAlign(), pg = VC.page || {}, auto = d && d.auto || {}, mode = $("#vc-mode").value;
   const man = pg.align, using = !d || !d.align ? "нет" : auto.align && JSON.stringify(d.align) === JSON.stringify(auto.align) ? "сам, по стенам" : "вручную, по точкам";
   const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
-  const help = { view: "Синий — его путь, красное — стены, как он их видит. Совмещение он делает сам после каждой уборки, так что базу можно переставлять.",
+  const help = { view: "Щёлкни по плану: по области или месту — уберёт только его, просто по комнате — всю комнату (сначала покажет зону и спросит). Синий — его путь, красное — стены, как он их видит. Совмещение он делает сам после каждой уборки, так что базу можно переставлять.",
     place: "Нажми на план — новое место (стол, диван). «Ева, пропылесось вокруг стола» убирает квадрат вокруг него.",
     area: "Нажимай углы, двойной щелчок или «Готово» — замкнуть. Своя область важнее комнаты плана с тем же именем (кухня внутри зала).",
     move: "Тяни карту мышью, колесо — повернуть (с Shift — крупнее), кнопки ниже — на четверть градуса. Получилось — «Взять» (сохраняется сразу). Взятое держится до его новой уборки.",
@@ -2753,7 +2758,7 @@ function vcSide(statusOnly) {             // a poll redraws only the status: the
     ${st.error ? kv("ошибка", esc(st.error)) : ""}
     ${st.battery != null ? kv("батарея", st.battery + " %") : ""}
     ${d && d.default ? `<div class="help" style="margin:6px 0">Карты ещё нет: она появится после первой полной уборки.</div>` : ""}
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">${[["start", "Старт"], ["pause", "Пауза"], ["home", "Домой"], ["locate", "Где ты?"]].map(([a, t]) => `<button class="btn" data-act="${a}">${t}</button>`).join("")}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">${[["start", "Старт"], ["pause", "Пауза"], ["stop", "Стоп"], ["home", "Домой"], ["locate", "Где ты?"]].map(([a, t]) => `<button class="btn" data-act="${a}">${t}</button>`).join("")}</div>
     <h4 style="margin:12px 0 4px">Совмещение с планом</h4>
     ${kv("сейчас", VC.preview ? "новое, не сохранено" : al.guess ? "нет (карта посредине)" : using)}
     ${vcFitLine("взято", auto)}${d && d.last && d.last.at !== auto.at ? vcFitLine("последняя попытка", d.last) : ""}
@@ -2836,10 +2841,32 @@ function vcDrag(svg) {
   svg.onpointerup = svg.onpointercancel = () => { VC.grab = null; };
   svg.onwheel = e => { if ($("#vc-mode").value !== "move") return; e.preventDefault(); const p = at(e); vcTurn((e.deltaY > 0 ? 1 : -1) * (e.shiftKey ? 1 : .25), p[0], p[1]); };
 }
+function vcSpotAt(x, y) {                // what a click cleans: the smallest own area or place under it, else the room
+  const pg = VC.page || {}, size = q => Math.abs(q.reduce((s, p, i) => { const n = q[(i + 1) % q.length]; return s + p[0] * n[1] - n[0] * p[1]; }, 0)) / 2;
+  const hits = (pg.areas || []).filter(a => vcInside(a.poly, x, y)).map(a => [size(a.poly), a.name])
+    .concat((pg.places || []).filter(p => Math.hypot(p.x - x, p.y - y) <= p.r).map(p => [Math.PI * p.r * p.r, p.name]));
+  hits.sort((a, b) => a[0] - b[0]);
+  return hits.length ? hits[0][1] : vcInRoom(x, y);
+}
+async function vcCleanAt(x, y) {         // a click on the plan (user, 2026-12-26): an own area - only it, else the whole room
+  if (VC.copy || VC.asking) return;      // a map from the history is only looked at
+  const name = vcSpotAt(x, y); if (!name) return;
+  VC.asking = true;
+  try {
+    const r = await api("/api/vacuum/zones?where=" + encodeURIComponent(name));
+    if ($("#vc").hidden || VC.copy || $("#vc-mode").value !== "view") return;
+    if (!r.target || r.why || !(r.rects || []).length) return toast(r.why || `Не получилось построить зону для «${name}»`);
+    VC.zone = r.rects; vcPaint();
+    await new Promise(f => setTimeout(f, 60));                  // the zone is on the screen before the question
+    if (confirm(`Убрать «${r.target.name}» сейчас?`)) await vcAct("start", name);
+  } catch (e) { toast(e.message); }
+  finally { VC.asking = false; VC.zone = null; vcPaint(); }
+}
 function vcClick(e) {
-  const mode = $("#vc-mode").value; if (mode === "view" || mode === "move" || e.detail > 1) return;
+  const mode = $("#vc-mode").value; if (mode === "move" || e.detail > 1) return;
   const svg = $("#vc-map svg"), q = svg.createSVGPoint(); q.x = e.clientX; q.y = e.clientY;
   const c = q.matrixTransform(svg.getScreenCTM().inverse()), x = c.x / VC.K, y = c.y / VC.K;
+  if (mode === "view") return vcCleanAt(x, y);
   if (mode === "place") {
     const room = vcInRoom(x, y), name = prompt(`Новое место${room ? " (" + room + ")" : ""}: как его называть? («стол», «диван»)`, ""); if (!name || !name.trim()) return;
     VC.page.places = VC.page.places || []; VC.page.places.push({ name: name.trim(), room, x: +x.toFixed(3), y: +y.toFixed(3), r: .6 });

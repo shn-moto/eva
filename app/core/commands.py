@@ -285,9 +285,9 @@ def _simple(c, text, person):
     else:
         # the time in words: the same local router that reads it aloud (free)
         phrase = ("ева разбуди меня " if act == "alarm" else "ева напомни ") + said
-        r = router.route(phrase, named=True)
+        r = router.route(phrase, named=True) or simple.time_by_rules(said)
         if r is None:
-            return "Не могу разобрать время: локальный роутер не отвечает.", None
+            return "Не разобрала время: роутер сейчас выключен, напиши цифрами — «7:30», «завтра в 6», «через 20 минут».", None
         r["_text"] = phrase
     try:
         return simple.run(SIMPLE[act], r, person, ask=True)
