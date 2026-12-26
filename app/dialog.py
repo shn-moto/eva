@@ -53,6 +53,12 @@ def _music_cmd(text):
     return any(x in keys for x in w for keys, _ in MUSIC_WORDS) or any(FUSED_STOP.match(x) for x in w)
 
 
+def _vacuum_said(text):
+    """A command to the robot vacuum read by rules, her name (mangled too) taken off its front -> {"action"} or None."""
+    from core import vacuum
+    return vacuum.by_rules(MAYBE_NAME.sub(" ", NAME.sub(" ", text)))
+
+
 def _named_or_stop(text):
     """Her name (or its start-of-phrase mangling) or a fused «Ева, стоп» in a phrase."""
     w = re.findall(r"\w+", text.lower())
@@ -910,7 +916,8 @@ def on_phrase(item):
         log(f"called: {text!r}")
         ui({"type": "hear", "state": "called", "text": text})
         return
-    if STOP.search(text) and len(words) <= 3:
+    if STOP.search(text) and len(words) <= 3 \
+            and not ((maybe_named or began < state["called_until"]) and _vacuum_said(text)):   # «Ева, стоп пылесос» is the robot's
         return                                     # "стоп" when she is quiet: nothing to do
     # the window counts from when he BEGAN to speak (what the attention bar
     # showed him), not from when the phrase came back recognised: answers begun
@@ -1022,6 +1029,11 @@ def on_phrase(item):
     r = router.route(text, named=maybe_named or called, in_dialog=(in_dialog and not other) or screen_ctx,
                      music_on=music.PLAYER.active(), screen=screen.describe() if screen.state["p"] else None,
                      last_reply=last if isinstance(last, str) else None, tv=tv_desc())
+    if r is None and (maybe_named or called):
+        # the router is off (photolib's indexing has the GPU, an hour and more): the vacuum by rules, by her name
+        # only (2026-12-26 19:14: «ева пропылесось коридор и зал» met a refused connection and silence)
+        hit = _vacuum_said(text)
+        r = dict(hit, intent="vacuum", ms=0) if hit else None
     # past the switch only what is plainly the same talk: room talk the router drops is not worth a paid call,
     # unless she has just asked something
     asked = isinstance(last, str) and last.rstrip().rstrip("\"»)").endswith("?")

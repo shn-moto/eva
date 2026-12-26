@@ -67,7 +67,7 @@ with the game's own prompt and a camera frame (~$0.025, the switch «платн�
 Telegram -> `brain.py /chat` -> `core/commands.py` first (`@1 text`, `@Name?`, the bot's menu: rules, no Claude;
 `commands.json`, admin «Команды»; `(5:00)@V зал -> @1 готово` - at a time / one after another: `core/cmdplan.py`), then the router for a standard command in plain words (`core/simple.py`:
 wake the PC, weather, alarm, reminder, timer, indexing, the day's calendar, electricity, YouTube on the TV - the voice uses the same), then `chat.py` (Claude).
-The router off (photolib's indexing has the GPU): Telegram's `@` commands go on by rules, the times too (`simple.time_by_rules`), and plain words to the vacuum (`vacuum.by_rules`); the rest waits.
+The router off (photolib's indexing has the GPU): Telegram's `@` commands go on by rules, the times too (`simple.time_by_rules`), and plain words to the vacuum (`vacuum.by_rules`; aloud too, by her name only); the rest waits.
 The vacuum from the admin's plan («Пылесос», mode «убирать щелчком»): a click in an own area / place - only it, else the whole room, after a question.
 
 ## The ear now (2026-11-27) - read before touching it

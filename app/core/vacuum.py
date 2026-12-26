@@ -871,7 +871,10 @@ def parse(text):
     return action, (room_said(low) if action == "start" else "")
 
 
-CLEAN = re.compile(r"(?:пропылесос\w*|уберись|убери(?:те)?|убрать|убирай|подмети|почисти)$")
+CLEAN = re.compile(r"(?:пропылесос(?!ил)\w*|пропылесошь|уберись|убери(?:те)?|убрать|убирай|подмети|почисти)$")
+# a time she cannot read by rules: better no start than one at once («убери кухню в пять» aloud)
+TIME_SAID = re.compile(r"(?<!\w)(?:через|завтра|послезавтра|утра|утром|вечера|вечером|ночи|ночью|полчаса|час\w{0,2}|кажд\w+)(?!\w)"
+                       r"|(?<!\w)(?:в|к|на)\s+(?:\d|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|одиннадцать|двенадцать|пол)")
 GO = re.compile(r"(?:запусти|запускай|включи|старт\w*|начни|начинай|продолж\w+)$")
 SEND = re.compile(r"(?:отправь|отправляй|пусть|пускай|поставь|верни|вернись|возвращайся|езжай|поезжай|едь|иди|на|домой)$")
 FILLER = {"ева", "пожалуйста", "давай", "ну", "сейчас"}
@@ -886,6 +889,9 @@ def by_rules(text):
     robot named every word must be a place she knows or a small word - «убери музыку в зале» is not for it."""
     low = (text or "").lower().replace("ё", "е")
     words = [w for w in re.findall(r"\w+", low) if w not in FILLER]
+    from core import simple
+    if TIME_SAID.search(low) and ("кажд" in low or "послезавтра" in low or not simple.said_time(low)):
+        return None
     if not words or "не" in words or re.search(r"напомн|не забуд", low):
         return None
     name = (conf().get("name") or "").lower().replace("ё", "е")
@@ -921,7 +927,7 @@ def by_rules(text):
     found = targets(low)
     if robot and not found and not is_robot(words[0]) and len(rest) == 1:
         return None                       # «почисти пылесос», «убери пылесос»: about the robot, not to it
-    if not robot and not v.startswith("пропылесос"):
+    if not robot and not v.startswith("пропылесо"):
         known = [n for t in _names() for n in re.findall(r"\w+", t.lower())]
         if any(w not in PLAIN and not w.isdigit() and not any(_same_word(w, n) for n in known) for w in rest[1:]):
             return None
