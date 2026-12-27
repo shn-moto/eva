@@ -81,7 +81,8 @@ Reasons and measurements: `docs/EAR-AUDIT-2026-11-26.md` (the end). In short:
   The reference to AEC3 is **zeroed while the speaker is silent** (`ear.ref_gate`): the tap's own
   noise made AEC3 eat the room's speech (deaf ear, 2026-11-26 21:00).
 - Places (admin «Места», `stt-keep/admin-settings.json`): a logical mode per place (mute / only
-  from there) - drops phrases, teaches nothing, her name by a family voice always passes; and the
+  from there; a hole up to 15 degrees between two muted places is muted too, 2026-12-27) - drops phrases,
+  teaches nothing, her name by a family voice always passes; and the
   **sound null** (`ear_null.py`, per-place checkbox + master switch, off by default) - useful only
   for a direct sound in the room (the TV) under simultaneous speech; rooms behind doors are not
   directional and it colours the voice.

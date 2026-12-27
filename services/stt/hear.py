@@ -293,6 +293,7 @@ def mark_sound(audio, sound):
 # it - unless her name is in it and the voice is a family one.
 PLACES_FILE = os.environ.get("PLACES_FILE", "/keep/admin-settings.json")
 PLACE_TOL = 15.0                 # degrees around the place's mean (one place's phrases spread 2-9)
+HOLE_MAX = 15.0                  # degrees: a hole this narrow between two muted places is muted too (between_muted)
 _PLACES = {"mtime": None, "places": [], "null": [], "null_on": False, "since": ""}
 
 
@@ -337,6 +338,20 @@ def null_places():
     return sorted(_PLACES["null"]) if _PLACES["null_on"] else []
 
 
+def between_muted(az, places):
+    """-> the nearer of two muted neighbours when the angle lies in a narrow hole between them, else None.
+    The TV was marked twice, 228 and 264: their corridors end at 243 and begin at 249, and the TV heard from
+    247 went through whole - the cartoon's «anger» put the music on (2026-12-27; 577 phrases on 12-14)."""
+    offs = [((a - float(az) + 540) % 360 - 180, n) for n, a, mode in places if mode == "mute"]
+    left, right = [o for o in offs if o[0] < 0], [o for o in offs if o[0] >= 0]
+    if not left or not right:
+        return None
+    lo, hi = max(left), min(right)
+    if hi[0] - lo[0] > 2 * PLACE_TOL + HOLE_MAX:
+        return None
+    return lo[1] if -lo[0] <= hi[0] else hi[1]
+
+
 def muted_place(az):
     """-> {"place", "why": "mute" | "outside"} when sound from this angle is not listened to."""
     if az is None:
@@ -346,6 +361,9 @@ def muted_place(az):
     for n, mode in near:
         if mode == "mute":
             return {"place": n, "why": "mute"}
+    hole = between_muted(az, places) if not near else None      # another place marked there keeps its own mode
+    if hole:
+        return {"place": hole, "why": "mute"}
     only = [n for n, a, mode in places if mode == "only"]
     if only and not any(mode == "only" for _, mode in near):
         return {"place": near[0][0] if near else None, "why": "outside"}
