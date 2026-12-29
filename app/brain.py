@@ -100,9 +100,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                 _COPIES.pop(next(iter(_COPIES)))
                             _COPIES[copy] = (d, cal, al, anc)
                     st = vacuum.state()
-                    from core import vacslip      # the zone Eva gave it (the page draws it while it cleans one)
+                    from core import vacslip, vacvoice      # the zone Eva gave it (the page draws it while it cleans one)
                     zone = None if copy or not vacslip._st["zone"] else {"rects": vacslip._st["zone"], "name": vacslip._st.get("zone_name") or ""}
-                    return self._json(200, dict(d, state=st, align=al, anchors=anc, copy=copy or None, zone=zone,
+                    return self._json(200, dict(d, state=dict(st, mute=vacvoice.muted()), align=al, anchors=anc, copy=copy or None, zone=zone,
                                                 copy_fit=bool(cal) if copy else None,
                                                 auto=vacuum._jread(vacuum.AUTO, {}), last=vacuum._watch["last"]))
                 if u.path == "/vacuum/zones" and q.get("all"):

@@ -14,6 +14,7 @@ The ssh connection is kept open between sentences (ControlMaster): a new one cos
 
     "vacuum": {..., "voice": {"engine": "elevenlabs", "voice": "<voice id>", "model": "eleven_v4"}}
 """
+import json
 import os
 import queue
 import subprocess
@@ -30,6 +31,9 @@ KEY = "/var/lib/eva/vacuum_key"
 RATE = 22050                      # its stock sounds and voice pack
 SAY_DIR = "/mnt/data/voice/say"
 LOCK = threading.Lock()           # one sound at a time on the robot: Eva's sentences and the rescue phrases (core/vacrescue.py)
+MUTE = "/var/lib/eva/vacuum-mute.json"   # {"on", "volume": what it had before}
+VOLUME = "/capabilities/SpeakerVolumeControlCapability"
+_mute_lock = threading.Lock()
 _q = queue.Queue()
 _state = {"min_gen": 0, "thread": None, "error": None, "speaking": False}
 
@@ -89,6 +93,34 @@ def to_robot(path, gain=1.0):
             w.writeframes(y.tobytes())
         f.seek(0)
         return f.read(), len(y) / RATE
+
+
+def muted():
+    return bool(_vac()._jread(MUTE, {}).get("on"))
+
+
+def mute(on):
+    """The robot's whole sound off / back to what it was (user, 2026-12-29: «общий mute для него»): its own phrases,
+    Eva's words through it, «где ты?». The robot first: when it does not answer, nothing is noted."""
+    with _mute_lock:
+        old = _vac()._jread(MUTE, {})
+        now = int((_vac()._call(VOLUME) or {}).get("volume") or 0)
+        vol = now or int(old.get("volume") or 90)
+        _vac()._call(VOLUME, {"action": "set_volume", "value": 0 if on else vol})
+        with open(MUTE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"on": bool(on), "volume": vol}, f)
+        os.replace(MUTE + ".tmp", MUTE)
+    log(f"vacuum: sound {'off' if on else 'on'} (volume {vol})")
+
+
+def keep_mute():
+    """Muted stays muted: a sound that came back by itself (a reset, Valetudo's own page) goes off again."""
+    if not muted():
+        return
+    with _mute_lock:
+        if muted() and (_vac()._call(VOLUME) or {}).get("volume"):
+            _vac()._call(VOLUME, {"action": "set_volume", "value": 0})
+            log("vacuum: its sound had come back while muted - off again")
 
 
 def voice():
@@ -158,4 +190,6 @@ def health():
         return {"ok": False, "error": f"Valetudo: {e}"[:200]}
     if not _vac().conf().get("ssh") or not os.path.exists(KEY):
         return {"ok": False, "error": "no ssh to the robot (profile vacuum.ssh, the key)"}
+    if muted():                                           # Eva's words go to another speaker, not into silence
+        return {"ok": False, "status": st, "error": "звук пылесоса выключен"}
     return {"ok": True, "status": st, "speaking": _state["speaking"], "error": _state["error"]}

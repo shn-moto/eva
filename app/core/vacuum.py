@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.request
 
-from core import profile, vacmapbak, vacrescue, vacslip
+from core import profile, vacmapbak, vacrescue, vacslip, vacvoice
 from core.util import log
 
 ACTIONS = ("start", "pause", "stop", "home", "status", "locate")
@@ -566,6 +566,7 @@ def watch():
                     fit_now(grow=max(150, _watch["walls"] // 4))
                 vacrescue.check(last, st)       # stuck off its dock: Eva takes it over (core/vacrescue.py)
                 vacslip.ensure(st)              # wheels spinning in one place: Eva drives it out (core/vacslip.py)
+                vacvoice.keep_mute()
                 last = st
             except Exception as e:
                 last = None if last is None else last
@@ -770,6 +771,13 @@ def act(action, where=""):
     """-> a line for the person. Repeats are guarded: start while it cleans, home while it is home."""
     if not url():
         return "Пылесос мне не настроен."
+    if action in ("mute", "unmute"):        # the admin page's button
+        try:
+            vacvoice.mute(action == "mute")
+        except Exception as e:
+            log(f"vacuum: {action}: {e}")
+            return f"Пылесос не отвечает: {e}"
+        return "Звук пылесоса выключен." if action == "mute" else "Звук пылесоса включён."
     if action not in ACTIONS:
         action = "status"
     if action == "start" and (vacmapbak.RESTORING[0] or vacmapbak.AFTER[0]):
@@ -779,6 +787,8 @@ def act(action, where=""):
         st = s.get("status")
         if action == "status":
             return _say_state(s)
+        if action == "locate" and vacvoice.muted():
+            return "У пылесоса выключен звук, голос он не подаст."
         if action == "locate":
             _call("/capabilities/LocateCapability", {"action": "locate"})
             return "Пылесос подал голос."

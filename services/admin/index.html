@@ -2777,10 +2777,12 @@ function vcSide(statusOnly) {             // a poll redraws only the status: the
     ${VC.err ? `<div class="help">${esc(VC.err)}</div>` : ""}
     ${st.error ? kv("ошибка", esc(st.error)) : ""}
     ${st.battery != null ? kv("батарея", st.battery + " %") : ""}
+    ${st.mute ? kv("звук", "выключен") : ""}
     ${d && d.default ? `<div class="help" style="margin:6px 0">Карты ещё нет: она появится после первой полной уборки.</div>` : ""}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">${[["start", "Старт"], ["pause", "Пауза"], ["stop", "Стоп"], ["home", "Домой"], ["locate", "Где ты?"]].map(([a, t]) => `<button class="btn" data-act="${a}">${t}</button>`).join("")}
       <button class="btn" onclick="vdOpen()" title="Поехать самому: вид из робота по плану дома и то, что видит его лидар">За руль</button>
-      <button class="btn" onclick="vdOpen(true)" title="Только смотреть его глазами, пока он убирает сам: ему ничего не посылается">Вид из робота</button></div>
+      <button class="btn" onclick="vdOpen(true)" title="Только смотреть его глазами, пока он убирает сам: ему ничего не посылается">Вид из робота</button>
+      <button class="btn" data-act="${st.mute ? "unmute" : "mute"}" title="Весь звук робота: его собственные фразы, слова Евы через него, «Где ты?». Держится, пока не включишь">${st.mute ? "Включить звук" : "Выключить звук"}</button></div>
     <h4 style="margin:12px 0 4px">Совмещение с планом</h4>
     ${kv("сейчас", VC.preview ? "новое, не сохранено" : al.guess ? "нет (карта посредине)" : using)}
     ${vcFitLine("взято", auto)}${d && d.last && d.last.at !== auto.at ? vcFitLine("последняя попытка", d.last) : ""}
