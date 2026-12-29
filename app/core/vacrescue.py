@@ -434,6 +434,9 @@ def _replace(what, after, asked, again, off, n):
         if not paused:
             _vac()._call(_vac().BASIC, {"action": "pause"})
         log(f"vacuum: misplaced on its map ({cm:.0f} cm, {deg:.0f}°), {what} paused ({n + 1}/{START_TRIES})")
+        if not n:                       # said «поехал», stopped, rebooted - five times over, nobody told why (2026-12-29)
+            _tell(f"{name} при старте неверно понял, где он на карте. Сама перезапускаю его и снова отправлю: {what}. "
+                  "Это минуты полторы на попытку, трогать его не надо.")
         if not _onto_dock(asked):
             if _job["cmd_at"] <= asked:
                 log(f"vacuum: {what}: did not get back onto the dock")
