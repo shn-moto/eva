@@ -11,6 +11,9 @@ Driving = Valetudo's manual control, repeated every 0.15 s while a button is hel
     lidar's plane it does not see: a threshold, a carpet, a table's top);
   - a command to the robot from anybody else ends it.
 One driver at a time.
+
+Watching (user, 2026-12-29: «когда он просто убирает, можно включать вид от первого лица»): the same picture, nothing
+sent to the robot; all who watch share one stream, it ends WATCH s after the last look.
 """
 import math
 import secrets
@@ -25,13 +28,16 @@ BODY = 0.175            # m, its radius
 LDS_X = -0.10           # m, the lidar from its middle (Nav.cfg LDS x)
 GRAZE = 0.15            # m aside: past this a thing is only brushed, the round body slides off it
 SPEED = 0.3             # m/s at velocity 1
+WATCH = 15              # s without a look: the watching ends
 GONE = 60               # s without the page: home
-CMD = ("tail -q -n 0 -f /run/shm/SLAM_fprintf.log /run/shm/PLAYER_fprintf.log | "
+# -F: the robot starts a new log file every few minutes, -f stays with the old one and goes blind (live, 2026-12-29)
+CMD = ("tail -q -n 0 -F /run/shm/SLAM_fprintf.log /run/shm/PLAYER_fprintf.log | "
        "grep -a --line-buffered -E ' estimate | laser |relocate_result 1| unlock'")
 
 _lock = threading.Lock()
 _new = threading.Condition()
 _s = None               # the session: a dict, or None
+_w = None               # the watching one
 
 
 def _vac():
@@ -187,6 +193,44 @@ def _end(s):
             _s = None
 
 
+def watch():
+    """-> (session id, None) or (None, why not). Only reads the robot's logs."""
+    global _w
+    with _lock:
+        if _w and _w["on"]:
+            _w["seen"] = time.time()
+            return _w["sid"], None
+        al, cmd = _vac().align(), vacvoice.ssh_cmd(CMD)
+        if not al:
+            return None, "Его карта не совмещена с планом."
+        if not cmd:
+            return None, "Нет доступа к логам робота, лидар не увидеть."
+        s = _w = _fresh(al)
+        s["ready"] = True
+        s["proc"] = _popen(cmd)
+
+    def run():
+        while s["on"] and time.time() - s["seen"] < WATCH and s["proc"].poll() is None:
+            time.sleep(1)
+        if s["proc"].poll() is not None:
+            s["why"] = "Связь с роботом прервалась."
+        with _new:
+            s["on"] = False
+            _new.notify_all()
+        s["proc"].kill()
+    threading.Thread(target=_read, args=(s,), daemon=True, name="vacuum-eyes").start()
+    threading.Thread(target=run, daemon=True, name="vacuum-watching").start()
+    return s["sid"], None
+
+
+def _popen(cmd):
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, errors="replace")
+
+
+def _by(sid):
+    return next((s for s in (_s, _w) if s and s["sid"] == sid), None)
+
+
 def start():
     """-> (session id, None) or (None, why not)."""
     global _s
@@ -211,7 +255,7 @@ def start():
             return None, "Нет доступа к логам робота, лидар не увидеть."
         vacrescue.cancel()
         s = _fresh(al)
-        s["proc"] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, errors="replace")
+        s["proc"] = _popen(cmd)
         s["t0"] = time.time() + 0.01                # after cancel()'s own mark
         vacslip._st["busy"] = True                  # a deploy waits, no way out of a slip starts
         _s = s
@@ -225,8 +269,8 @@ def start():
 def command(req):
     """POST /vacuum/drive -> (http code, answer)."""
     op = req.get("op")
-    if op == "on":
-        sid, why = start()
+    if op in ("on", "watch"):
+        sid, why = start() if op == "on" else watch()
         return (200, {"sid": sid}) if sid else (409, {"detail": why})
     s = _s
     if not s or s["sid"] != req.get("sid"):
@@ -245,8 +289,8 @@ def command(req):
 
 def look(sid, n, wait=1.0):
     """GET /vacuum/drive: the scan after the n-th, waited for up to `wait` s -> (http code, answer)."""
-    s = _s
-    if not s or s["sid"] != sid:
+    s = _by(sid)
+    if not s:
         return 410, {"detail": "Управление закончилось."}
     s["seen"] = time.time()
     with _new:

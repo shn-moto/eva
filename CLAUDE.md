@@ -69,7 +69,7 @@ Telegram -> `brain.py /chat` -> `core/commands.py` first (`@1 text`, `@Name?`, t
 wake the PC, weather, alarm, reminder, timer, indexing, the day's calendar, electricity, YouTube on the TV - the voice uses the same), then `chat.py` (Claude).
 The router off (photolib's indexing has the GPU): Telegram's `@` commands go on by rules, the times too (`simple.time_by_rules`), and plain words to the vacuum (`vacuum.by_rules`; aloud too, by her name only); the rest waits.
 The vacuum from the admin's plan («Пылесос», mode «убирать щелчком»): a click in an own area / place - only it, else the whole room, after a question.
-«За руль» there drives it by hand (app/core/vacdrive.py): the view from the robot on the plan, its live lidar (PLAYER_fprintf.log, 5 scans/s) over it; page silent 0.6 s - it stops, 60 s - home; the brain's `busy` holds a deploy meanwhile.
+«За руль» there drives it by hand (app/core/vacdrive.py): the view from the robot on the plan, its live lidar (PLAYER_fprintf.log, 5 scans/s) over it; page silent 0.6 s - it stops, 60 s - home; the brain's `busy` holds a deploy meanwhile. «Вид из робота» - the same picture while it cleans, nothing sent to it.
 
 ## The ear now (2026-11-27) - read before touching it
 

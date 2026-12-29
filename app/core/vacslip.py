@@ -209,7 +209,7 @@ def _stream_start():
     """The lidar pose as the robot writes it (a line every 0.2 s while it moves): polling it between driving
     commands made the drive jerk - the wake-up zero moves stopped it each time (2026-12-07)."""
     import subprocess
-    cmd = vacvoice.ssh_cmd("tail -n 1 -f /run/shm/SLAM_fprintf.log | grep --line-buffered estimate")
+    cmd = vacvoice.ssh_cmd("tail -n 1 -F /run/shm/SLAM_fprintf.log | grep --line-buffered estimate")
     if not cmd:
         return
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)

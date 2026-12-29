@@ -184,7 +184,7 @@ class Live:
     def __init__(self):
         self.p, self.at, self.contact, self.unlocked, self.proc = None, 0.0, None, False, None
         self.jump = None                # called with (pose before, after) when it relocates on the way
-        cmd = vacvoice.ssh_cmd("tail -q -n 0 -f /run/shm/SLAM_fprintf.log /run/shm/EVENTTASK_normal.log | "
+        cmd = vacvoice.ssh_cmd("tail -q -n 0 -F /run/shm/SLAM_fprintf.log /run/shm/EVENTTASK_normal.log | "
                                "grep -a --line-buffered -E ' estimate | relocate_result 1 | lock| unlock|Listener push event.*Mcu_Dock(Dis)?[Cc]onnected'")
         if not cmd:
             return
