@@ -36,7 +36,9 @@ EVERY = profile.tune("vacuum.retry_every", 180)        # s between tries
 TRIES = profile.tune("vacuum.retry_max", 5)
 ZONE_TRIES = profile.tune("vacuum.zone_retries", 3)      # zone_failed: sent again this many times
 ZONE_WATCH = profile.tune("vacuum.zone_watch", 120)      # s past the first look to wait for its zone_failed
-OFF_CM = profile.tune("vacuum.start_off_cm", 10)         # its dock this far off the reference's at a start = lost
+# its dock this far off the reference's at a start = lost. The false places were 31-42 cm off, the good starts within
+# 7 cm; at 10 cm one of 11 cm and 9 degrees was paused and the robot rebooted for nothing (2026-12-29 20:43)
+OFF_CM = profile.tune("vacuum.start_off_cm", 20)
 # the angle alone tells little: every false place so far was 32-42 cm off as well, while it stands on the dock a few
 # degrees askew after some dockings (2026-12-24 23:34: 2 cm and 7-8 degrees three times running - three good starts
 # paused and the robot rebooted at night; two starts of 12-19 at 5 degrees cleaned with their map right on the plan)

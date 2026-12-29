@@ -288,6 +288,9 @@ def pin(name, align):
     os.replace(v.AUTO + ".tmp", v.AUTO)
 
 
+LOAD_FAILED = [False]           # the last _restore: the files are back, SLAM did not load them
+
+
 def restore():
     """Put the reference back and reboot the robot on its dock. -> the reference's name, or None. One at a time:
     a start from the dock and after_run may both ask for it (2026-12-09) - the second waits for the first."""
@@ -299,6 +302,9 @@ def restore():
     RESTORING[0] = True
     try:
         name = _restore()
+        if not name and LOAD_FAILED[0]:         # moved or its bin out while it booted (2026-12-29 20:43): once more
+            log("vacuum map: one more reboot for the map")
+            name = _restore()
         RESTORING[1:] = [name]
         return name
     finally:
@@ -306,6 +312,7 @@ def restore():
 
 
 def _restore():
+    LOAD_FAILED[0] = False
     vm = _valetudo()                    # the map being replaced, kept with it for the page's history
     try:                                # and the fit it was drawn with: it can be made the reference again
         v = _vac()
@@ -338,6 +345,7 @@ ls -1d {B}/*-lost | sort | head -n -3 | xargs -r rm -rf
     time.sleep(10)
     load = (_ssh("grep -a ' load ' /run/shm/SLAM_fprintf.log | tail -1") or "").split()
     if load[-1:] != ["1"]:
+        LOAD_FAILED[0] = True
         log(f"vacuum map: after the reboot SLAM did not load the map ({' '.join(load) or 'no line'})")
         return None
     try:
