@@ -71,6 +71,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             u = urllib.parse.urlparse(self.path)
             q = dict(urllib.parse.parse_qsl(u.query))
             try:
+                if u.path == "/vacuum/drive":
+                    from core import vacdrive
+                    return self._json(*vacdrive.look(q.get("sid"), int(q.get("n") or 0)))
                 if u.path == "/vacuum/maps":
                     from core import vacmapbak
                     return self._json(200, {"copies": vacmapbak.copies(), "restoring": vacmapbak.RESTORING[0]})
@@ -176,6 +179,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(200, {"name": name, "reply": f"Эталон теперь {name}. " + (
                     "Кладу его роботу в голову: он перезагрузится на базе, минуты две." if now else
                     "Роботу в голову он попадёт, когда тот вернётся на базу.")})
+            except Exception as e:
+                return self._json(502, {"detail": f"пылесос: {e}"})
+        if self.path == "/vacuum/drive":
+            from core import vacdrive
+            try:
+                return self._json(*vacdrive.command(json.loads(body or b"{}")))
             except Exception as e:
                 return self._json(502, {"detail": f"пылесос: {e}"})
         if self.path in ("/vacuum/act", "/vacuum/fit"):

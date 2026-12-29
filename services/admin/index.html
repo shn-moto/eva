@@ -327,7 +327,7 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 #vc-map.loading svg { opacity: .4; transition: opacity .15s; }
 #vc-side { border-left: 1px solid var(--line); padding: 12px 14px; font-size: 13px; overflow: auto; }
 @media (max-width: 760px) {              /* a phone: the plan the whole width, the buttons under it */
-  body:has(> #vc:not([hidden])) > :not(#vc):not(#toast):not(script) { display: none; }   /* the journal is wider than a phone */
+  body:has(> #vc:not([hidden])) > :not(#vc):not(#vd):not(#toast):not(script) { display: none; }   /* the journal is wider than a phone */
   #vc { padding: 0; } #vc .bar { flex-wrap: wrap; } #vc .bar select { max-width: 48%; }
   #vc-body { grid-template-columns: 1fr; overflow: auto; } #vc-map { padding: 4px; }
   #vc-side { border-left: 0; border-top: 1px solid var(--line); overflow: visible; } #vc-log { height: 90px; } }
@@ -336,6 +336,16 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 #vc-side .kv b { font-variant-numeric: tabular-nums; font-weight: 600; }
 #vc-side input { padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
 #vc-side .del { color: var(--faint); font-size: 16px; padding: 0 4px; }
+#vd { position: fixed; inset: 0; z-index: 40; background: #0b0d10; color: #e8ebef; touch-action: none; user-select: none; -webkit-user-select: none; }
+#vd[hidden] { display: none; } #vd-view { position: absolute; inset: 0; width: 100%; height: 100%; }
+#vd-plan { position: absolute; top: 56px; right: 12px; width: min(34vw, 300px); height: min(34vw, 300px); background: rgba(12,15,19,.72); border: 1px solid #333a44; border-radius: 8px; }
+#vd .top { position: absolute; top: 0; left: 0; right: 0; display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: rgba(12,15,19,.72); flex-wrap: wrap; font-size: 13px; }
+#vd .top .st { flex: 1; min-width: 120px; } #vd .top label { display: flex; gap: 5px; align-items: center; }
+#vd .btn { background: #232a33; color: inherit; border-color: #3a434f; }
+#vd .pad { position: absolute; bottom: 18px; display: grid; gap: 8px; } #vd .pad button { width: 66px; height: 66px; font-size: 26px; border-radius: 14px; border: 1px solid #3a434f; background: rgba(35,42,51,.8); color: inherit; touch-action: none; }
+#vd .pad button.on { background: #2f6fd0; } #vd-turn { left: 18px; grid-template-columns: 1fr 1fr; } #vd-go { right: 18px; }
+@media (max-width: 760px) { #vd-plan { top: 96px; } }
+#vd-msg { position: absolute; top: 40%; left: 10%; right: 10%; text-align: center; font-size: 18px; pointer-events: none; text-shadow: 0 1px 4px #000; }
 #vc-log { border-top: 1px solid var(--line); height: 170px; overflow: auto; font-size: 12.5px; flex-shrink: 0; }
 #vc-log .hd { position: sticky; top: 0; background: var(--panel); padding: 5px 14px; color: var(--mute); display: flex; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); }
 #vc-log .r { display: grid; grid-template-columns: 78px 108px 1fr; gap: 8px; padding: 2px 14px; border-bottom: 1px solid var(--line); align-items: baseline; }
@@ -589,6 +599,15 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <div id="vc-body"><div id="vc-map"></div><div id="vc-side"></div></div>
     <div id="vc-log"></div>
   </div>
+</div>
+<div id="vd" hidden>
+  <canvas id="vd-view"></canvas><canvas id="vd-plan"></canvas><div id="vd-msg"></div>
+  <div class="top"><b>За рулём</b><span class="st" id="vd-st"></span>
+    <label title="Скорость по кнопкам">скорость <input type="range" id="vd-speed" min="20" max="100" value="60" style="width:90px"></label>
+    <label title="Лидар притормаживает перед препятствием и останавливает в 3 см. Порогов, ковров и низких вещей он не видит"><input type="checkbox" id="vd-guard" checked> не давать врезаться</label>
+    <button class="btn" id="vd-home">На базу и выйти</button><button class="btn" id="vd-close">Выйти</button></div>
+  <div class="pad" id="vd-turn"><button data-k="l" aria-label="влево">◀</button><button data-k="r" aria-label="вправо">▶</button></div>
+  <div class="pad" id="vd-go"><button data-k="f" aria-label="вперёд">▲</button><button data-k="b" aria-label="назад">▼</button></div>
 </div>
 <div id="wn" class="modal" hidden style="z-index:30">
   <div class="rs-box" style="width:min(720px,100%)">
@@ -2758,7 +2777,8 @@ function vcSide(statusOnly) {             // a poll redraws only the status: the
     ${st.error ? kv("ошибка", esc(st.error)) : ""}
     ${st.battery != null ? kv("батарея", st.battery + " %") : ""}
     ${d && d.default ? `<div class="help" style="margin:6px 0">Карты ещё нет: она появится после первой полной уборки.</div>` : ""}
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">${[["start", "Старт"], ["pause", "Пауза"], ["stop", "Стоп"], ["home", "Домой"], ["locate", "Где ты?"]].map(([a, t]) => `<button class="btn" data-act="${a}">${t}</button>`).join("")}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">${[["start", "Старт"], ["pause", "Пауза"], ["stop", "Стоп"], ["home", "Домой"], ["locate", "Где ты?"]].map(([a, t]) => `<button class="btn" data-act="${a}">${t}</button>`).join("")}
+      <button class="btn" onclick="vdOpen()" title="Поехать самому: вид из робота по плану дома и то, что видит его лидар">За руль</button></div>
     <h4 style="margin:12px 0 4px">Совмещение с планом</h4>
     ${kv("сейчас", VC.preview ? "новое, не сохранено" : al.guess ? "нет (карта посредине)" : using)}
     ${vcFitLine("взято", auto)}${d && d.last && d.last.at !== auto.at ? vcFitLine("последняя попытка", d.last) : ""}
@@ -2816,6 +2836,127 @@ async function vcZone() {
   } catch (e) { VC.zinfo = e.message; VC.zone = null; }
   vcPaint();
 }
+// ---- «За руль»: the robot by hand from its own place (app/core/vacdrive.py; user, 2026-12-29) ----
+// The plan's walls drawn from where it stands, its lidar's rays over them: the bright fence is what it sees now,
+// the dots - what it saw since the page was opened. The plan's world is y down: right of a heading (x, y) is (-y, x).
+const VD = { on: false, sid: null, keys: {}, seg: [], cam: null, to: null, pts: [], seen: new Map(), n: 0, st: {}, busy: false };
+const VDK = { ArrowUp: "f", KeyW: "f", ArrowDown: "b", KeyS: "b", ArrowLeft: "l", KeyA: "l", ArrowRight: "r", KeyD: "r" };
+function vdWalls(h) {                    // [x1, y1, x2, y2, height, kind]
+  const out = [], ring = (q, z, k) => q.forEach((p, i) => { const n = q[(i + 1) % q.length]; out.push([p[0], p[1], n[0], n[1], z, k]); });
+  (h.walls || []).forEach(w => { ring(w.o, h.height || 2.6, 0); (w.h || []).forEach(q => ring(q, h.height || 2.6, 0)); });
+  (h.windows || []).forEach(w => ring(w.o, .85, 1));
+  (h.builtins || []).forEach(b => ring(b.poly, 2.1, 2));
+  (h.doors || []).filter(d => d.closed).forEach(d => out.push([d.a[0], d.a[1], d.b[0], d.b[1], h.door || 2.05, 3]));
+  return out;
+}
+async function vdOpen() {
+  if (VD.on || VD.busy) return; VD.busy = true;
+  try {
+    const r = await api("/api/vacuum/drive", { op: "on" });
+    Object.assign(VD, { on: true, sid: r.sid, keys: {}, seg: vdWalls(VC.home), cam: null, to: null, pts: [], seen: new Map(), n: 0, st: {}, sent: 0, moving: false });
+    clearTimeout(VC.timer); $("#vd").hidden = false; document.activeElement && document.activeElement.blur();
+    vdEyes(); vdWheels(); requestAnimationFrame(vdFrame);
+  } catch (e) { toast(e.message); }
+  VD.busy = false;
+}
+function vdShut(msg) {
+  if (!VD.on) return; VD.on = false; VD.keys = {}; $("#vd").hidden = true; $("#vd").querySelectorAll(".on").forEach(b => b.classList.remove("on"));
+  if (msg) toast(msg); if (!$("#vc").hidden) setTimeout(vcPoll, 1500);
+}
+async function vdLeave(home) {
+  const sid = VD.sid; if (!VD.on) return; vdShut(home ? "Отправила на базу" : "");
+  try { await api("/api/vacuum/drive", { op: "off", sid, home }); } catch (e) { toast(e.message); }
+}
+async function vdCall(path, body) {      // -> the answer, or null when the driving is over
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 410) { vdShut(d.detail); return null; }
+  if (!r.ok) throw new Error(d.detail || r.status);
+  return d;
+}
+async function vdEyes() {                // the scans, one request after another: each waits for the next scan
+  const sid = VD.sid;
+  while (VD.on && VD.sid === sid) {
+    try {
+      const d = await vdCall(`/api/vacuum/drive?sid=${sid}&n=${VD.n}`); if (!d || !VD.on) return;
+      VD.st = d; VD.err = ""; VD.n = d.n; if (d.pose) { VD.to = d.pose; if (!VD.cam) VD.cam = d.pose.slice(); }
+      if (d.pts) { VD.pts = d.pts; for (const p of d.pts) VD.seen.set(Math.round(p[0] * 25) * 4096 + Math.round(p[1] * 25), p); if (VD.seen.size > 9000) for (const k of VD.seen.keys()) { VD.seen.delete(k); if (VD.seen.size < 8000) break; } }
+      if (d.age == null || d.age > 1.5) await new Promise(f => setTimeout(f, 150));
+    } catch (e) { VD.err = "нет связи"; await new Promise(f => setTimeout(f, 700)); }
+  }
+}
+async function vdWheels() {              // the held buttons, 7 times a second; a zero once when let go
+  const sid = VD.sid;
+  while (VD.on && VD.sid === sid) {
+    const k = VD.keys, sp = +$("#vd-speed").value / 100, v = ((k.f ? 1 : 0) - (k.b ? 1 : 0)) * sp, w = ((k.l ? 1 : 0) - (k.r ? 1 : 0)) * (v ? .6 : .9);
+    if (v || w || VD.moving) { VD.moving = !!(v || w); try { if (!await vdCall("/api/vacuum/drive", { op: "move", sid, v, w, guard: $("#vd-guard").checked })) return; } catch (e) { VD.err = "нет связи"; } }
+    await new Promise(f => setTimeout(f, 140));
+  }
+}
+function vdFrame(now) {
+  if (!VD.on) return; requestAnimationFrame(vdFrame); if (!$("#vd-view").clientHeight) return;
+  const dt = Math.min(.5, (now - (VD.last || now)) / 1000); VD.last = now;
+  if (VD.cam && VD.to) {                 // five poses a second: the eye glides after them
+    const c = VD.cam, t = VD.to, q = Math.hypot(t[0] - c[0], t[1] - c[1]) > .6 ? 1 : 1 - Math.exp(-dt * 7);
+    c[0] += (t[0] - c[0]) * q; c[1] += (t[1] - c[1]) * q; const a = Math.atan2(c[3], c[2]), b = Math.atan2(t[3], t[2]), d = Math.atan2(Math.sin(b - a), Math.cos(b - a)), n = a + d * q; c[2] = Math.cos(n); c[3] = Math.sin(n);
+  }
+  vdView(); vdPlan();
+  const st = VD.st, room = VD.cam ? vcInRoom(VD.cam[0], VD.cam[1]) : "";
+  $("#vd-st").textContent = VD.err || [room, st.ready ? "" : "просыпается", st.age > 1.5 ? "лидар молчит" : "", st.held ? "впереди препятствие, торможу" : ""].filter(Boolean).join(" · ");
+  $("#vd-msg").textContent = !VD.cam ? "Раскручивает лидар, секунд 5–10…" : !st.ready ? "Сейчас отпустит колёса…" : "";
+}
+function vdSize(c) { const r = devicePixelRatio > 1.5 ? 1.5 : 1, w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } return c.getContext("2d"); }
+const VDC = [[92, 104, 120], [96, 150, 196], [150, 118, 84], [128, 112, 96]];
+function vdView() {
+  const cv = $("#vd-view"), g = vdSize(cv), W = cv.width, H = cv.height, EYE = .32, hor = H * .46, F = W > H ? W * .62 : H * .55, c = VD.cam;
+  const sky = g.createLinearGradient(0, 0, 0, H); sky.addColorStop(0, "#1b2129"); sky.addColorStop(hor / H, "#2a323d"); sky.addColorStop(hor / H + .001, "#20252c"); sky.addColorStop(1, "#4a4036");
+  g.fillStyle = sky; g.fillRect(0, 0, W, H); if (!c) return;
+  const [x, y, hx, hy] = c, rx = -hy, ry = hx, step = W > 1200 ? 3 : 2;
+  for (let i = 0; i < W; i += step) {    // the plan, a ray a column
+    const k = (i + step / 2 - W / 2) / F, dx = hx + rx * k, dy = hy + ry * k; let hit = [];
+    for (const s of VD.seg) {
+      const ex = s[2] - s[0], ey = s[3] - s[1], det = ex * dy - ey * dx; if (Math.abs(det) < 1e-9) continue;
+      const ax = s[0] - x, ay = s[1] - y, t = (ex * ay - ey * ax) / det, u = (dx * ay - dy * ax) / det;
+      if (t > .02 && u >= 0 && u <= 1) hit.push([t, s, ex, ey]);
+    }
+    if (!hit.length) continue; hit.sort((a, b) => a[0] - b[0]);
+    const vis = []; let top = 0; for (const q of hit) { if (q[1][4] > top) { if (!vis.length || q[1][4] > EYE && (q[1][4] - EYE) / q[0] > (vis[vis.length - 1][1][4] - EYE) / vis[vis.length - 1][0]) vis.push(q); top = q[1][4]; } }
+    for (const [t, s, ex, ey] of vis.reverse()) {
+      const l = Math.max(.28, 1 - t / 9) * (.78 + .22 * Math.abs(ex) / (Math.hypot(ex, ey) || 1)), q = VDC[s[5]], y0 = hor - (s[4] - EYE) * F / t, y1 = hor + EYE * F / t;
+      g.fillStyle = `rgb(${q[0] * l | 0},${q[1] * l | 0},${q[2] * l | 0})`; g.fillRect(i, y0, step, y1 - y0);
+    }
+  }
+  const at = (p, z) => { const X = p[0] - x, Y = p[1] - y, d = X * hx + Y * hy; return d < .08 ? null : [W / 2 + (X * rx + Y * ry) * F / d, hor + (EYE - z) * F / d, d]; };
+  g.fillStyle = "rgba(255,190,90,.5)"; for (const p of VD.seen.values()) { const q = at(p, .02); if (q && q[2] < 7) { const r = Math.max(1, .012 * F / q[2]); g.fillRect(q[0] - r / 2, q[1] - r / 2, r, r); } }
+  for (let i = 0; i < VD.pts.length; i++) {        // what it sees now: a low fence through neighbouring rays
+    const a = VD.pts[i], b = VD.pts[(i + 1) % VD.pts.length], A0 = at(a, 0), A1 = at(a, .14); if (!A0) continue;
+    const col = A0[2] < .45 ? "255,86,60" : A0[2] < 1.2 ? "255,196,60" : "70,230,150";
+    if (Math.hypot(a[0] - b[0], a[1] - b[1]) < .16) { const B0 = at(b, 0), B1 = at(b, .14); if (B0) { g.fillStyle = `rgba(${col},.42)`; g.beginPath(); g.moveTo(A0[0], A0[1]); g.lineTo(A1[0], A1[1]); g.lineTo(B1[0], B1[1]); g.lineTo(B0[0], B0[1]); g.fill(); } }
+    g.fillStyle = `rgb(${col})`; const r = Math.max(2, .012 * F / A0[2]); g.fillRect(A1[0] - r / 2, A1[1], r, Math.max(2, A0[1] - A1[1]));
+  }
+  if (VD.st.held) { g.fillStyle = "rgba(255,70,50,.55)"; g.fillRect(0, H - 8, W, 8); }
+}
+function vdPlan() {                      // the plan round it, north as on the page
+  const cv = $("#vd-plan"), g = vdSize(cv), W = cv.width, c = VD.cam; g.clearRect(0, 0, W, W); if (!c) return;
+  const Z = W / 6.5, X = q => W / 2 + (q - c[0]) * Z, Y = q => W / 2 + (q - c[1]) * Z;
+  g.lineWidth = Math.max(1, W / 220); for (const s of VD.seg) { const q = VDC[s[5]]; g.strokeStyle = `rgb(${q[0] + 60},${q[1] + 60},${q[2] + 60})`; g.beginPath(); g.moveTo(X(s[0]), Y(s[1])); g.lineTo(X(s[2]), Y(s[3])); g.stroke(); }
+  g.fillStyle = "rgba(255,190,90,.55)"; for (const p of VD.seen.values()) g.fillRect(X(p[0]) - 1, Y(p[1]) - 1, 2, 2);
+  g.fillStyle = "#46e696"; for (const p of VD.pts) g.fillRect(X(p[0]) - 1.5, Y(p[1]) - 1.5, 3, 3);
+  g.strokeStyle = "#fff"; g.lineWidth = Math.max(1.5, W / 130); g.beginPath(); g.arc(W / 2, W / 2, .175 * Z, 0, 7); g.moveTo(W / 2, W / 2); g.lineTo(W / 2 + c[2] * .35 * Z, W / 2 + c[3] * .35 * Z); g.stroke();
+}
+function vdKey(k, on) { if (!VD.on) return; VD.keys[k] = on; const b = $(`#vd [data-k="${k}"]`); if (b) b.classList.toggle("on", on); }
+addEventListener("keydown", e => {
+  if (!VD.on) return; const k = VDK[e.code];
+  if (k) { e.preventDefault(); vdKey(k, true); } else if (e.code === "Space") { e.preventDefault(); "fblr".split("").forEach(q => vdKey(q, false)); }
+}, true);
+addEventListener("keyup", e => { const k = VDK[e.code]; if (VD.on && k) { e.preventDefault(); vdKey(k, false); } }, true);
+const vdHalt = () => "fblr".split("").forEach(q => vdKey(q, false));
+addEventListener("blur", vdHalt); document.addEventListener("visibilitychange", () => { if (document.hidden) vdHalt(); });
+$("#vd").querySelectorAll("[data-k]").forEach(b => {
+  b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); vdKey(b.dataset.k, true); };
+  b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => vdKey(b.dataset.k, false); b.oncontextmenu = e => e.preventDefault();
+});
+$("#vd-close").onclick = () => vdLeave(false); $("#vd-home").onclick = () => vdLeave(true);
 async function vcAct(action, where) {
   try { const r = await api("/api/vacuum/act", { action, where }); toast(r.reply || "ок"); setTimeout(vcPoll, 1500); } catch (e) { toast(e.message); }
 }
