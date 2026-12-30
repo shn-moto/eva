@@ -73,6 +73,7 @@ ONE_PRINT = tune("voices.one_print", 0.08)
 # 2026-12-03 are 0.64-0.85 like the family, the real strangers 0.43-0.52. It stays in the base and counts again with
 # its second phrase.
 GHOST = tune("voices.ghost", 0.65)
+KIN_MIN = tune("voices.kin_min", 0.6)     # kin(): this like a family voice
 CLUSTER_MAX_EMB = 10
 CLUSTER_MIN_SEC = tune("voices.cluster_min_sec", 1.2)       # short shouts are not clustered
 ENROLL_SECONDS = 60
@@ -275,6 +276,19 @@ class VoiceBase:
             return None, 0.0, 0.0
         _, second = self._best(emb, ((k, v) for k, v in voices.items() if k != name))
         return name, sim, sim - max(second, 0.0)
+
+    def kin(self, emb):
+        """Surely one of the family, though not told which: the family voices it may be, the nearest first; [] when a
+        stranger is as near. For a question whose answer is the same whoever of them asks (user, 2026-12-30: «где
+        папа» must work whichever of the sisters weighs more)."""
+        emb = _unit(emb)
+        with self.lock:
+            best = {k: self._best(emb, [(k, v)])[1] for k, v in self._voices().items() if v}
+        fam = sorted(((s, k) for k, s in best.items() if self.family(k)), reverse=True)
+        if not fam or fam[0][0] < KIN_MIN \
+                or fam[0][0] - max((s for k, s in best.items() if not self.family(k)), default=-1.0) < STRANGER_LEAD:
+            return []
+        return [k for s, k in fam if fam[0][0] - s < ID_MARGIN]
 
     def _near_other(self, emb, name):
         e = np.asarray(emb, dtype=np.float32)

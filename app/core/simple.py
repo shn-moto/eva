@@ -246,32 +246,45 @@ def run(intent, r, person, ask=False):
 
 
 def _where(r, person):
-    """Where a family member is by their Meshtastic board (core/mesh.py). Known family only, never a guessed voice:
-    it is where somebody is now."""
+    """Where a family member is by their Meshtastic board (core/mesh.py). Family only: it is where somebody is now.
+    Which of them asks matters only for «где я» and where their mothers differ: «где папа» from one of the sisters is
+    answered though the voice base cannot tell them apart (user, 2026-12-30)."""
     from core import mesh
     name = (r.get("query") or "").strip(" .,!?")
     me = name.lower() in ("", "я", "меня", "мы")
     if name.lower() == "" and not re.search(r"\b(я|мы|меня)\b", (r.get("_text") or "я").lower()):
         raise NotSimple("where is who?")
     said = name
-    name = mesh.meant(name, person)
-    if not person.known:
+    sure = person.known and not person.guessed
+    if not sure and person.kin and not me:
+        from core import identity
+        names = {mesh.meant(said, identity.from_voice(k, True)) for k in person.kin}
+        if len(names) > 1:                  # «мама» is another one for each of them
+            return "Не уверена, чей это голос. Скажи ещё раз чуть дольше.", None
+        log(f"where: surely family, one of {person.kin}")
+        name, sure, person = names.pop(), True, identity.GUEST      # not told who: a child's answer, no «ты»
+    else:
+        name = mesh.meant(name, person)
+    if not person.known and not sure and not person.kin:
         return "Не узнала голос: где кто из семьи, рассказываю только своим.", None
+    if me and not person.known:
+        return "Не уверена, чей это голос. Скажи ещё раз чуть дольше.", None
     hit = mesh.node_of(person=person) if me else mesh.node_of(name)
     label = hit[1] if hit else mesh.relative(person=person) if me else mesh.relative(name)
     if not label:
         raise NotSimple(f"«{name or person.name}» is not of the family")
-    if person.guessed:
+    if not sure:
         return "Не уверена, чей это голос. Скажи ещё раз чуть дольше.", None
+    alone = person.known and not person.guessed         # told who: «ты» when they ask about themselves
     if not hit:                                  # no board: at home or not, by the phone and the voice
-        out = mesh.tell_home(label, person, me=me or mesh.relative(person=person) == label)
+        out = mesh.tell_home(label, person, me=me or alone and mesh.relative(person=person) == label)
         if not out and name != said:             # «мама» without a phone or a voice here: Claude knows no more
             out = f"Где {label}, не знаю: ни её телефона в домашней сети, ни голоса у колонки за последнее время не было."
         if not out:
             raise NotSimple(f"no sign of «{label}»")                     # Claude has who_heard and the cameras
         return out, ("family_position", {"name": label}, out)
     secs = mesh.live_secs(r.get("_text"))
-    out, show = mesh.tell(*hit, person, me=me or mesh.node_of(person=person) == hit, secs=secs)
+    out, show = mesh.tell(*hit, person, me=me or alone and mesh.node_of(person=person) == hit, secs=secs)
     if show and person.channel != "voice":
         r["_show"] = show
     elif show:

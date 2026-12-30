@@ -3,6 +3,7 @@ answer, streamed, sentence by sentence to her voice. Interruptions (a stop or
 her name over her own voice), "знакомство" (learning a voice), the case of
 somebody else cutting in while she answers one person.
 """
+import dataclasses
 import json
 import os
 import queue
@@ -909,6 +910,10 @@ def on_phrase(item):
         far = (item.get("speaker") or {}).get("nearest")
         log(f"voice: {label} ({sim}" + (f", +{lead}" if lead is not None else "")
             + (f", nearest {far['label']} {far['sim']} +{far.get('lead', 0)} - no guess" if far and not known else "") + ")")
+    if person.guessed or not person.known:
+        kin = [k for k in (item.get("speaker") or {}).get("kin") or [] if k in VOICES.names()]
+        # a copy: the guest is one object for everybody
+        person = dataclasses.replace(person, kin=kin) if kin else person
     if item.get("call") and len(words) <= 2 and not CALL_ONLY.match(" ".join(words)):
         # the very piece the ear read as her name alone (called_by_ear), mangled here («его»): still the call,
         # never a request of two words to Claude
