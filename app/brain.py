@@ -73,7 +73,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 if u.path == "/vacuum/drive":
                     from core import vacdrive
-                    return self._json(*vacdrive.look(q.get("sid"), int(q.get("n") or 0)))
+                    return self._json(*vacdrive.look(q.get("sid"), int(q.get("n") or 0), grid=int(q["g"]) if q.get("g") else None))
                 if u.path == "/vacuum/maps":
                     from core import vacmapbak
                     return self._json(200, {"copies": vacmapbak.copies(), "restoring": vacmapbak.RESTORING[0]})

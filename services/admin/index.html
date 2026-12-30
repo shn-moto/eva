@@ -2866,8 +2866,8 @@ async function vcZone() {
 }
 // ---- «За руль»: the robot by hand from its own place (app/core/vacdrive.py; user, 2026-12-29) ----
 // The plan's walls drawn from where it stands, its lidar's rays over them: the bright fence is what it sees now,
-// the dots - what it saw since the page was opened. The plan's world is y down: right of a heading (x, y) is (-y, x).
-const VD = { on: false, sid: null, keys: {}, seg: [], cam: null, to: null, pts: [], seen: new Map(), n: 0, st: {}, busy: false };
+// the low posts - what its scans add up to (app/core/vacsee.py: seen again and again - sharper, looked through - gone). The plan's world is y down: right of a heading (x, y) is (-y, x).
+const VD = { on: false, sid: null, keys: {}, seg: [], cam: null, to: null, pts: [], cells: [], grid: -1, n: 0, st: {}, busy: false };
 const VDP = new Map();                    // finger -> the button under it
 const VDK = { ArrowUp: "f", KeyW: "f", ArrowDown: "b", KeyS: "b", ArrowLeft: "l", KeyA: "l", ArrowRight: "r", KeyD: "r" };
 function vdWalls(h) {                    // [x1, y1, x2, y2, height, kind]
@@ -2901,7 +2901,7 @@ async function vdOpen(watch) {
   try {
     const r = await api("/api/vacuum/drive", { op: watch ? "watch" : "on" });
     $("#vd").classList.toggle("watch", !!watch); $("#vd-title").textContent = watch ? "Вид из робота" : "За рулём";
-    Object.assign(VD, { on: true, watch: !!watch, sid: r.sid, keys: {}, seg: vdWalls(VC.home), cam: null, to: null, pts: [], seen: new Map(), n: 0, st: {}, sent: 0, moving: false });
+    Object.assign(VD, { on: true, watch: !!watch, sid: r.sid, keys: {}, seg: vdWalls(VC.home), cam: null, to: null, pts: [], cells: [], grid: -1, n: 0, st: {}, sent: 0, moving: false });
     clearTimeout(VC.timer); $("#vd").hidden = false; $("#vd").classList.remove("start"); VD.speed = 0; vdLay(); if (!VDG && vdPhone()) vdFull(); document.activeElement && document.activeElement.blur();
     vdEyes(); if (!watch) vdWheels(); requestAnimationFrame(vdFrame);
   } catch (e) { vdSay(e.message); }
@@ -2927,9 +2927,10 @@ async function vdEyes() {                // the scans, one request after another
   const sid = VD.sid;
   while (VD.on && VD.sid === sid) {
     try {
-      const d = await vdCall(`/api/vacuum/drive?sid=${sid}&n=${VD.n}`); if (!d || !VD.on) return;
+      const d = await vdCall(`/api/vacuum/drive?sid=${sid}&n=${VD.n}&g=${VD.grid}`); if (!d || !VD.on) return;
       VD.st = d; VD.err = ""; VD.n = d.n; if (d.pose) { const o = VD.to, t = performance.now(); if (o && t > VD.toAt) VD.speed = VD.speed * .6 + .4 * Math.min(1, Math.hypot(d.pose[0] - o[0], d.pose[1] - o[1]) / (t - VD.toAt) * 1000); VD.toAt = t; VD.to = d.pose; if (!VD.cam) VD.cam = d.pose.slice(); }
-      if (d.pts) { VD.pts = d.pts; for (const p of d.pts) VD.seen.set(Math.round(p[0] * 25) * 4096 + Math.round(p[1] * 25), p); if (VD.seen.size > 9000) for (const k of VD.seen.keys()) { VD.seen.delete(k); if (VD.seen.size < 8000) break; } }
+      if (d.pts) VD.pts = d.pts;
+      if (d.cells) { VD.cells = d.cells; VD.grid = d.grid; }
       if (d.age == null || d.age > 1.5) await new Promise(f => setTimeout(f, 150));
     } catch (e) { VD.err = "нет связи"; await new Promise(f => setTimeout(f, 700)); }
   }
@@ -2977,7 +2978,9 @@ function vdView() {
     }
   }
   const at = (p, z) => { const X = p[0] - x, Y = p[1] - y, d = X * hx + Y * hy; return d < .08 ? null : [W / 2 + (X * rx + Y * ry) * F / d, hor + (EYE - z) * F / d, d]; };
-  g.fillStyle = "rgba(255,190,90,.5)"; for (const p of VD.seen.values()) { const q = at(p, .02); if (q && q[2] < 7) { const r = Math.max(1, .012 * F / q[2]); g.fillRect(q[0] - r / 2, q[1] - r / 2, r, r); } }
+  const post = []; for (let i = 0, C = VD.cells; i < C.length; i += 3) { const X = C[i] / 100 - x, Y = C[i + 1] / 100 - y, d = X * hx + Y * hy; if (d > .12 && d < 8) { const u = W / 2 + (X * rx + Y * ry) * F / d; if (u > -40 && u < W + 40) post.push([d, u, C[i + 2]]); } }
+  post.sort((a, b) => b[0] - a[0]);
+  for (const [d, u, s] of post) { const l = Math.max(.35, 1 - d / 9), w = Math.max(1.5, .034 * F / d), y0 = hor + (EYE - .22) * F / d; g.fillStyle = `rgba(${255 * l | 0},${178 * l | 0},${84 * l | 0},${.25 + s * .07})`; g.fillRect(u - w / 2, y0, w, Math.max(1.5, .22 * F / d)); }
   for (let i = 0; i < VD.pts.length; i++) {        // what it sees now: a low fence through neighbouring rays
     const a = VD.pts[i], b = VD.pts[(i + 1) % VD.pts.length], A0 = at(a, 0), A1 = at(a, .14); if (!A0) continue;
     const col = A0[2] < .45 ? "255,86,60" : A0[2] < 1.2 ? "255,196,60" : "70,230,150";
@@ -2990,7 +2993,7 @@ function vdPlan() {                      // the plan round it, north as on the p
   const cv = $("#vd-plan"), g = vdSize(cv), W = cv.width, c = VD.cam; g.clearRect(0, 0, W, W); if (!c) return;
   const Z = W / 6.5, X = q => W / 2 + (q - c[0]) * Z, Y = q => W / 2 + (q - c[1]) * Z;
   g.lineWidth = Math.max(1, W / 220); for (const s of VD.seg) { const q = VDC[s[5]]; g.strokeStyle = `rgb(${q[0] + 60},${q[1] + 60},${q[2] + 60})`; g.beginPath(); g.moveTo(X(s[0]), Y(s[1])); g.lineTo(X(s[2]), Y(s[3])); g.stroke(); }
-  g.fillStyle = "rgba(255,190,90,.55)"; for (const p of VD.seen.values()) g.fillRect(X(p[0]) - 1, Y(p[1]) - 1, 2, 2);
+  const m = Math.max(1.5, .03 * Z); for (let i = 0, C = VD.cells; i < C.length; i += 3) { g.fillStyle = `rgba(255,190,90,${.2 + C[i + 2] * .08})`; g.fillRect(X(C[i] / 100) - m / 2, Y(C[i + 1] / 100) - m / 2, m, m); }
   g.fillStyle = "#46e696"; for (const p of VD.pts) g.fillRect(X(p[0]) - 1.5, Y(p[1]) - 1.5, 3, 3);
   g.strokeStyle = "#fff"; g.lineWidth = Math.max(1.5, W / 130); g.beginPath(); g.arc(W / 2, W / 2, .175 * Z, 0, 7); g.moveTo(W / 2, W / 2); g.lineTo(W / 2 + c[2] * .35 * Z, W / 2 + c[3] * .35 * Z); g.stroke();
 }

@@ -21,7 +21,9 @@ import subprocess
 import threading
 import time
 
-from core import vacmap, vacvoice
+import numpy as np
+
+from core import vacmap, vacsee, vacvoice
 from core.util import log
 
 BODY = 0.175            # m, its radius
@@ -48,7 +50,7 @@ def _vac():
 def _fresh(al):
     return {"sid": secrets.token_hex(6), "on": True, "al": al, "t0": time.time(), "seen": time.time(), "cmd": (0.0, 0.0),
             "cmd_at": 0.0, "guard": True, "poses": [], "scan": None, "scan_at": 0.0, "n": 0, "ready": False,
-            "held": False, "proc": None, "why": ""}
+            "held": False, "proc": None, "why": "", "wait": [], "pts": None, "pose": None}
 
 
 # ---- what it sees ----
@@ -59,6 +61,7 @@ def feed(s, ln):
     try:
         if len(f) == 5 and f[1] == "estimate":
             s["poses"] = s["poses"][-15:] + [(float(f[0]), float(f[2]), float(f[3]), float(f[4]))]
+            _settle(s)
         elif len(f) == 6 and f[1] == "relocate_result":
             s["poses"] = [(float(f[0]), float(f[3]), float(f[4]), float(f[5]))]
         elif len(f) == 2 and f[1] == "unlock":
@@ -67,12 +70,34 @@ def feed(s, ln):
             v = [float(q) for q in f[10:]]
             pts = [(LDS_X + v[i] * math.cos(v[i + 1]), v[i] * math.sin(v[i + 1]))
                    for i in range(0, len(v), 3) if 0.13 < v[i] < 5.9 and v[i + 2] != 32768]
-            with _new:
-                s["scan"], s["scan_at"], s["stamp"] = pts, time.time(), float(f[0])
-                s["n"] += 1
-                _new.notify_all()
+            s["scan"], s["scan_at"] = pts, time.time()      # the guard's: at once
+            s["wait"] = s["wait"][-7:] + [(float(f[0]), pts, time.time())]
+            _settle(s)
     except ValueError:                              # two logs in one stream: now and then a torn line
         pass
+
+
+def _settle(s):
+    """The scans whose pose is known now -> onto the grid and to the page. A scan comes ~0.1 s before the pose of its
+    moment; laid at the pose before it, it was 11 degrees off in a turn, 16 at most - the picture a mess (the user's drive
+    of 2026-12-29, measured 12-30). No pose for 0.7 s (it stands): shown at the last one, not put into the grid."""
+    while s["wait"] and s["poses"]:
+        t, pts, came = s["wait"][0]
+        known = s["poses"][-1][0] >= t >= s["poses"][0][0]
+        if not known and time.time() - came < 0.7 and t > s["poses"][-1][0]:
+            return
+        s["wait"].pop(0)
+        p = pose_at(s["poses"], t)
+        if known:
+            q = vacsee.SEEN.add(p, pts)
+        else:
+            q = p
+        c, si = math.cos(q[2]), math.sin(q[2])
+        plan = to_plan(s["al"], [(q[0] + x * c - y * si, q[1] + x * si + y * c) for x, y in pts])
+        with _new:
+            s["pts"], s["pose"] = [[round(x, 3), round(y, 3)] for x, y in plan], q
+            s["n"] += 1
+            _new.notify_all()
 
 
 def _read(s):
@@ -206,6 +231,7 @@ def watch():
         if not cmd:
             return None, "Нет доступа к логам робота, лидар не увидеть."
         s = _w = _fresh(al)
+        vacsee.SEEN.start()
         s["ready"] = True
         s["proc"] = _popen(cmd)
 
@@ -256,6 +282,7 @@ def start():
         vacrescue.cancel()
         s = _fresh(al)
         s["proc"] = _popen(cmd)
+        vacsee.SEEN.start()
         s["t0"] = time.time() + 0.01                # after cancel()'s own mark
         vacslip._st["busy"] = True                  # a deploy waits, no way out of a slip starts
         _s = s
@@ -287,21 +314,29 @@ def command(req):
     return 400, {"detail": "не понимаю"}
 
 
-def look(sid, n, wait=1.0):
-    """GET /vacuum/drive: the scan after the n-th, waited for up to `wait` s -> (http code, answer)."""
+def look(sid, n, wait=1.0, grid=None):
+    """GET /vacuum/drive: the scan after the n-th, waited for up to `wait` s -> (http code, answer). `grid`: the version
+    of the put-together picture the page has; a second newer - the whole of it, [x cm, y cm, sure 3-10, ...] on the plan."""
     s = _by(sid)
     if not s:
         return 410, {"detail": "Управление закончилось."}
     s["seen"] = time.time()
     with _new:
         _new.wait_for(lambda: s["n"] > n or not s["on"], timeout=wait)
-        scan, stamp, k = s["scan"], s.get("stamp"), s["n"]
+        pts, pose, k = s["pts"], s["pose"], s["n"]
     if not s["on"]:
         return 410, {"detail": s["why"] or "Управление закончилось."}
-    out = {"n": k, "ready": s["ready"] and bool(s["poses"]), "held": s["held"], "age": round(time.time() - s["scan_at"], 2) if scan else None,
-           "pose": _place(s["al"], s["poses"][-1][1:]) if s["poses"] else None, "pts": None}
-    p = pose_at(s["poses"], stamp) if scan and k > n else None
-    if p:
-        c, si = math.cos(p[2]), math.sin(p[2])
-        out["pts"] = [[round(x, 3), round(y, 3)] for x, y in to_plan(s["al"], [(p[0] + x * c - y * si, p[1] + x * si + y * c) for x, y in scan])]
+    if not pose and s["poses"]:
+        pose = s["poses"][-1][1:]
+    out = {"n": k, "ready": s["ready"] and bool(s["poses"]), "held": s["held"], "age": round(time.time() - s["scan_at"], 2) if s["scan"] else None,
+           "pose": _place(s["al"], pose) if pose else None, "pts": pts if k > n else None}
+    seen = vacsee.SEEN
+    if grid is not None and not 0 <= seen.n - grid < 5:
+        out["grid"] = seen.n
+        xy, sure = seen.cells()
+        if len(xy):
+            cm = np.rint(np.asarray(to_plan(s["al"], xy.tolist())) * 100).astype(int)
+            out["cells"] = np.c_[cm, np.rint(sure * 10).astype(int)].ravel().tolist()
+        else:
+            out["cells"] = []
     return 200, out
