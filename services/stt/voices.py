@@ -63,6 +63,11 @@ CLUSTER_MATCH = tune("voices.cluster_match", 0.62)
 # as the voice itself: «Неизвестный 200», a phrase of 2026-12-03, took 66 family phrases in 5 days, 423 were lost in all,
 # Иван 0.71 vs a stranger 0.63 was «too close» (2026-12-15). On the 183 corrected clips: family named 57 -> 69, none wrong.
 STRANGER_LEAD = tune("voices.stranger_lead", 0.05)
+# a stranger known by ONE phrase counts this much less against everybody: 15 family-like phrases marked «-» in one
+# evening (2026-12-03) stood in the way of 6244 of the 10885 phrases not recognised in a week, a new enrollment did not
+# help (a child 0.77, such a stranger 0.73 - «не узнала голос», 2026-12-30). On the 238 corrected clips 0.08: family
+# lost 68 -> 48, strangers taken for family 1 -> 5 of 25; with these strangers dropped altogether 9 of 25.
+ONE_PRINT = tune("voices.one_print", 0.08)
 CLUSTER_MAX_EMB = 10
 CLUSTER_MIN_SEC = tune("voices.cluster_min_sec", 1.2)       # short shouts are not clustered
 ENROLL_SECONDS = 60
@@ -213,12 +218,17 @@ class VoiceBase:
         """Every print of a person: the honest ones and the learnt ones."""
         return {k: list(v) + [e for _, e in self.auto.get(k, [])] for k, v in self.profiles.items()}
 
-    @staticmethod
-    def _best(emb, groups):
+    def _less(self, name):
+        """What is taken off a voice's likeness: a stranger with one print only (ONE_PRINT)."""
+        one = is_stranger(name) and len(self.profiles.get(name, ())) + len(self.auto.get(name, ())) == 1
+        return ONE_PRINT if one else 0.0
+
+    def _best(self, emb, groups, raw=False):
         best, sim = None, -1.0
         for name, embs in groups:
+            less = 0.0 if raw else self._less(name)
             for p in embs:
-                s = float(np.dot(emb, np.asarray(p, dtype=np.float32)))
+                s = float(np.dot(emb, np.asarray(p, dtype=np.float32))) - less
                 if s > sim:
                     best, sim = name, s
         return best, sim
@@ -229,7 +239,8 @@ class VoiceBase:
         emb = _unit(emb)
         with self.lock:
             voices = self._voices()
-        best = sorted(((self._best(emb, [(k, v)])[1], k) for k, v in voices.items() if v), reverse=True)
+        # raw: the adults' switch costs money, there a one-phrase stranger counts in full
+        best = sorted(((self._best(emb, [(k, v)], raw=True)[1], k) for k, v in voices.items() if v), reverse=True)
         return [[k, round(s, 3)] for s, k in best[:top]]
 
     def nearest(self, emb):
@@ -246,8 +257,8 @@ class VoiceBase:
 
     def _near_other(self, emb, name):
         e = np.asarray(emb, dtype=np.float32)
-        return max((float(e @ np.asarray(p, dtype=np.float32)) for k, v in self.profiles.items() if k != name
-                    for p in v), default=0.0)
+        return max((float(e @ np.asarray(p, dtype=np.float32)) - self._less(k) for k, v in self.profiles.items()
+                    if k != name for p in v), default=0.0)
 
     def self_sim(self, emb):
         e = _unit(emb)
@@ -413,7 +424,7 @@ class VoiceBase:
             if skip_same:
                 Sm[Sm >= skip_same] = -1.0
             for k in range(len(names)):
-                B[i:i + chunk, k] = Sm[:, lab == k].max(1)
+                B[i:i + chunk, k] = Sm[:, lab == k].max(1) - self._less(names[k])
         return names, B
 
     def identify_many(self, embs, durs, skip_same=None):
