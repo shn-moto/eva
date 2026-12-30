@@ -68,6 +68,11 @@ STRANGER_LEAD = tune("voices.stranger_lead", 0.05)
 # help (a child 0.77, such a stranger 0.73 - «не узнала голос», 2026-12-30). On the 238 corrected clips 0.08: family
 # lost 68 -> 48, strangers taken for family 1 -> 5 of 25; with these strangers dropped altogether 9 of 25.
 ONE_PRINT = tune("voices.one_print", 0.08)
+# ... and one this like the family is no rival at all: most likely it is that very person, badly heard and marked «-»
+# (the user, 2026-12-30: another known voice ahead is a fair check, an unknown one is not). The one-phrase strangers of
+# 2026-12-03 are 0.64-0.85 like the family, the real strangers 0.43-0.52. It stays in the base and counts again with
+# its second phrase.
+GHOST = tune("voices.ghost", 0.65)
 CLUSTER_MAX_EMB = 10
 CLUSTER_MIN_SEC = tune("voices.cluster_min_sec", 1.2)       # short shouts are not clustered
 ENROLL_SECONDS = 60
@@ -103,6 +108,7 @@ class VoiceBase:
         self.auto = {}                # name -> [(id, emb)]: learnt from recognised phrases, newest last
         self.clusters = {}            # "гость-N" -> {"embs", "count", "first", "last"}
         self.self_ = []               # her own voice
+        self._ghost, self._ghost_key = set(), None
         self.people = {}              # name -> {"aliases": set, "family": bool}
         self.enroll = {"name": None, "embs": [], "until": 0.0}
         self.next_guest = 0
@@ -214,14 +220,29 @@ class VoiceBase:
         return not is_stranger(prof)
 
     # --- matching ---
-    def _voices(self):
-        """Every print of a person: the honest ones and the learnt ones."""
-        return {k: list(v) + [e for _, e in self.auto.get(k, [])] for k, v in self.profiles.items()}
+    def _one_phrase(self, name):
+        return is_stranger(name) and len(self.profiles.get(name, ())) + len(self.auto.get(name, ())) == 1
+
+    def _ghosts(self):
+        """The one-phrase strangers so like a family voice that they are most likely that person (GHOST)."""
+        key = tuple((k, len(v), len(self.auto.get(k, ()))) for k, v in self.profiles.items())
+        if self._ghost_key != key:
+            one = [k for k in self.profiles if self._one_phrase(k)]
+            fam = [p for k, v in self.profiles.items() if self.family(k) for p in v]
+            F = np.asarray(fam, dtype=np.float32)
+            self._ghost = {k for k in one if fam and self.profiles[k]
+                           and float((F @ np.asarray(self.profiles[k][0], dtype=np.float32)).max()) >= GHOST}
+            self._ghost_key = key
+        return self._ghost
+
+    def _voices(self, ghosts=False):
+        """Every print of a person: the honest ones and the learnt ones; `ghosts` - with _ghosts() too."""
+        out = () if ghosts else self._ghosts()
+        return {k: list(v) + [e for _, e in self.auto.get(k, [])] for k, v in self.profiles.items() if k not in out}
 
     def _less(self, name):
         """What is taken off a voice's likeness: a stranger with one print only (ONE_PRINT)."""
-        one = is_stranger(name) and len(self.profiles.get(name, ())) + len(self.auto.get(name, ())) == 1
-        return ONE_PRINT if one else 0.0
+        return ONE_PRINT if self._one_phrase(name) else 0.0
 
     def _best(self, emb, groups, raw=False):
         best, sim = None, -1.0
@@ -238,7 +259,7 @@ class VoiceBase:
         question «is it surely an adult», where which of the two adults it is does not matter."""
         emb = _unit(emb)
         with self.lock:
-            voices = self._voices()
+            voices = self._voices(ghosts=True)
         # raw: the adults' switch costs money, there a one-phrase stranger counts in full
         best = sorted(((self._best(emb, [(k, v)], raw=True)[1], k) for k, v in voices.items() if v), reverse=True)
         return [[k, round(s, 3)] for s, k in best[:top]]
@@ -258,7 +279,7 @@ class VoiceBase:
     def _near_other(self, emb, name):
         e = np.asarray(emb, dtype=np.float32)
         return max((float(e @ np.asarray(p, dtype=np.float32)) - self._less(k) for k, v in self.profiles.items()
-                    if k != name for p in v), default=0.0)
+                    if k != name and k not in self._ghosts() for p in v), default=0.0)
 
     def self_sim(self, emb):
         e = _unit(emb)
@@ -489,7 +510,7 @@ class VoiceBase:
             if not own:
                 return None, 0.0
             mine = self._best(e, ((k, v) for k, v in self.profiles.items() if k in own))
-            other = self._best(e, ((k, v) for k, v in self.profiles.items() if k not in own))[1]
+            other = self._best(e, ((k, v) for k, v in self.profiles.items() if k not in own and k not in self._ghosts()))[1]
         ok = mine[1] >= CLAIM_MIN and mine[1] - other >= lead
         return (mine[0] if ok else None), round(mine[1], 3)
 
