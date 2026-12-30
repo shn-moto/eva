@@ -43,6 +43,7 @@ section { min-height: 0; display: flex; flex-direction: column; border-right: 1p
 section:last-child { border-right: 0; }
 .bar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line);
        background: var(--panel); min-height: 42px; flex-wrap: wrap; }
+.bar[hidden] { display: none; }
 .bar .title { font-weight: 600; }
 .bar .sub { color: var(--mute); font-size: 12px; }
 .scroll { overflow-y: auto; flex: 1; min-height: 0; }
@@ -733,6 +734,7 @@ body.game > :not(#vd):not(script) { display: none; }
       <label class="tog" title="звуки, которые ухо сочло не голосом (птицы, музыка, посуда…)"><input type="checkbox" id="onlynoise"> только шум</label>
       <label class="tog"><input type="checkbox" id="onlykeep"> только оставленные</label>
     </div>
+    <div class="bar" id="bulk" hidden></div>
     <div class="scroll" id="rows"></div>
   </section>
   <section>
@@ -758,7 +760,7 @@ body.game > :not(#vd):not(script) { display: none; }
 const $ = s => document.querySelector(s);
 const WD = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 const MONTHS = ["январь","февраль","март","апрель","май","июнь","июль","август","сентябрь","октябрь","ноябрь","декабрь"];
-const S = { day: null, rows: [], sel: -1, search: "", units: new Set(), allUnits: [], logMode: "around", playing: null };
+const S = { day: null, rows: [], groups: [], sel: -1, search: "", units: new Set(), allUnits: [], logMode: "around", playing: null };
 const store = { get(k, d) { try { const v = localStorage.getItem("eva-admin-" + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
                 set(k, v) { try { localStorage.setItem("eva-admin-" + k, JSON.stringify(v)); } catch {} } };
 
@@ -778,7 +780,12 @@ const colors = {};
 function who(r) {
   if (r.role === "assistant") return "Ева";
   // a heard clip shows whose voice it is (a stranger's group: «Неизвестный N»), if known
-  if (r.role === "heard") return r.speaker || "услышано";
+  // an unknown one: whose voice it is like (its group's, or its own), said as a guess (user, 2026-12-30)
+  if (r.role === "heard") {
+    if (r.speaker && !isUnknown(r.speaker)) return r.speaker;
+    const g = groupOf(r), like = g && g.names.length ? g.names.join(" / ") : r.near;
+    return like ? like + "?" : r.speaker || "не узнан";
+  }
   return r.speaker || "?";
 }
 // speakers: a fixed palette of well-told-apart colours, given out by how often
@@ -811,27 +818,38 @@ const isService = s => /\((эхо|подавлено)\)$/.test(s || "") || /^в�
 // -> the family member, UNK, or null: not a person (her own replies, noise, service labels) -
 // shown with no people filter, hidden by any
 const personKey = r => r.role === "assistant" || isNoise(r) || isService(r.speaker) ? null
-  : isUnknown(r.speaker) ? UNK : r.speaker;
+  : isUnknown(r.speaker) ? (groupOf(r) ? GRP + r.g : UNK) : r.speaker;
+// the unknown ones by voice: the hub's groups of this day (/api/heard/groups); the rest stays UNK
+const GRP = "\u0001g", isGrp = k => k.startsWith(GRP), isUnkKey = k => k === UNK || isGrp(k);
+const groupOf = r => r.g && S.groups ? S.groups.find(g => g.id === r.g) : null;
+const grpLabel = g => g.sure ? `${g.names[0]} — теперь узнаётся`
+  : `голос ${S.groups.filter(x => !x.sure).indexOf(g) + 1}: ${g.names.length ? "похоже, " + g.names.join(" или ") : "чужой / телевизор"}`;
+// «всё услышанное» off: the heard ones hide, except a numbered stranger and those picked in the people list
+const heardShown = r => r.role !== "heard" || $("#heard").checked || $("#onlynoise").checked
+  || (F.people ? F.people.has(personKey(r)) : /\d/.test(r.speaker || "") && isUnknown(r.speaker));
 const emoKey = r => (r.sound && r.sound.emo) || NOEMO;
-function fSave() { store.set("f-people", F.people && [...F.people]); store.set("f-emo", F.emo && [...F.emo]); }
+// a group lives for its day: only «unknown» as a whole is remembered
+function fSave() { const p = F.people && [...F.people].filter(k => !isGrp(k)); store.set("f-people", p && p.length ? p : null); store.set("f-emo", F.emo && [...F.emo]); }
 // one dropdown: items [{k, label, n, sw}]; quick links [{label, set}] - set is the new selection (null = all)
-function ddDraw(el, title, items, sel, quick, onSet) {
+// dflt: what no filter shows, when that is not everything
+function ddDraw(el, title, items, sel, quick, onSet, dflt) {
+  const all = dflt || new Set(items.map(x => x.k)), on = k => (sel || all).has(k);
   const open = !el.querySelector(".menu")?.hidden && !!el.querySelector(".menu");
   const active = sel && items.some(x => !sel.has(x.k));
   const shown = !sel ? "все" : items.filter(x => sel.has(x.k)).map(x => x.label);
   const txt = !sel ? "все" : !shown.length ? "никто" : shown.length <= 2 ? shown.join(", ") : `${shown.length} из ${items.length}`;
   el.innerHTML = `<button class="btn${active ? " act" : ""}">${title}: ${esc(txt)} ▾</button><div class="menu"${open ? "" : " hidden"}>
     <div class="q">${quick.map((q, i) => `<a data-q="${i}">${q.label}</a>`).join("")}</div>
-    ${items.map(x => `<label><input type="checkbox" data-k="${esc(x.k)}"${!sel || sel.has(x.k) ? " checked" : ""}>
+    ${items.map(x => `<label><input type="checkbox" data-k="${esc(x.k)}"${on(x.k) ? " checked" : ""}>
       ${x.sw ? `<span class="sw" style="background:${x.sw}"></span>` : ""}${esc(x.label)}<i>${x.n}</i></label>`).join("")}</div>`;
   el.querySelector("button").onclick = e => { e.stopPropagation(); document.querySelectorAll(".dd .menu").forEach(m => { if (!el.contains(m)) m.hidden = true; });
                                               const m = el.querySelector(".menu"); m.hidden = !m.hidden; };
   el.querySelector(".menu").onclick = e => e.stopPropagation();
   el.querySelectorAll("[data-q]").forEach(a => a.onclick = () => onSet(quick[+a.dataset.q].set()));
   el.querySelectorAll("input[data-k]").forEach(c => c.onchange = () => {
-    const s = new Set(sel || items.map(x => x.k));
+    const s = new Set(sel || all);
     if (c.checked) s.add(c.dataset.k); else s.delete(c.dataset.k);
-    onSet(items.every(x => s.has(x.k)) ? null : s);       // all ticked = no filter (new people pass too)
+    onSet(items.every(x => s.has(x.k) === all.has(x.k)) ? null : s);       // all ticked = no filter (new people pass too)
   });
 }
 function filtersUi(rows) {
@@ -839,17 +857,20 @@ function filtersUi(rows) {
   const pc = cnt(personKey), ec = cnt(emoKey);
   // the people of these rows, plus those picked earlier (a pick is not lost on a day without them); the family's order
   // only the family and «unknown» (old picks of Ева / noise from an earlier version are dropped)
-  const keys = new Set([...Object.keys(pc), ...(F.people || [])].filter(k => k !== "null" && k !== "Ева" && !/^шум(\s|$)/.test(k) && !isService(k)));
-  const order = k => k === UNK ? 1e6 : SPEAKERS.includes(k) ? SPEAKERS.indexOf(k) : 1e5;
+  const keys = new Set([...Object.keys(pc), ...(F.people || [])].filter(k => k !== "null" && k !== "Ева" && !/^шум(\s|$)/.test(k) && !isService(k) && (!isGrp(k) || pc[k])));
+  const gi = k => S.groups.findIndex(g => GRP + g.id === k);
+  const order = k => k === UNK ? 1e7 : isGrp(k) ? 1e6 + gi(k) : SPEAKERS.includes(k) ? SPEAKERS.indexOf(k) : 1e5;
   const people = [...keys].sort((a, b) => order(a) - order(b) || a.localeCompare(b))
-    .map(k => ({ k, label: k === UNK ? "неизвестные" : k, n: pc[k] || 0, sw: k === UNK ? "var(--mute)" : color(k) }));
+    .map(k => ({ k, label: k === UNK ? (S.groups.length ? "остальные неизвестные" : "неизвестные") : isGrp(k) ? grpLabel(S.groups[gi(k)]) : k,
+                 n: pc[k] || 0, sw: isUnkKey(k) ? "var(--mute)" : color(k) }));
+  const unk = people.map(x => x.k).filter(isUnkKey);
   $("#f-people").style.opacity = $("#onlynoise").checked ? .4 : "";     // «только шум»: no people in it
   const setP = s => { F.people = s; fSave(); render(); };
   ddDraw($("#f-people"), "Люди", people, F.people, [
     { label: "все", set: () => null },
-    { label: "только неизвестные", set: () => new Set([UNK]) },
-    { label: "только семья", set: () => new Set(people.map(x => x.k).filter(k => k !== UNK)) },
-  ], setP);
+    { label: "только неизвестные", set: () => new Set([UNK, ...unk]) },
+    { label: "только семья", set: () => new Set(people.map(x => x.k).filter(k => !isUnkKey(k))) },
+  ], setP, $("#heard").checked || $("#onlynoise").checked ? null : new Set(people.map(x => x.k).filter(k => !isUnkKey(k))));
   const emos = ["angry", "sad", "positive", "neutral", NOEMO]
     .map(k => ({ k, label: EMO_RU[k], n: ec[k] || 0, sw: EMO_RGB[k] ? `rgb(${EMO_RGB[k]})` : "var(--line)" }));
   const setE = s => { F.emo = s; fSave(); render(); };
@@ -885,27 +906,72 @@ async function openDay(d, keepSel, keepQuery) {
   const dt = new Date(d + "T12:00");
   $("#dtitle").textContent = dt.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" });
   // newest at the top (the user's wish, 2026-11-24)
-  // the noise clips are among the heard ones: «только шум» loads them without «всё услышанное»
-  S.rows = (await api(`/api/day?d=${d}&heard=${$("#heard").checked || $("#onlynoise").checked ? 1 : 0}`)).reverse();
+  // always with the heard ones: what of them shows is decided here (heardShown)
+  const rows = (await api(`/api/day?d=${d}&heard=1`)).reverse();
+  if (S.day !== d || S.search) return;                    // another day was opened meanwhile
+  S.rows = rows; S.groups = [];
+  if (F.people) F.people = new Set([...F.people].filter(k => !isGrp(k)));
+  if (F.people && !F.people.size) F.people = null;
   render(keepSel);
+  loadGroups(d);
   loadUnits();
   radar();
+}
+async function loadGroups(d) {
+  const unk = S.rows.filter(r => r.role === "heard" && r.audio && !r.corrected && personKey(r) === UNK);
+  if (!unk.length) return;
+  let res;
+  try { res = await api("/api/heard/groups", { audio: unk.map(r => r.audio) }); }
+  catch (e) { toast("Группы голосов не собрались: " + e.message); return; }
+  if (S.day !== d || S.search) return;
+  S.groups = res.groups;
+  for (const r of unk) { const x = res.items[r.audio]; if (x) { r.g = x.g; r.near = x.near; } }
+  if (F.people && F.people.has(UNK)) for (const g of S.groups) F.people.add(GRP + g.id);
+  if (document.querySelector("#rows .editor")) filtersUi(S.rows);       // a correction being typed is not wiped
+  else rerender(cur());
+}
+// the shown unknown ones all at once: named after listening, or dropped
+function bulkBar(rows) {
+  const box = $("#bulk"), list = rows.filter(r => r.role === "heard" && !r.keep && isUnkKey(personKey(r) || ""));
+  const on = F.people && [...F.people].every(isUnkKey) && !$("#onlynoise").checked && list.length > 1;
+  box.hidden = !on;
+  if (!on) return;
+  box.innerHTML = `<span>Показано неизвестных: <b>${list.length}</b></span>
+    <span style="flex:1"></span>${F.people.has(UNK) ? `<span class="sub">подписать разом можно только «голос N»: в остальных разные люди</span>`
+      : "это всё говорит"} <select${F.people.has(UNK) ? " hidden" : ""}><option value="">— кто? —</option></select>
+    <button class="btn name" disabled${F.people.has(UNK) ? " hidden" : ""}>Подписать все</button><button class="btn drop">Удалить все</button>`;
+  const sel = box.querySelector("select"), go = box.querySelector(".name");
+  sel.innerHTML += VOICED.map(n => `<option>${esc(n)}</option>`).join("");
+  sel.onchange = () => { go.disabled = !sel.value; };
+  const audio = list.map(r => r.audio);
+  const run = async (path, body, say) => {
+    box.querySelectorAll("button, select").forEach(b => b.disabled = true);
+    try { say(await api(path, body)); } catch (e) { toast("Не вышло: " + e.message); }
+    F.people = null; fSave();
+    if (S.day && !S.search) openDay(S.day); loadDays().then(markDay);
+  };
+  go.onclick = () => confirm(`Подписать ${audio.length} фраз: ${sel.value}? Они попадут в память Евы, а голос поучится на самых типичных.`)
+    && run("/api/heard/name", { audio, speaker: sel.value }, r => toast(`Подписано ${r.named}, голос выучил фраз: ${r.taught}` + (r.error ? " · голос не учился: " + r.error : "")));
+  box.querySelector(".drop").onclick = () => confirm(`Удалить ${audio.length} фраз вместе со звуком? Это нельзя отменить.`)
+    && run("/api/heard/delete", { audio }, r => toast(`Удалено ${r.deleted}` + (r.left ? `, оставлено ${r.left}` : "")));
 }
 async function doSearch(q) {
   S.search = q.trim();
   if (S.search.length < 2) { if (S.day) openDay(S.day, false, true); return; }
   markDay();
   $("#dtitle").textContent = "Поиск";
-  S.rows = await api(`/api/search?q=${encodeURIComponent(S.search)}`);
+  S.rows = await api(`/api/search?q=${encodeURIComponent(S.search)}`); S.groups = [];
   render();
 }
 function render(keepSel) {
   const only = $("#onlykeep").checked;
-  const base = only ? S.rows.filter(r => r.keep) : S.rows;
-  filtersUi(base);
+  const kept = only ? S.rows.filter(r => r.keep) : S.rows;
+  filtersUi(kept);
+  const base = kept.filter(heardShown);
   const noise = $("#onlynoise").checked;
   const rows = base.filter(r => (noise ? isNoise(r) : !F.people || F.people.has(personKey(r))) && (!F.emo || F.emo.has(emoKey(r))));
   S.view = rows;
+  bulkBar(rows);
   const users = rows.filter(r => r.role === "user").length, sound = rows.filter(r => r.has_audio).length;
   const of = rows.length < base.length ? ` (из ${base.length})` : "";
   $("#dsub").textContent = (S.search ? `${rows.length} найдено` : `${users} фраз · ${sound} со звуком`) + of;
@@ -920,6 +986,8 @@ function render(keepSel) {
       if (r.dialog && r.stt !== "telegram") tags.push("в разговоре");
     }
     if (r.dur) tags.push(r.dur.toFixed(1) + " с");
+    const g = groupOf(r);
+    if (g) tags.push(g.sure ? "теперь узнаётся" : `голос ${S.groups.filter(x => !x.sure).indexOf(g) + 1} · ${g.n} фраз`);
     let soundHtml = "", rowEmo = "";
     if (r.sound) {
       const EMO = { angry: "злость", sad: "грусть", neutral: "спокойно", positive: "радость" };
@@ -1025,7 +1093,7 @@ async function toggleKeep(i) {
   r.keep = want; rerender(r); toast(want ? "Оставлено навсегда" : "Снова до конца срока лога");
   loadDays().then(markDay);
 }
-let SPEAKERS = [];
+let SPEAKERS = [], VOICED = [];     // VOICED: the family with a voice in the base
 function edit(i) {
   const r = S.view[i]; if (!r || r.role === "assistant") return;
   document.querySelector("#rows .editor")?.remove();
@@ -1400,13 +1468,12 @@ $("#rs-apply").onclick = async () => {
 };
 
 $("#heard").checked = store.get("heard", false);
-$("#heard").addEventListener("change", () => { store.set("heard", $("#heard").checked); if (S.day && !S.search) openDay(S.day); });
+$("#heard").addEventListener("change", () => { store.set("heard", $("#heard").checked); render(); });
 $("#onlykeep").addEventListener("change", () => render());
 $("#onlynoise").checked = store.get("onlynoise", false);
 $("#onlynoise").addEventListener("change", () => {
   store.set("onlynoise", $("#onlynoise").checked);
-  // the heard clips not loaded yet: fetch the day again; otherwise only the view changes
-  if (S.day && !S.search && !$("#heard").checked) openDay(S.day); else render();
+  render();
 });
 $("#days").addEventListener("click", e => { const a = e.target.closest("a"); if (!a) return; e.preventDefault(); location.hash = a.dataset.d; openDay(a.dataset.d); });
 window.addEventListener("hashchange", () => { const d = location.hash.slice(1); if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d !== S.day) openDay(d); });
@@ -1415,6 +1482,7 @@ window.addEventListener("hashchange", () => { const d = location.hash.slice(1); 
   try {
     const list = await api("/api/speakers");
     SPEAKERS = list.filter(s => s !== "unknown");
+    VOICED = await api("/api/voices").catch(() => []);
     for (const k in colors) delete colors[k];
     $("#speakers").innerHTML = list.map(s => `<option value="${esc(s)}">`).join("");
   } catch {}

@@ -208,3 +208,149 @@ def label_heard(days=30):
         LABEL.update(state="done", done=LABEL["total"])
     threading.Thread(target=run, daemon=True).start()
     return dict(LABEL)
+
+
+# ---- the unknown voices of a day, gathered into groups for the journal's filter (user, 2026-12-30: 771 «unknown»
+# a day are the same few people). A group is for a person to listen to and name: named by itself it was wrong too
+# often (26 right, 6 wrong, 10 strangers given a family name on the corrected clips).
+GROUP_AT = 0.6       # average likeness inside a group (0.55 mixed two of the family)
+GROUP_MIN = 5        # phrases; fewer - «the rest»
+GROUP_SEC = 1.5      # a shorter phrase tells too little about the voice
+GROUP_MAX = 3000     # prints at once: a day of the TV has 9000 clips
+NEAR_SIM, NEAR_LEAD = 0.6, 0.05     # «looks like X» for one phrase
+TEACH = 12           # the most typical phrases of a named group go into the voice, not all: a big group may be mixed
+
+
+def _day_prints(audios):
+    """{clip: (emb, dur)} of the kept prints; a split clip - its longest part. Nothing is computed from sound here."""
+    import psycopg
+    out, days = {}, sorted({a.split("/")[0] for a in audios})
+    want = set(audios)
+    with psycopg.connect(S().VOICE_DSN, connect_timeout=5) as c:
+        for d in days:
+            for a, dur, emb in c.execute("SELECT audio, dur, emb FROM voice_clip_prints WHERE audio LIKE %s", (d + "/%",)):
+                base = a.split("#")[0]
+                if base in want and (a == base or base not in out or (out[base][2] and (dur or 0) > out[base][1])):
+                    out[base] = (emb, dur or 0.0, a != base)
+    return {k: v[:2] for k, v in out.items()}
+
+
+def _cluster(Y, at):
+    """Average-linkage clusters of unit rows -> lists of indices, the biggest first."""
+    import numpy as np
+    n = len(Y)
+    if not n:
+        return []
+    M = (Y @ Y.T).astype(np.float32)
+    np.fill_diagonal(M, -9)
+    size, cl = np.ones(n, dtype=np.float32), [[i] for i in range(n)]
+    best = M.argmax(1)
+    val = M[np.arange(n), best]
+    while True:
+        i = int(val.argmax())
+        if val[i] < at:
+            break
+        j = int(best[i])
+        M[i] = (M[i] * size[i] + M[j] * size[j]) / (size[i] + size[j])
+        M[i, i] = M[i, j] = -9
+        M[:, i] = M[i]
+        M[j] = -9
+        M[:, j] = -9
+        size[i] += size[j]
+        cl[i] += cl[j]
+        cl[j] = []
+        val[j] = -9
+        for k in {i, *np.where((best == i) | (best == j))[0].tolist()}:
+            if cl[k]:
+                best[k] = M[k].argmax()
+                val[k] = M[k, best[k]]
+        up = np.where(M[:, i] > val)[0]
+        best[up], val[up] = i, M[up, i]
+    return sorted((q for q in cl if q), key=len, reverse=True)
+
+
+def _unit_mean(Y):
+    import numpy as np
+    z = Y.mean(0)
+    return z / max(float(np.linalg.norm(z)), 1e-9)
+
+
+def groups(audios):
+    """Clips nobody was named for -> {"groups": [{id, n, names, sim, sure}], "items": {clip: {g?, near?}}}.
+    names: whose voice the group is like - one, or two that are too close to tell; [] - like nobody at home.
+    sure: today's voice base knows these phrases by itself (it learnt since)."""
+    import numpy as np
+    vb = S().VOICES
+    have = _day_prints(audios)
+    keys = sorted((k for k in have if have[k][1] >= GROUP_SEC), reverse=True)[:GROUP_MAX]
+    if not keys:
+        return {"groups": [], "items": {}}
+    X = vb._rows([have[k][0] for k in keys])
+    res = vb.identify_many(X, [have[k][1] for k in keys], skip_same=SAME)
+    own = np.asarray(vb.self_sims(X)) >= SELF_MAX           # her echo is nobody's group
+    fam = {k: vb._rows(v) for k, v in vb._voices().items() if vb.family(k) and v}
+    names = list(fam)
+    out, items, sure, rest = [], {}, {}, []
+    for i, (label, _, known) in enumerate(res):
+        if own[i]:
+            continue
+        if known and vb.family(label):
+            sure.setdefault(label, []).append(i)
+        else:
+            rest.append(i)
+    if names and rest:
+        P = np.stack([(X[rest] @ fam[k].T).max(1) for k in names], 1)
+        for r, i in enumerate(rest):
+            o = np.argsort(-P[r])
+            lead = float(P[r, o[0]] - P[r, o[1]]) if len(o) > 1 else 1.0
+            if P[r, o[0]] >= NEAR_SIM and lead >= NEAR_LEAD:
+                items[keys[i]] = {"near": names[o[0]]}
+    for k, q in sorted(sure.items(), key=lambda x: -len(x[1])):
+        out.append({"id": "sure-" + k, "n": len(q), "names": [k], "sim": None, "sure": True})
+        for i in q:
+            items[keys[i]] = {"g": "sure-" + k}
+    cent = {k: _unit_mean(v) for k, v in fam.items() if len(v) >= 5}
+    for q in _cluster(X[rest], GROUP_AT):
+        if len(q) < GROUP_MIN:
+            break
+        q = [rest[i] for i in q]
+        z = _unit_mean(X[q])
+        sc = sorted(((float(z @ v), k) for k, v in cent.items()), reverse=True)
+        near = [k for s, k in sc[:2] if sc[0][0] >= GROUP_AT and sc[0][0] - s < 0.08]
+        gid = keys[min(q)]
+        out.append({"id": gid, "n": len(q), "names": near, "sim": round(sc[0][0], 2) if sc else None, "sure": False})
+        for i in q:
+            items.setdefault(keys[i], {})["g"] = gid
+    return {"groups": out, "items": items}
+
+
+def teach_group(speaker, audios):
+    """A group a person listened to and named: its most typical phrases into that voice. Those the base surely
+    takes for another one of the family are left out, and so are those nearer to another one: of the 12 most typical
+    phrases of a group like Лиза five were nearer to Ольга (2026-12-30) - a big group may hold two people."""
+    import numpy as np
+    st, vb = S(), S().VOICES
+    have = _day_prints(audios)
+    keys = [k for k in have if have[k][1] >= GROUP_SEC]
+    if not keys:
+        return {"taught": 0}
+    X = vb._rows([have[k][0] for k in keys])
+    res = vb.identify_many(X, [have[k][1] for k in keys], skip_same=SAME)
+    fam = {k: (X @ vb._rows(v).T).max(1) for k, v in vb._voices().items() if vb.family(k) and v}
+    mine = next((v for k, v in fam.items() if vb.same_person(k, speaker)), None)
+    other = [v for k, v in fam.items() if not vb.same_person(k, speaker)]
+    if mine is None:
+        return {"taught": 0}
+    lead = mine - np.max(other, 0) if other else mine
+    taught, tried = 0, 0
+    for i in np.argsort(-(X @ _unit_mean(X))):
+        label, _, known = res[i]
+        if (known and not vb.same_person(label, speaker)) or lead[i] < 0:
+            continue
+        if taught >= TEACH or tried >= 3 * TEACH:
+            break
+        tried += 1
+        e = st.clip_emb(keys[i])                 # refuses a phrase of two voices
+        if "error" not in e and vb.add_corrected(speaker, e["emb"], None, keys[i], None):
+            taught += 1
+    return {"taught": taught}

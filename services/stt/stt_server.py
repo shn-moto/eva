@@ -766,6 +766,8 @@ for _path, _fn, _m in (("/voices/identify", _identify, "POST"), ("/voices/claim"
                        # who said what, read again with what the voices know now (proposals only)
                        ("/voices/rescan", lambda v, b: _rescan.start(b.get("days", 30)), "POST"),
                        ("/voices/rescan/status", lambda v, b: _rescan.status(), "GET"),
+                       ("/voices/groups", lambda v, b: _rescan.groups(b.get("audio") or []), "POST"),
+                       ("/voices/teach-group", lambda v, b: _rescan.teach_group(b["speaker"], b.get("audio") or []), "POST"),
                        ("/voices/label-heard", lambda v, b: _rescan.label_heard(int(b.get("days", 30))), "POST"),
                        ("/voices/label-heard/status", lambda v, b: dict(_rescan.LABEL), "GET")):
     app.add_api_route(_path, _voice_call(_fn), methods=[_m])

@@ -627,6 +627,65 @@ async def rescan_apply(request: Request):
     return done
 
 
+def _heard_only(audios):
+    """Of these clips the ones no phrase in the memory points to and nobody kept: (free, left out)."""
+    bases = list(dict.fromkeys(b for b in (_clip(a)[0] for a in audios) if b and NAME.match(b)))
+    with db() as c:
+        linked = {a.split("#")[0] for (a,) in c.execute(
+            "SELECT audio FROM utterances WHERE split_part(audio, '#', 1) = ANY(%s)", (bases,)).fetchall()}
+    free = [b for b in bases if b not in linked and not os.path.exists(os.path.join(KEEP_DIR, b + ".json"))]
+    return free, len(bases) - len(free)
+
+
+@app.post("/api/heard/groups")
+def heard_groups(b: dict):
+    """The unknown clips of the journal's day by voice (services/stt/rescan.py groups)."""
+    try:
+        return _hub("/groups", {"audio": list(b.get("audio") or [])}, timeout=30)
+    except Exception as e:
+        raise HTTPException(502, f"hub: {e}")
+
+
+@app.post("/api/heard/name")
+def heard_name(b: dict):
+    """A whole group named by a person who listened to it: every phrase gets the name (found by the voice, not a
+    correction: they were not checked one by one), the most typical ones teach the voice."""
+    who = (b.get("speaker") or "").strip()
+    try:
+        family = _hub("/names")["names"]
+    except Exception as e:
+        raise HTTPException(502, f"hub: {e}")
+    if who not in family:
+        raise HTTPException(400, "такого голоса в семье нет: " + (who or "пусто"))
+    free, left = _heard_only(b.get("audio") or [])
+    n = 0
+    with db() as c:
+        for base in free:
+            info = _info(base) or {}
+            if not (info.get("text") or "").strip():
+                left += 1
+                continue
+            day, name = base.split("/")
+            ts = datetime.datetime.strptime(day + name[:6], "%Y-%m-%d%H%M%S").astimezone()
+            c.execute("INSERT INTO utterances (ts, role, text, speaker, dialog, woke, stt, audio, speaker_heard)"
+                      " VALUES (%s, 'user', %s, %s, false, false, 'gigaam', %s, 'не узнан')", (ts, info["text"], who, base))
+            n += 1
+    try:
+        taught = _hub("/teach-group", {"speaker": who, "audio": free}, timeout=90).get("taught", 0)
+    except Exception as e:
+        return {"named": n, "left": left, "taught": 0, "error": str(e)}
+    return {"named": n, "left": left, "taught": taught}
+
+
+@app.post("/api/heard/delete")
+def heard_delete(b: dict):
+    """The shown unknown clips go with their sound; a phrase in the memory or a kept clip never does."""
+    free, left = _heard_only(b.get("audio") or [])
+    for base in free:
+        _remove(base)
+    return {"deleted": len(free), "left": left}
+
+
 @app.post("/api/correct")
 async def correct(request: Request):
     b = await request.json()
