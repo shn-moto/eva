@@ -73,6 +73,12 @@ ONE_PRINT = tune("voices.one_print", 0.08)
 # 2026-12-03 are 0.64-0.85 like the family, the real strangers 0.43-0.52. It stays in the base and counts again with
 # its second phrase.
 GHOST = tune("voices.ghost", 0.65)
+# A number of its own («Неизвестный N») is only for one speaker who is strongly unlike the family (the user,
+# 2026-12-30). Family phrases of 2 s and more: 0 of 128 under 0.45; the lasting strangers' median is 0.43-0.45.
+# One speaker: the two halves of the phrase are alike (hear / stt_server one_voice), so it has to be long enough.
+NEW_LIKE = tune("voices.new_like", 0.45)
+NEW_SEC = tune("voices.new_sec", 3.0)
+FIRST_GUEST = 1000    # the numbers under the strict rule start here: an old «Неизвестный 107» of the journal is another
 KIN_MIN = tune("voices.kin_min", 0.6)     # kin(): this like a family voice
 CLUSTER_MAX_EMB = 10
 CLUSTER_MIN_SEC = tune("voices.cluster_min_sec", 1.2)       # short shouts are not clustered
@@ -112,7 +118,7 @@ class VoiceBase:
         self._ghost, self._ghost_key = set(), None
         self.people = {}              # name -> {"aliases": set, "family": bool}
         self.enroll = {"name": None, "embs": [], "until": 0.0}
-        self.next_guest = 0
+        self.next_guest = FIRST_GUEST
         self.pruned = 0.0
         self.loaded = False
 
@@ -371,11 +377,20 @@ class VoiceBase:
         second, guard = self._second(name, best)
         return sim - second >= need and sim - guard >= STRANGER_LEAD, max(second, guard)
 
-    def identify(self, emb, dur, learn=True, skip_same=None):
+    def _may_number(self, emb, dur, single):
+        """May this phrase start a new «Неизвестный N»? single: () -> is it one speaker (asked last, it costs a
+        fraction of a second); None - nobody can tell, so no."""
+        if dur < NEW_SEC or single is None:
+            return False
+        like = self._best(emb, ((k, v) for k, v in self._voices().items() if self.family(k)), raw=True)[1]
+        return like < NEW_LIKE and bool(single())
+
+    def identify(self, emb, dur, learn=True, skip_same=None, single=None):
         """(label, similarity, known). label: profile name, or a guest cluster.
         learn=False: only look (a replay, a test) - no learning, no guest
         clusters, no enrollment sample. skip_same: prints this like the phrase
-        are the phrase itself (it was learnt from) and do not count (a rescan)."""
+        are the phrase itself (it was learnt from) and do not count (a rescan).
+        single: see _may_number - without it no new guest number is given."""
         emb = _unit(emb)
         with self.lock:
             voices = self._voices()
@@ -421,6 +436,8 @@ class VoiceBase:
                     cl["embs"].append(emb.tolist())
                 self._save_guest(g)
                 return g, round(gsim, 3), False
+            if not self._may_number(emb, dur, single):
+                return "unknown", round(sim, 3), False
             # numbers are not reused: two different voices were both "гость-72" in one log
             n = max((int(k.split("-")[1]) for k in self.clusters if k.split("-")[-1].isdigit()), default=0) + 1
             n = max(n, self.next_guest)
@@ -581,16 +598,19 @@ class VoiceBase:
                     - self._near_other(c, name) >= ENROLL_LEAD]
             if trusted and not take:
                 continue            # a voice near hers, not hers: the cluster stays a guest
-            for c in take:
-                self._add_print(name, c, "cluster")
-            have.extend(take)
+            # a guest group's prints never go into a family voice: nobody listened to them, and 4 of the 30 that had
+            # were nearer to another one of the family (the user, 2026-12-30) - the group only goes
+            if not self.family(name):
+                for c in take:
+                    self._add_print(name, c, "cluster")
+                have.extend(take)
             moved.append(g)
             del self.clusters[g]
         self._drop_guests(moved)
         return name, len(new), moved
 
     # --- a speaker corrected on the admin page is a sample of that voice ---
-    def add_corrected(self, name, emb, heard=None, audio=None, utterance_id=None):
+    def add_corrected(self, name, emb, heard=None, audio=None, utterance_id=None, dur=0.0, single=None):
         """A phrase taken for `heard` that is `name`'s, says a person: into
         `name`'s voice the way an enrollment does, trusted; the copies auto-
         learning made of it under the wrong voice go. A 3-year-old will not do
@@ -598,9 +618,9 @@ class VoiceBase:
         -> (profile, samples, merged clusters), or None for a guest."""
         e = _unit(emb).round(6).tolist()
         if name.strip() == "-":
-            name = self.stranger_name(e)      # «-»: not who she said, somebody unknown
+            name = self.stranger_name(e, dur, single)      # «-»: not who she said, somebody unknown
         with self.lock:
-            prof = self._profile_for(name)
+            prof = self._profile_for(name) if name else None
             if heard:
                 wrong = next((p for p in self.profiles if self.same_person(p, heard)), heard)
                 if wrong != prof and self.auto.get(wrong):
@@ -619,14 +639,21 @@ class VoiceBase:
                 log("not reloaded after a correction:", ex)
         return out
 
-    def stranger_name(self, emb):
+    def stranger_name(self, emb, dur=0.0, single=None):
         """«-» on the admin page: an unknown voice, not the one she said. Its guest
         group, if the voice is one (it becomes a lasting «Неизвестный N» of the same
-        number), else the next free number."""
+        number), a lasting stranger it is like, else the next free number - if it may have one
+        (_may_number); None: unknown without a number, nothing is learnt."""
         g, _ = self.guest_of(emb)
         if g and g.split("-")[-1].isdigit():
             return f"Неизвестный {g.split('-')[-1]}"
         with self.lock:
+            k, sim = self._best(np.asarray(emb, dtype=np.float32),
+                                ((k, v) for k, v in self._voices().items() if not self.family(k)))
+            if k and sim >= CLUSTER_MATCH:
+                return k
+            if not self._may_number(np.asarray(emb, dtype=np.float32), dur, single):
+                return None
             nums = [int(k.split("-")[-1]) for k in self.clusters if k.split("-")[-1].isdigit()]
             nums += [int(m.group(1)) for m in (re.search(r"(\d+)\s*$", k) for k in self.profiles if is_stranger(k)) if m]
         n = max(nums + [self.next_guest - 1, 0]) + 1

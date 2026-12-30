@@ -654,9 +654,22 @@ def log_days():
         return []
 
 
-def clip_emb(audio):
+ONE_VOICE = 0.45     # the two halves of one speaker's phrase: 0.47 and more (5th percentile; two people: median 0.43)
+
+
+def one_voice(a):
+    """One speaker in this sound (16 kHz)? Its halves are compared; under 1.5 s a half says nothing - then no."""
+    h = len(a) // 2
+    if h < 24000:
+        return False
+    x, y = (np.asarray(spk_emb(p), dtype=np.float32) for p in (a[:h], a[h:]))
+    s = float(x @ y / (np.linalg.norm(x) * np.linalg.norm(y) + 1e-9))
+    return s >= ONE_VOICE
+
+
+def clip_emb(audio, sound=False):
     """"<date>/<time>[#t=from[,to]]" (a phrase's sound, as the memory stores it)
-    -> {"emb", "dur"} or {"error"}"""
+    -> {"emb", "dur"} or {"error"}; sound: its samples too ("a")"""
     path, _, span = str(audio or "").partition("#t=")
     full = os.path.realpath(os.path.join(LOG_DIR, path + ".wav"))
     if not LOG_DIR or not full.startswith(os.path.realpath(LOG_DIR) + os.sep) or not os.path.exists(full):
@@ -679,7 +692,8 @@ def clip_emb(audio):
         a = a[int(p[0] * 16000): int(p[1] * 16000) if len(p) > 1 else None]
     if len(a) < 8000:
         return {"error": "too short"}
-    return {"emb": spk_emb(a).round(5).tolist(), "dur": round(len(a) / 16000, 2)}
+    out = {"emb": spk_emb(a).round(5).tolist(), "dur": round(len(a) / 16000, 2)}
+    return dict(out, a=a) if sound else out
 
 
 @app.post("/emb")
@@ -748,10 +762,11 @@ def _enroll_finish(v, b):
 
 def _correct(v, b):
     """A speaker changed on the admin page: that phrase's print into the voice."""
-    e = clip_emb(b.get("audio"))
+    e = clip_emb(b.get("audio"), sound=True)
     if "error" in e:
         return {"error": e["error"]}
-    got = v.add_corrected(b["speaker"], e["emb"], b.get("heard"), b.get("audio"), b.get("utterance_id"))
+    got = v.add_corrected(b["speaker"], e["emb"], b.get("heard"), b.get("audio"), b.get("utterance_id"),
+                          dur=e["dur"], single=lambda: one_voice(e["a"]))
     return {"profile": got[0], "samples": got[1], "merged": got[2]} if got else {"profile": None}
 
 

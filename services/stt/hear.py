@@ -988,7 +988,8 @@ class Hearing:
             # a mixed phrase teaches nothing (mixed_at), nor one from a muted place: it is only recognised
             label, sim, known = vb.identify(v, meta.get("dur", 0),
                                             learn=not self.dry and meta.get("mixed") is None and not muted
-                                            and not bird_over_voice(meta.get("sound")))
+                                            and not bird_over_voice(meta.get("sound")),
+                                            single=(lambda: S().one_voice(seg)) if seg is not None and not spans else None)
             meta["speaker"] = {"label": label, "sim": sim, "known": known, "rank": rank, "kin": kin}
             if n == label:
                 meta["speaker"]["lead"] = round(lead, 3)
