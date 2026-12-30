@@ -40,6 +40,30 @@ def _tile(args):
     return items[n - 1] if n and 1 <= n <= len(items) else {}
 
 
+# «включи все», «запусти эту папку», «играй весь альбом» with the tiles up: the open folder whole, by rules
+# (2026-12-30 17:53: «играй все» was dropped as a stop word, «запусти эту папку» played its first track only,
+# «включи всю папку» opened the library anew). Every word must be known: «включи весь свет», «включи папку три»
+# are other requests.
+_PLAY = {"включи", "включай", "играй", "сыграй", "проиграй", "запусти", "запускай", "поставь", "ставь"}
+_WHOLE = {"все", "всё", "всю", "весь", "целиком", "полностью", "подряд", "папку", "папки", "альбом"}
+_ALSO = {"эту", "этот", "этой", "это", "из", "в", "здесь", "тут", "отсюда", "музыку", "песни", "треки", "серии",
+         "сезон", "пожалуйста", "ну", "давай", "а", "мне", "нам"}
+
+
+def whole_folder(words):
+    """The words (her name taken off) ask for the folder on the screen: "all", "bare" (just «включай») or None."""
+    p = screen.state.get("p") or {}
+    if p.get("kind") != "library" or any(it.get("from") for it in p.get("items") or []):
+        return None                    # «продолжить или сначала?» is on the tiles: not a folder
+    w = set(words)
+    if not w & _PLAY or w - _PLAY - _WHOLE - _ALSO:
+        return None
+    if w & _WHOLE:
+        return "all"
+    # «включай» alone: what is open, but never the whole library from its first page
+    return "bare" if len(words) == 1 and p.get("dir") and p.get("parent") else None
+
+
 # A film stopped midway and opened again: «продолжить или сначала», as players ask (user, 2026-12-10).
 # The music service keeps the places; the answer comes by voice (dialog.resume_answer) or by a tile.
 _ASK = {"path": None, "all": False, "at": 0.0}
@@ -112,13 +136,19 @@ def browse(args, person):
 
 def play(args, person):
     try:
-        path, folder, kind = _target(args)
+        if args.get("here"):               # the folder on the screen, whole (whole_folder)
+            p = screen.state.get("p") or {}
+            path, folder, kind = p.get("dir") or "", True, p.get("lib", "video")
+            if not path:
+                return "Сначала открой папку."
+        else:
+            path, folder, kind = _target(args)
         if not path:
             return "Что включить? Назови номер на экране или путь."
         if kind == "video":
             tile = _tile(args)
             frm = args.get("from") or tile.get("from") or "ask"
-            all_ = args.get("all") or tile.get("all")
+            all_ = args.get("all") or args.get("here") or tile.get("all")
             r = _get(f"/dlna/play?path={urllib.parse.quote(path)}&all={'1' if all_ else '0'}&from={frm}", 60)
             if r.get("error"):
                 return f"Не получилось: {r['error']}"

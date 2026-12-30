@@ -413,7 +413,7 @@ def local(text, person, r):
             from core.speech import volume_set
             volume_set(max(5, min(100, int(r.get("level") or 50))))
             reply = None
-        elif intent in ("library_open", "library_find") or (
+        elif intent in ("library_open", "library_find", "library_play_all") or (
                 (screen.state.get("p") or {}).get("kind") == "library"
                 and (intent in ("screen_open", "screen_back")
                      # «назад» on the first page is the folder above (the router says screen_prev)
@@ -426,6 +426,8 @@ def local(text, person, r):
                 call = ("library_browse", {"kind": r.get("lib") or "video"})
             elif intent == "library_find" and (r.get("query") or "").strip():
                 call = ("library_browse", {"kind": r.get("lib") or "video", "query": r.get("query") or ""})
+            elif intent == "library_play_all":
+                call = ("library_play", {"here": True})
             elif intent in ("screen_back", "screen_prev"):
                 call = ("library_browse", {"up": True})
             else:
@@ -830,7 +832,10 @@ def on_phrase(item):
             else:
                 _listen_finish("his phrase ended")
             return
-    if music_command(words, item) or film_command(words, item) or resume_answer(text, words, item):
+    import library
+    # «включи все» with the library's tiles up: before the music's «играй» (= resume) and the stop word «все»
+    folder = library.whole_folder([w for w in words if not LOOSE_NAME.fullmatch(w)])
+    if folder != "all" and (music_command(words, item) or film_command(words, item)) or resume_answer(text, words, item):
         _remember_command(text, item)
         return
     named = bool(NAME.search(text))
@@ -916,7 +921,7 @@ def on_phrase(item):
         log(f"called: {text!r}")
         ui({"type": "hear", "state": "called", "text": text})
         return
-    if STOP.search(text) and len(words) <= 3 \
+    if STOP.search(text) and len(words) <= 3 and not folder \
             and not ((maybe_named or began < state["called_until"]) and _vacuum_said(text)):   # «Ева, стоп пылесос» is the robot's
         return                                     # "стоп" when she is quiet: nothing to do
     # the window counts from when he BEGAN to speak (what the attention bar
@@ -1026,9 +1031,12 @@ def on_phrase(item):
         log(f"not for Eva: {text!r}")
         ui({"type": "hear", "state": "ignored", "text": text})
         return
-    r = router.route(text, named=maybe_named or called, in_dialog=(in_dialog and not other) or screen_ctx,
-                     music_on=music.PLAYER.active(), screen=screen.describe() if screen.state["p"] else None,
-                     last_reply=last if isinstance(last, str) else None, tv=tv_desc())
+    if folder and (maybe_named or called or screen_ctx):
+        r = {"intent": "library_play_all", "to_eva": True, "ms": 0}        # by rules, the router not asked
+    else:
+        r = router.route(text, named=maybe_named or called, in_dialog=(in_dialog and not other) or screen_ctx,
+                         music_on=music.PLAYER.active(), screen=screen.describe() if screen.state["p"] else None,
+                         last_reply=last if isinstance(last, str) else None, tv=tv_desc())
     if r is None and (maybe_named or called):
         # the router is off (photolib's indexing has the GPU, an hour and more): the vacuum by rules, by her name
         # only (2026-12-26 19:14: «ева пропылесось коридор и зал» met a refused connection and silence)
