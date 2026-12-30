@@ -822,11 +822,10 @@ const personKey = r => r.role === "assistant" || isNoise(r) || isService(r.speak
 // the unknown ones by voice: the hub's groups of this day (/api/heard/groups); the rest stays UNK
 const GRP = "\u0001g", isGrp = k => k.startsWith(GRP), isUnkKey = k => k === UNK || isGrp(k);
 const groupOf = r => r.g && S.groups ? S.groups.find(g => g.id === r.g) : null;
-const grpLabel = g => g.sure ? `${g.names[0]} — теперь узнаётся`
-  : `голос ${S.groups.filter(x => !x.sure).indexOf(g) + 1}: ${g.names.length ? "похоже, " + g.names.join(" или ") : "чужой / телевизор"}`;
+const grpLabel = g => `голос ${S.groups.indexOf(g) + 1}: ${g.names.length ? "похоже, " + g.names.join(" или ") : "чужой / телевизор"}`;
 // «всё услышанное» off: the heard ones hide, except a numbered stranger and those picked in the people list
 const heardShown = r => r.role !== "heard" || $("#heard").checked || $("#onlynoise").checked
-  || (F.people ? F.people.has(personKey(r)) : /\d/.test(r.speaker || "") && isUnknown(r.speaker));
+  || (F.people ? F.people.has(personKey(r)) : r.late || /\d/.test(r.speaker || "") && isUnknown(r.speaker));
 const emoKey = r => (r.sound && r.sound.emo) || NOEMO;
 // a group lives for its day: only «unknown» as a whole is remembered
 function fSave() { const p = F.people && [...F.people].filter(k => !isGrp(k)); store.set("f-people", p && p.length ? p : null); store.set("f-emo", F.emo && [...F.emo]); }
@@ -924,8 +923,13 @@ async function loadGroups(d) {
   try { res = await api("/api/heard/groups", { audio: unk.map(r => r.audio) }); }
   catch (e) { toast("Группы голосов не собрались: " + e.message); return; }
   if (S.day !== d || S.search) return;
-  S.groups = res.groups;
-  for (const r of unk) { const x = res.items[r.audio]; if (x) { r.g = x.g; r.near = x.near; } }
+  S.groups = res.groups.filter(g => !g.sure);
+  // surely known by today's voice base, not when it was said: that person's phrase, not a group (user, 2026-12-30)
+  const sure = Object.fromEntries(res.groups.filter(g => g.sure).map(g => [g.id, g.names[0]]));
+  for (const r of unk) {
+    const x = res.items[r.audio]; if (!x) continue;
+    if (sure[x.g]) { r.speaker = sure[x.g]; r.late = true; } else { r.g = x.g; r.near = x.near; }
+  }
   if (F.people && F.people.has(UNK)) for (const g of S.groups) F.people.add(GRP + g.id);
   if (document.querySelector("#rows .editor")) filtersUi(S.rows);       // a correction being typed is not wiped
   else rerender(cur());
@@ -987,7 +991,8 @@ function render(keepSel) {
     }
     if (r.dur) tags.push(r.dur.toFixed(1) + " с");
     const g = groupOf(r);
-    if (g) tags.push(g.sure ? "теперь узнаётся" : `голос ${S.groups.filter(x => !x.sure).indexOf(g) + 1} · ${g.n} фраз`);
+    if (g) tags.push(`голос ${S.groups.indexOf(g) + 1} · ${g.n} фраз`);
+    if (r.late) tags.push("узнан позже");
     let soundHtml = "", rowEmo = "";
     if (r.sound) {
       const EMO = { angry: "злость", sad: "грусть", neutral: "спокойно", positive: "радость" };
