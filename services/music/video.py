@@ -283,10 +283,11 @@ def poster(path, kind="video"):
             got = poster(os.path.join(p, f), kind)
             if got:
                 return got
-        for x in sorted(os.scandir(p), key=lambda e: _natural(e.name)):
-            if x.is_dir() and _count(x.path, kind):
-                return poster(x.path, kind)
-        return None
+        # the first album may have no cover while the next ones do (2026-12-30: five artists stood bare);
+        # not all of them: each bare one costs a few ffmpeg runs
+        subs = [x.path for x in sorted(os.scandir(p), key=lambda e: _natural(e.name))
+                if x.is_dir() and not x.name.startswith(".") and _count(x.path, kind)]
+        return next((got for got in (poster(x, kind) for x in subs[:6]) if got), None)
     base = os.path.splitext(p)[0]
     for c in (base + ".jpg", base + ".png", base + "-poster.jpg"):
         if os.path.isfile(c):

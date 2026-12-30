@@ -10,7 +10,7 @@ part lives here and the Station only plays the stream with mpg123.
     GET /beats?url=<watch url>                  -> {"bpm","first"}: tempo and first beat (Eva dances)
     GET /prefetch?url=<watch url>               -> {"cached"}: download into the cache now (a listener's track)
     GET /media[?dir=/media/<folder>]            -> [{"path","bytes"}]: the local files (under a folder)
-    GET /cover?url=/media/<file>                -> the image: cover.jpg (.png/.webp) beside it or in a folder above
+    GET /cover?url=/media/<file>                -> the image: cover.jpg beside it, the one in the track, cover.jpg in a folder above
     GET /health
     /library/*, /dlna/*, /video/f/*: the media library and video on a DLNA renderer (video.py)
 A "url" may also be a direct link to an audio file (played by ffmpeg, no yt-dlp) or a local
@@ -182,6 +182,12 @@ def cover(path):
     return None
 
 
+def art(path):
+    """What the player shows for a local file: the tile's own picture (beside it, else embedded in the
+    track - "now playing" had none for those, 2026-12-30), else cover.jpg of a folder above."""
+    return video.poster(path, "music") or cover(path)
+
+
 def probe(where):
     """A file or a direct link: its facts by ffprobe."""
     r = subprocess.run(["ffprobe", "-v", "error", "-show_format", "-of", "json", where],
@@ -202,7 +208,7 @@ def info(url):
         return {"url": url, "error": where}
     if kind in ("file", "direct"):
         out = dict(probe(where), url=url)
-        if kind == "file" and cover(where):
+        if kind == "file" and art(where):
             out["thumb"] = "/cover?url=" + urllib.parse.quote(url, safe="")   # relative: the brain adds the host
         return out
     meta = _cached(url)[:-4] + ".json"
@@ -317,7 +323,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": str(e)[:300]})
         if u.path == "/cover":
             kind, where = source(q.get("url", ""))
-            c = cover(where) if kind == "file" else None
+            c = art(where) if kind == "file" else None
             if not c:
                 return self._json(404, {"error": "нет обложки"})
             body = open(c, "rb").read()
