@@ -167,7 +167,17 @@ def play(args, person):
                 i = files.index(path) if path in files else 0
                 tracks = tracks[i:] + tracks[:i]
         else:
-            tracks = [{"title": path.rsplit("/", 1)[-1].rsplit(".", 1)[0], "url": path}]
+            # a track picked on its folder's tiles goes on with the rest of that folder, as players do: one song,
+            # then silence (user, 2026-12-30). Not its subfolders, no wrap; a track found by search plays alone.
+            queue, d = [path], path.rsplit("/", 1)[0]
+            if args.get("n") and (screen.state.get("p") or {}).get("dir") == d:
+                try:
+                    files = [f for f in _get(f"/library/files?kind=music&dir={urllib.parse.quote(d)}")
+                             if f.rsplit("/", 1)[0] == d]
+                    queue = files[files.index(path):]
+                except (OSError, ValueError, TypeError):
+                    pass                   # no list: the track itself still plays
+            tracks = [{"title": f.rsplit("/", 1)[-1].rsplit(".", 1)[0], "url": f} for f in queue]
         if not tracks:
             return "В папке нет музыки."
         music.PLAYER.play(tracks)
