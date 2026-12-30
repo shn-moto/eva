@@ -399,6 +399,94 @@ def _status_now():
         return None
 
 
+_waking = threading.Lock()
+
+
+def _wake_once(asked):
+    """Manual control on for ~9 s without a move, then off: its SLAM wakes and relocates on the dock, no wheel turns.
+    -> (cm, degrees) off its place there, "lost" when it did not find itself, None when it cannot be told."""
+    from core import vacmapbak, vacslip
+    got = []
+
+    def look():
+        try:
+            got.append(vacmapbak.relocation(0, 18, 999, 999))       # only told: there is no start to pause
+        except Exception as e:
+            log(f"vacuum: wake: {e}")
+            got.append(None)
+    threading.Thread(target=look, daemon=True, name="vacuum-wake").start()
+    t0, seen = time.time(), None
+    try:
+        vacslip._put({"action": "enable"})
+        while time.time() - t0 < 20 and _job["cmd_at"] <= asked:
+            if got:
+                seen = seen or time.time()
+                if time.time() - seen > 1 and time.time() - t0 > 9:
+                    break
+            vacslip._put({"action": "move", "vector": {"velocity": 0, "angle": 0}})
+            time.sleep(0.5)
+    finally:
+        vacslip._put({"action": "disable"})
+    time.sleep(3)                       # a zone right after it was not tried closer (wake.py, 2026-12-29)
+    if got and got[0]:
+        return got[0][0]
+    f = (_ssh("grep -a ' relocate_result ' /run/shm/SLAM_fprintf.log | tail -1; true") or "").split()
+    return "lost" if len(f) > 2 and f[2] != "1" else None
+
+
+def wake(what, asked, tries=START_TRIES):
+    """Before a start from the dock (user, 2026-12-29: «сначала запустить в ручном режиме, чтоб он увидел где он, и
+    сравнил с картой, и потом только его куда-то отправлять»): the reference in its head, woken by manual control on the
+    dock, the place it took compared with the dock's. The firmware relocates once a boot, at the first `resume`, and
+    may throw a right place away by chance (most plain starts of 12-29 landed 31-34 cm off); done here, the start
+    itself does not relocate (3 of 3, 2026-12-29). Off - a new boot and a new wake: it never leaves the dock lost.
+    -> None: send it (also when its place cannot be told: verify_start looks again), else why not (the family told)."""
+    from core import vacmapbak
+    name = _vac().conf().get("name") or "Пылесос"
+    with _waking:
+        before, HOLD[0] = HOLD[0], object()
+        mine, why = HOLD[0], None
+        try:
+            for n in range(tries):
+                if _job["cmd_at"] > asked:
+                    return "a command came"
+                head = vacmapbak.in_head()
+                if head is None:                    # no ssh: a start as it always was
+                    return None
+                if head is False and not vacmapbak.restore():
+                    why = "его карта не загрузилась"
+                    break
+                if _job["cmd_at"] > asked:
+                    return "a command came"
+                if _status_now() != "docked":
+                    why = "он не на базе"
+                    break
+                off = _wake_once(asked)
+                if _job["cmd_at"] > asked:
+                    return "a command came"
+                if off is None:
+                    log("vacuum: woken on the dock, its place not told")
+                    return None
+                if off != "lost":
+                    log(f"vacuum: woken on the dock: {off[0]:.0f} cm, {off[1]:.0f}° off its place")
+                    if off[0] <= OFF_CM and off[1] <= OFF_DEG:
+                        return None
+                else:
+                    log("vacuum: woken on the dock: it did not find itself on its map")
+                if not n and tries > 1:
+                    _tell(f"{name} пока на базе: неверно понял, где он на карте. Перезапускаю его и сверю ещё раз, "
+                          f"это минуты полторы на попытку. Потом поедет: {what}.")
+            else:
+                why = f"{_tries(tries)} подряд неверно понял, где он на карте"
+        finally:
+            if HOLD[0] is mine:
+                HOLD[0] = before
+    log(f"vacuum: {what} not started: {why}")
+    _note(f"остался на базе, {what} не убрано: {why}")
+    _tell(f"{name} остался на базе, {what} не убрано: {why}.")
+    return why
+
+
 def _onto_dock(asked):
     """Back onto the dock it stands on or has just left. Its map is turned in its head, so never by «home»: it
     looks for itself again, stops 25 cm before the dock and gives up (2026-12-17, 12-19). -> True when on the dock."""
@@ -451,6 +539,8 @@ def _replace(what, after, asked, again, off, n):
                 _note(f"{times} подряд неверно понял при старте, где он на карте; оставила на базе, {what} не убрано")
                 _tell(f"{name} {times} подряд при старте неверно понял, где он на карте ({cm:.0f} см, {deg:.0f}°). "
                       f"Оставила его на базе, {what} не убрано.")
+            return True
+        if wake(what, asked, 2):
             return True
         again()
         log(f"vacuum: started again after a misplaced start ({n + 1}/{START_TRIES}): {what}")
@@ -544,6 +634,8 @@ def verify_start(what, after=30, again=None, n=0, replaced=0):
             name = vacmapbak.restore()
             if name:
                 try:
+                    if wake(what, asked):
+                        return
                     again()
                     log(f"vacuum: started again on the map {name}")
                     _note(f"потерял карту у базы; вернула ему карту {name} и запустила {what} снова")
@@ -576,6 +668,8 @@ def _resend(what, asked, again, n):
         log(f"vacuum: zone refused, not sent again ({why})")
         return False
     try:
+        if wake(what, asked):           # a command came, or it stays on the dock and the family knows
+            return True
         again()
     except Exception as e:
         log(f"vacuum: zone again: {e}")

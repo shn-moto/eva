@@ -150,7 +150,7 @@ def _wait_vacuum(ch):
                 _keep(ch)
             docked, bad = None, None
         elif not started:
-            if time.time() - since > START_BY:
+            if time.time() - since > START_BY and not vacuum.chain_busy():     # lost on the dock, woken again: still to go
                 return "не поехал"
             continue
         if st in ("error", "idle"):

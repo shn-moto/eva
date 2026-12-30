@@ -2,7 +2,8 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">
 <title>Ева · журнал</title>
 <style>
 :root {
@@ -346,6 +347,26 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
 #vd .pad button.on { background: #2f6fd0; } #vd-turn { left: 18px; grid-template-columns: 1fr 1fr; } #vd-go { right: 18px; }
 @media (max-width: 760px) { #vd-plan { top: 96px; } }
 #vd.watch .pad, #vd.watch label, #vd.watch #vd-home { display: none; }
+/* a phone: like a racing game (user, 2026-12-30) - lying down, the wheel under the left thumb, the pedals under the right */
+#vd-start, #vd-sp { display: none; }
+#vd.game { container-type: size; overflow: hidden; }
+#vd.turned { inset: auto; top: 0; left: 100vw; left: 100dvw; width: 100vh; width: 100dvh; height: 100vw; height: 100dvw; transform: rotate(90deg); transform-origin: 0 0; }
+#vd.game .top { background: none; padding: 1.5cqh max(12px, env(safe-area-inset-left)); flex-wrap: nowrap; pointer-events: none; text-shadow: 0 1px 3px #000; }
+#vd.game .top > * { pointer-events: auto; } #vd.game .top .st { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #vd.game #vd-title { display: none; }
+#vd.game .top .btn { min-height: 38px; background: rgba(35,42,51,.75); white-space: nowrap; }
+#vd.game #vd-plan { top: 48px; left: max(3cqw, env(safe-area-inset-left)); right: auto; width: 34cqh; height: 34cqh; opacity: .85; border-radius: 50%; }
+#vd.game .pad { bottom: max(4cqh, env(safe-area-inset-bottom)); gap: 3cqh; align-items: end; }
+#vd.game #vd-turn { left: max(3cqw, env(safe-area-inset-left)); } #vd.game #vd-go { right: max(3cqw, env(safe-area-inset-right)); grid-template-columns: 1fr 1fr; direction: rtl; }
+#vd.game .pad button { width: 30cqh; height: 30cqh; font-size: 13cqh; line-height: 1; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); background: rgba(20,26,34,.5); pointer-events: none; }
+#vd.game .pad { touch-action: none; }
+#vd.game #vd-go button { border-radius: 4cqh; width: 24cqh; direction: ltr; } #vd.game #vd-go [data-k="f"] { height: 44cqh; background: rgba(30,120,70,.5); } #vd.game #vd-go [data-k="b"] { background: rgba(150,50,40,.5); }
+#vd.game .pad button.on { background: rgba(47,111,208,.85); transform: scale(.95); } #vd.game #vd-go [data-k="f"].on { background: rgba(50,200,110,.8); } #vd.game #vd-go [data-k="b"].on { background: rgba(240,80,60,.85); }
+#vd.game #vd-sp { display: block; position: absolute; bottom: 4cqh; left: 50%; transform: translateX(-50%); font-size: 9cqh; font-weight: 700; font-variant-numeric: tabular-nums; text-shadow: 0 1px 4px #000; pointer-events: none; }
+#vd-sp small { font-size: .45em; font-weight: 400; opacity: .8; }
+#vd.start .top, #vd.start .pad, #vd.start #vd-plan, #vd.start #vd-sp, #vd.start #vd-msg { display: none; }
+#vd.start #vd-start { display: flex; position: absolute; inset: 0; flex-direction: column; align-items: center; justify-content: center; gap: 4cqh; text-align: center; padding: 0 8cqw; }
+#vd-start b { font-size: 30px; } #vd-start .btn { font-size: 18px; padding: 12px 26px; border-radius: 12px; } #vd-start .go { font-size: 24px; background: #1f8a50; border-color: #2fae69; }
+body.game > :not(#vd):not(script) { display: none; }
 #vd-msg { position: absolute; top: 40%; left: 10%; right: 10%; text-align: center; font-size: 18px; pointer-events: none; text-shadow: 0 1px 4px #000; }
 #vc-log { border-top: 1px solid var(--line); height: 170px; overflow: auto; font-size: 12.5px; flex-shrink: 0; }
 #vc-log .hd { position: sticky; top: 0; background: var(--panel); padding: 5px 14px; color: var(--mute); display: flex; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); }
@@ -609,6 +630,9 @@ mark { background: var(--keep-soft); color: inherit; padding: 0 1px; border-radi
     <button class="btn" id="vd-home">На базу и выйти</button><button class="btn" id="vd-close">Выйти</button></div>
   <div class="pad" id="vd-turn"><button data-k="l" aria-label="влево">◀</button><button data-k="r" aria-label="вправо">▶</button></div>
   <div class="pad" id="vd-go"><button data-k="f" aria-label="вперёд">▲</button><button data-k="b" aria-label="назад">▼</button></div>
+  <div id="vd-sp"></div>
+  <div id="vd-start"><b>За руль</b><div id="vd-why">Он проедет по дому, как в гонках: слева руль, справа газ и тормоз.</div>
+    <div style="display:flex;gap:12px"><button class="btn go" id="vd-play">Поехали</button><button class="btn" id="vd-look">Только смотреть</button></div></div>
 </div>
 <div id="wn" class="modal" hidden style="z-index:30">
   <div class="rs-box" style="width:min(720px,100%)">
@@ -2844,6 +2868,7 @@ async function vcZone() {
 // The plan's walls drawn from where it stands, its lidar's rays over them: the bright fence is what it sees now,
 // the dots - what it saw since the page was opened. The plan's world is y down: right of a heading (x, y) is (-y, x).
 const VD = { on: false, sid: null, keys: {}, seg: [], cam: null, to: null, pts: [], seen: new Map(), n: 0, st: {}, busy: false };
+const VDP = new Map();                    // finger -> the button under it
 const VDK = { ArrowUp: "f", KeyW: "f", ArrowDown: "b", KeyS: "b", ArrowLeft: "l", KeyA: "l", ArrowRight: "r", KeyD: "r" };
 function vdWalls(h) {                    // [x1, y1, x2, y2, height, kind]
   const out = [], ring = (q, z, k) => q.forEach((p, i) => { const n = q[(i + 1) % q.length]; out.push([p[0], p[1], n[0], n[1], z, k]); });
@@ -2853,24 +2878,43 @@ function vdWalls(h) {                    // [x1, y1, x2, y2, height, kind]
   (h.doors || []).filter(d => d.closed).forEach(d => out.push([d.a[0], d.a[1], d.b[0], d.b[1], h.door || 2.05, 3]));
   return out;
 }
+// The phone's screen: /drive opens it by itself, a phone gets it from the plan too. Lying down: full screen turned by the
+// browser where it can (Android), else the screen itself is drawn turned while the phone is held upright (iPhone).
+const VDG = location.pathname === "/drive", vdPhone = () => VDG || matchMedia("(pointer: coarse)").matches;
+function vdLay() { const g = vdPhone(); $("#vd").classList.toggle("game", g); $("#vd").classList.toggle("turned", g && innerHeight > innerWidth && matchMedia("(pointer: coarse)").matches); }
+addEventListener("resize", vdLay);
+async function vdFull() {
+  try { await document.documentElement.requestFullscreen({ navigationUI: "hide" }); } catch {}
+  try { await screen.orientation.lock("landscape"); } catch {}
+}
+const vdSay = t => VDG ? $("#vd-why").textContent = t : toast(t);
+async function vdPlay(watch) {
+  vdFull(); vdSay("Минутку…");
+  try { VC.home = VC.home || await api("/api/sense/home"); } catch (e) { return vdSay("План дома не загрузился: " + e.message); }
+  await vdOpen(watch);
+}
+$("#vd-play").onclick = () => vdPlay(false); $("#vd-look").onclick = () => vdPlay(true);
+if (VDG) { document.title = "За руль"; document.body.classList.add("game"); $("#vd").hidden = false; $("#vd").classList.add("start"); }
+vdLay();
 async function vdOpen(watch) {
   if (VD.on || VD.busy) return; VD.busy = true;
   try {
     const r = await api("/api/vacuum/drive", { op: watch ? "watch" : "on" });
     $("#vd").classList.toggle("watch", !!watch); $("#vd-title").textContent = watch ? "Вид из робота" : "За рулём";
     Object.assign(VD, { on: true, watch: !!watch, sid: r.sid, keys: {}, seg: vdWalls(VC.home), cam: null, to: null, pts: [], seen: new Map(), n: 0, st: {}, sent: 0, moving: false });
-    clearTimeout(VC.timer); $("#vd").hidden = false; document.activeElement && document.activeElement.blur();
+    clearTimeout(VC.timer); $("#vd").hidden = false; $("#vd").classList.remove("start"); VD.speed = 0; vdLay(); if (!VDG && vdPhone()) vdFull(); document.activeElement && document.activeElement.blur();
     vdEyes(); if (!watch) vdWheels(); requestAnimationFrame(vdFrame);
-  } catch (e) { toast(e.message); }
+  } catch (e) { vdSay(e.message); }
   VD.busy = false;
 }
 function vdShut(msg) {
-  if (!VD.on) return; VD.on = false; VD.keys = {}; $("#vd").hidden = true; $("#vd").querySelectorAll(".on").forEach(b => b.classList.remove("on"));
-  if (msg) toast(msg); if (!$("#vc").hidden) setTimeout(vcPoll, 1500);
+  if (!VD.on) return; VD.on = false; VD.keys = {}; VDP.clear(); $("#vd").hidden = !VDG; $("#vd").classList.toggle("start", VDG); $("#vd").querySelectorAll(".on").forEach(b => b.classList.remove("on"));
+  if (VDG) vdSay(msg || "Остановила."); else { if (msg) toast(msg); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); }
+  if (!$("#vc").hidden) setTimeout(vcPoll, 1500);
 }
 async function vdLeave(home) {
   const sid = VD.sid; if (!VD.on) return; vdShut(home ? "Отправила на базу" : ""); if (VD.watch) return;
-  try { await api("/api/vacuum/drive", { op: "off", sid, home }); } catch (e) { toast(e.message); }
+  try { await api("/api/vacuum/drive", { op: "off", sid, home }); } catch (e) { vdSay(e.message); }
 }
 async function vdCall(path, body) {      // -> the answer, or null when the driving is over
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
@@ -2884,7 +2928,7 @@ async function vdEyes() {                // the scans, one request after another
   while (VD.on && VD.sid === sid) {
     try {
       const d = await vdCall(`/api/vacuum/drive?sid=${sid}&n=${VD.n}`); if (!d || !VD.on) return;
-      VD.st = d; VD.err = ""; VD.n = d.n; if (d.pose) { VD.to = d.pose; if (!VD.cam) VD.cam = d.pose.slice(); }
+      VD.st = d; VD.err = ""; VD.n = d.n; if (d.pose) { const o = VD.to, t = performance.now(); if (o && t > VD.toAt) VD.speed = VD.speed * .6 + .4 * Math.min(1, Math.hypot(d.pose[0] - o[0], d.pose[1] - o[1]) / (t - VD.toAt) * 1000); VD.toAt = t; VD.to = d.pose; if (!VD.cam) VD.cam = d.pose.slice(); }
       if (d.pts) { VD.pts = d.pts; for (const p of d.pts) VD.seen.set(Math.round(p[0] * 25) * 4096 + Math.round(p[1] * 25), p); if (VD.seen.size > 9000) for (const k of VD.seen.keys()) { VD.seen.delete(k); if (VD.seen.size < 8000) break; } }
       if (d.age == null || d.age > 1.5) await new Promise(f => setTimeout(f, 150));
     } catch (e) { VD.err = "нет связи"; await new Promise(f => setTimeout(f, 700)); }
@@ -2908,6 +2952,7 @@ function vdFrame(now) {
   vdView(); vdPlan();
   const st = VD.st, room = VD.cam ? vcInRoom(VD.cam[0], VD.cam[1]) : "";
   $("#vd-st").textContent = VD.err || [room, st.ready || VD.watch ? "" : "просыпается", st.age > 1.5 ? "лидар молчит" : "", st.held ? "впереди препятствие, торможу" : ""].filter(Boolean).join(" · ");
+  $("#vd-sp").innerHTML = `${Math.round((VD.speed || 0) * 100)} <small>см/с</small>`;
   $("#vd-msg").textContent = !VD.cam ? (VD.watch ? "Жду лидар: он крутится, только когда робот едет" : "Раскручивает лидар, секунд 5–10…") : !st.ready ? "Сейчас отпустит колёса…" : "";
 }
 function vdSize(c) { const r = devicePixelRatio > 1.5 ? 1.5 : 1, w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } return c.getContext("2d"); }
@@ -2955,11 +3000,18 @@ addEventListener("keydown", e => {
   if (k) { e.preventDefault(); vdKey(k, true); } else if (e.code === "Space") { e.preventDefault(); "fblr".split("").forEach(q => vdKey(q, false)); }
 }, true);
 addEventListener("keyup", e => { const k = VDK[e.code]; if (VD.on && k) { e.preventDefault(); vdKey(k, false); } }, true);
-const vdHalt = () => "fblr".split("").forEach(q => vdKey(q, false));
+const vdHalt = () => VDP.clear() || "fblr".split("").forEach(q => vdKey(q, false));
 addEventListener("blur", vdHalt); document.addEventListener("visibilitychange", () => { if (document.hidden) vdHalt(); });
-$("#vd").querySelectorAll("[data-k]").forEach(b => {
-  b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); vdKey(b.dataset.k, true); };
-  b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => vdKey(b.dataset.k, false); b.oncontextmenu = e => e.preventDefault();
+// a finger may slide from one button to the next without lifting, two thumbs hold two pads; between them, the nearest
+$("#vd").querySelectorAll(".pad").forEach(p => {
+  const bs = [...p.querySelectorAll("[data-k]")];
+  const put = e => {
+    const near = bs.map(b => { const r = b.getBoundingClientRect(); return [Math.hypot(Math.max(r.left - e.clientX, 0, e.clientX - r.right), Math.max(r.top - e.clientY, 0, e.clientY - r.bottom)), b.dataset.k]; }).sort((a, b) => a[0] - b[0])[0];
+    if (near[0] < 40) VDP.set(e.pointerId, near[1]); else VDP.delete(e.pointerId); show(); };
+  const show = () => bs.forEach(b => vdKey(b.dataset.k, [...VDP.values()].includes(b.dataset.k)));
+  p.onpointerdown = e => { e.preventDefault(); try { p.setPointerCapture(e.pointerId); } catch {} put(e); };
+  p.onpointermove = e => { if (VDP.has(e.pointerId) || e.buttons) put(e); };
+  p.onpointerup = p.onpointercancel = p.onlostpointercapture = e => { VDP.delete(e.pointerId); show(); }; p.oncontextmenu = e => e.preventDefault();
 });
 $("#vd-close").onclick = () => vdLeave(false); $("#vd-home").onclick = () => vdLeave(true);
 async function vcAct(action, where) {

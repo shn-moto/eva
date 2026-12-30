@@ -182,6 +182,7 @@ COLS = "id, ts, role, speaker, text, dialog, woke, stt, audio, keep, text_heard,
 
 
 @app.get("/")
+@app.get("/drive")      # the vacuum's game screen for a phone: the same file, its script looks at the path
 def page():
     # no-cache: a new version of the page shows at once (the old one stayed after a deploy)
     return HTMLResponse(open(os.path.join(HERE, "index.html"), encoding="utf-8").read(),

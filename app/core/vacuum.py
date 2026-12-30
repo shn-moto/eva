@@ -550,8 +550,8 @@ def watch():
                 if st != last and last is not None:      # the page's journal (admin «Пылесос»: eva_log)
                     log(f"vacuum: status {last} -> {st}" + (f" ({s['flag']})" if s.get("flag") not in (None, "none") else "")
                         + f", battery {s.get('battery')}%" + (f", error: {s['error']}" if s.get("error") else ""))
-                if vacrescue.HOLD[0]:           # a misplaced start is being done again: its map, its dock are there
-                    last = st
+                if vacrescue.HOLD[0]:           # a start's wake, or a misplaced one done again: its map, its dock are there
+                    last = "docked" if st == "manual_control" else st       # else its dock after it looks like a run's end
                     time.sleep(20)
                     continue
                 # idle -> docked: put there by hand, or by the rescue between two polls (2026-12-19: the run's
@@ -584,19 +584,22 @@ def busy():
 
 def _from_dock(st, what, go):
     """Run go() - a start - with the reference map in its head when it leaves the dock (core/vacmapbak.py; user,
-    2026-12-07: «с базы он должен всегда стартовать с эталонной картой в голове»). Not there: the reference goes
-    back (a reboot, ~2 min) and go() runs after it. -> the line for the person."""
-    if st == "docked" and vacmapbak.in_head() is False:
+    2026-12-07: «с базы он должен всегда стартовать с эталонной картой в голове») and its place on it checked
+    (vacrescue.wake, ~15 s). Not in its head: the reference goes back first (a reboot, ~2 min). -> the line for the person."""
+    if st == "docked":
+        asked, head = time.time(), vacmapbak.in_head()
+
         def later():
-            if vacmapbak.restore():
-                try:
+            try:
+                if not vacrescue.wake(what, asked):
                     go()
-                except Exception as e:
-                    log(f"vacuum: start after the reference: {e}")
-            else:
-                log(f"vacuum: start failed: the reference map did not load, {what} not started")
-        threading.Thread(target=later, daemon=True, name="vacuum-ref-start").start()
-        return f"Пылесос сначала вспомнит карту, это минуты две, и поедет убирать: {what}."
+            except Exception as e:
+                log(f"vacuum: start from the dock: {e}")
+                vacrescue._tell(f"{conf().get('name') or 'Пылесос'} не поехал убирать {what}: не отвечает.")
+        threading.Thread(target=later, daemon=True, name="vacuum-dock-start").start()
+        if head is False:
+            return f"Пылесос сначала вспомнит карту, это минуты две, и поедет убирать: {what}."
+        return f"Пылесос сверится с картой и секунд через двадцать поедет убирать: {what}."
     go()
     return f"Пылесос поехал убирать: {what}."
 
@@ -658,6 +661,8 @@ def _next_room(jobs, st):
     -> True when it cleans; the start is checked here, so the 30 s check only from the dock."""
     for _ in range(2):
         st = _pause_then(st)
+        if st == "docked" and vacrescue.wake(jobs[0][0], time.time()):
+            return False
         _job_start(jobs, verify=st == "docked")
         for _ in range(10):
             time.sleep(2)
@@ -792,7 +797,13 @@ def act(action, where=""):
         if action == "locate":
             _call("/capabilities/LocateCapability", {"action": "locate"})
             return "Пылесос подал голос."
+        waking = vacrescue._waking.locked()         # on the dock, a start about to go
         vacrescue.cancel()              # a person drives it now: a rescue in progress steps aside
+        if waking:
+            if action != "start":
+                log(f"vacuum: {action}: the start on the dock dropped")
+                return "Пылесос остаётся на базе."
+            st = "docked"
         if action == "start":
             if where:
                 ts, jobs, why = plan_jobs(where)
