@@ -116,6 +116,7 @@ def send_home():
     """Home from any state: a zone ignores a bare Home and kept cleaning (2026-12-11, tried live) - paused first."""
     _pause_then(state().get("status"))
     _call(BASIC, {"action": "home"})
+    vacslip.ensure("returning")             # its watch takes it round the dock's corner (vacdock.round_corner)
 
 
 def _say_state(s):

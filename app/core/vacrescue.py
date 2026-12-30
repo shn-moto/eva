@@ -50,6 +50,7 @@ NEAR_DOCK = profile.tune("vacuum.near_dock", 2.0)          # m from the dock: th
 RETRY_ERRORS = {"2", "7", "8"}
 GAVE_UP_SOUNDS = ("return_no.wav", "return_yes.wav", "back_dock_nearby.wav")
 _job = {"thread": None, "cmd_at": 0.0, "armed": True}
+_checking = threading.Lock()
 HOLD = [False]          # a misplaced start is being done again: the rooms waiting (vacuum.chain) and a deploy wait too
 
 
@@ -67,10 +68,21 @@ def _ssh(cmd, timeout=12):
     return vacvoice.ssh(cmd, timeout=timeout)
 
 
+def _said(n):
+    """-> its uptime, then the last `n` things it said, as its event log has them; None without ssh. With its sound off
+    it writes no DoSpeaker line at all (2026-12-30: muted, it gave up at the dock's corner and nobody came), so the
+    same is read from what it does: its way back ended off the dock, its last relocation failed."""
+    return _ssh("cut -d' ' -f1 /proc/uptime; { grep -a DoSpeaker /run/shm/EVENTTASK_normal.log | tail -n %d; "
+                "awk '/Pop event.*RE_Nav_BackComplete/{b=$1} /State transit from .BackToDock. to .Standby./ && b && $1-b<500"
+                "{l=$1} END{if(l) print l, \"muted /back_dock_nearby.wav\"}' /run/shm/EVENTTASK_normal.log; "
+                "awk '$2==\"relocate_result\"{r=$3; t=$1} END{if(t && r!=1) printf \"%%d muted /relocate_failed.wav\\n\", t*1000}'"
+                " /run/shm/SLAM_fprintf.log; }" % n)
+
+
 def _said_gave_up(within=300):
-    """Did the robot itself give up on its dock in the last `within` s? Its event log's last speaker lines
-    against its uptime (the log's first column is ms since boot)."""
-    out = _ssh("cut -d' ' -f1 /proc/uptime; grep -a 'DoSpeaker' /run/shm/EVENTTASK_normal.log | tail -3")
+    """Did the robot itself give up on its dock in the last `within` s? What it said last against its uptime (the
+    log's first column is ms since boot)."""
+    out = _said(3)
     if not out:
         return False
     lines = out.split("\n")
@@ -262,7 +274,7 @@ def _run(why):
 
     by_hand = parked = False
     for k in range(1, TRIES + 1):
-        if not wait(20 if k == 1 or by_hand else EVERY):
+        if not wait(5 if k == 1 else 20 if by_hand else EVERY):
             return
         robot, dock, room = _where()
         if robot:
@@ -582,6 +594,8 @@ def verify_start(what, after=30, again=None, n=0, replaced=0):
             except Exception as e:
                 log(f"vacuum: the place at the start: {e}")
         time.sleep(max(0.0, after - (time.time() - asked)))
+        while HOLD[0] and time.time() - asked < 200:        # taken round the dock's corner on its way back
+            time.sleep(2)
         try:
             st = _attrs()
         except Exception:
@@ -591,7 +605,7 @@ def verify_start(what, after=30, again=None, n=0, replaced=0):
             # it may try for a minute at a doorway first and give up then (2026-12-11 21:58: zone_failed at 61 s,
             # the 30 s look saw «cleaning» and nobody was told): watched a little longer, for its own sound
             t0 = time.time()
-            while st.get("status") in ("cleaning", "moving", "paused") and time.time() - t0 < ZONE_WATCH:
+            while (st.get("status") in ("cleaning", "moving", "paused") or HOLD[0]) and time.time() - t0 < ZONE_WATCH:
                 time.sleep(5)
                 try:
                     st = _attrs()
@@ -604,7 +618,7 @@ def verify_start(what, after=30, again=None, n=0, replaced=0):
             # no zone is done in half a minute: going home already is a refusal (2026-12-11: «канарейки», a zone
             # wholly outside its map - docked -> returning in 20 s, the check took it for a start, nobody was told)
             t0 = time.time()
-            while st.get("status") == "returning" and time.time() - t0 < 150:
+            while (st.get("status") == "returning" or HOLD[0]) and time.time() - t0 < 150:  # HOLD: vacdock.round_corner
                 time.sleep(5)
                 try:
                     st = _attrs()
@@ -615,7 +629,7 @@ def verify_start(what, after=30, again=None, n=0, replaced=0):
             span += time.time() - t0
         elif st.get("status") in ("cleaning", "moving", "paused"):
             return
-        out = _ssh("cut -d' ' -f1 /proc/uptime; grep -a 'DoSpeaker' /run/shm/EVENTTASK_normal.log | tail -4") or ""
+        out = _said(4) or ""
         lines = out.split("\n")
         reason = ""
         try:
@@ -732,7 +746,13 @@ def lost_map(lines, after):
 
 
 def check(prev, status):
-    """From vacuum.watch() on every poll: start the job when the robot got stuck. -> True if it started."""
+    """From vacuum.watch() on every poll and from vacslip's watch as soon as a way home ends off the dock: start the
+    job when the robot got stuck. -> True if it started."""
+    with _checking:
+        return _check(prev, status)
+
+
+def _check(prev, status):
     if status in ("docked", "cleaning"):
         _job["armed"] = True
     if not _job["armed"] or (_job["thread"] and _job["thread"].is_alive()):

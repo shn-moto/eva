@@ -159,11 +159,23 @@ def _status():
 
 
 def _watch():
-    hist, idle_since, st, st_at = [], None, _status(), time.time()
+    from core import vacdock
+    hist, idle_since, st, st_at, homing = [], None, _status(), time.time(), False
     while True:
         now = time.time()
-        if now - st_at > 15:
-            st, st_at = _status(), now
+        if now - st_at > 5:                     # the hall is ~15 s from the dock: round its corner in time
+            was, (st, st_at) = st, (_status(), now)
+            if was == "returning" and st == "idle":
+                _rescue().check(was, st)        # gave up at the dock: at once, not at the minute's poll
+        if st in ("docked", "cleaning"):
+            homing = False
+        if st == "returning" and not homing:
+            homing = True                       # once a way home
+            try:
+                if vacdock.round_corner(now):
+                    hist, st, st_at = [], _status(), time.time()
+            except Exception as e:
+                log(f"vacuum dock: round the corner: {e}")
         if st not in ACTIVE:
             idle_since = idle_since or now
             if now - idle_since > 60:

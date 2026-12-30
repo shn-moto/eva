@@ -379,6 +379,62 @@ def open_place(w, dock):
     return out
 
 
+def round_corner(t0):
+    """On its way home from the corner's side: first to the open place in front of the dock, from there it parks itself
+    (2026-12-30, the user: «проезд до коридора и только потом паркинг, долбим и без толку»; from the hall it came along
+    the wardrobe, stopped 18 cm short, turned for half a minute and gave up). By its own navigation, whoever sent it
+    home. `t0`: a person's command after it ends this. -> True when it has been sent home from there."""
+    from core import vacrescue, vacslip
+    v = _vac()
+    mine = lambda: vacrescue._job["cmd_at"] <= t0
+    if v.chain_busy():                          # the next room is about to be sent from where it is
+        return False
+    if (v.state().get("battery") or 0) < 30:    # home to charge in the middle of a run: it goes on after it by itself
+        return False
+    d, p = dock_pose(), vacslip.poses()
+    if not d or not p:
+        return False
+    dx, dy = p[0][0] - d[0], p[0][1] - d[1]
+    ahead, aside = dx * math.cos(d[2]) + dy * math.sin(d[2]), dy * math.cos(d[2]) - dx * math.sin(d[2])
+    if math.hypot(ahead, aside) < 0.6:          # parking already: the rescue is for that
+        return False
+    w = walls()
+    side = lead(w, d) if w else 0
+    if not side or aside * side > 0 and abs(aside) > 0.3:       # no corner, or it comes from the open side anyway
+        return False
+    q = next(iter(open_place(w, d)), None)
+    if not q or not mine():
+        return False
+    before, vacrescue.HOLD[0] = vacrescue.HOLD[0], object()     # the minute's watch: this is no end of a run
+    hold = vacrescue.HOLD[0]
+    try:
+        if v._pause_then("returning") not in ("paused", "idle"):        # on the dock by now, or an error
+            return False
+        if not mine():
+            return False
+        try:
+            v._call("/capabilities/GoToLocationCapability", {"action": "goto", "coordinates": {
+                "x": round(2560 + 100 * q[0]), "y": round(2560 - 100 * q[1])}})
+            t, went = time.time(), False
+            while time.time() - t < 90 and mine():
+                time.sleep(1.5)
+                st = vacslip._status()
+                went = went or st == "moving"
+                if st not in ("moving", None) and (went or time.time() - t > 8):
+                    break
+        except Exception as e:
+            log(f"vacuum dock: round the corner: {e}")
+        if not mine():
+            return False
+        p = vacslip.poses()
+        log("vacuum dock: home round the corner: " + (f"{math.hypot(p[0][0] - q[0], p[0][1] - q[1]) * 100:.0f} cm from the open place" if p else "its place not told"))
+        v.send_home()
+        return True
+    finally:
+        if vacrescue.HOLD[0] is hold:
+            vacrescue.HOLD[0] = before
+
+
 def out_of_corner(stop=lambda: False, limit=90):
     """Stuck by the dock's corner: out into the open by hand, no more - «home» from there it does itself (2026-12-26,
     the user: «завести его в коридор немного и отпустить дальше самому парковаться»). -> True when it stands there;
