@@ -25,9 +25,13 @@ SHRINK = 0.2
 TOP = 5
 QUIET = 0.25                                  # a window this much below the phrase's level is a pause
 VERSION = 1
+THREADS = 3                                   # low priority, a core each: a day of 1500 phrases on one took over half an hour
 BACK_DAYS = 3                                 # days read by itself after a start, the newest first
 _cv = threading.Condition()
 _asked, _new = collections.deque(), collections.deque()       # clips a person looks at; the ear's fresh ones
+_back = collections.deque()                   # the last days, read when nothing else waits
+_busy = set()                                 # clips being read now: one may wait in two queues
+_file = threading.Lock()
 _done = {}                                    # day -> {(clip, from)}
 _lens = [None, None]
 
@@ -168,7 +172,7 @@ def _one(audio, emb):
         g, t, who = score(a[int(f * SR):int(to * SR) if to else None], emb, eye)
         lines.append({"a": name, "f": f, "s": None if g is None else round(g, 3),
                       "t": None if t is None else round(f + t, 2), "p": who, "v": VERSION})
-    with open(os.path.join(st.LOG_DIR, day, "mix.jsonl"), "a", encoding="utf-8") as fh:
+    with _file, open(os.path.join(st.LOG_DIR, day, "mix.jsonl"), "a", encoding="utf-8") as fh:
         fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in lines))
     _day_done(day).add(name)
     return True
@@ -188,27 +192,34 @@ def _run():
     while st.VOICES is None or not st.VOICES.loaded:
         time.sleep(5)
     emb = _extractor()
-    back = collections.deque(a for d in st.log_days()[::-1][:BACK_DAYS] for a in _logged(d))
     n, t0 = 0, time.time()
     while True:
         with _cv:
             # a fresh phrase waits 5 s: who said it is written into its json after the answer
-            while not _asked and not back and not (_new and time.time() - _new[0][1] >= 5):
+            while not _asked and not _back and not (_new and time.time() - _new[0][1] >= 5):
                 _cv.wait(5)
-            audio = _new.popleft()[0] if _new and time.time() - _new[0][1] >= 5 else (_asked or back).popleft()
+            audio = _new.popleft()[0] if _new and time.time() - _new[0][1] >= 5 else (_asked or _back).popleft()
+            if audio in _busy:
+                continue
+            _busy.add(audio)
         try:
             n += _one(audio, emb)
         except Exception as e:                    # one bad clip never stops the rest
             print("purity:", audio, repr(e), flush=True)
             _day_done(audio.split("/")[0]).add(audio.split("/")[-1])          # not again and again
+        finally:
+            with _cv:
+                _busy.discard(audio)
         if n and n % 500 == 0:
-            print(f"purity: {n} phrases read in {time.time() - t0:.0f} s, waiting {len(_asked) + len(back)}", flush=True)
+            print(f"purity: {n} phrases read in {time.time() - t0:.0f} s, waiting {len(_asked) + len(_back)}", flush=True)
             n, t0 = 0, time.time()
 
 
 def start():
     if S().LOG_DIR:
-        threading.Thread(target=_run, daemon=True, name="purity").start()
+        _back.extend(a for d in S().log_days()[::-1][:BACK_DAYS] for a in _logged(d))
+        for k in range(THREADS):
+            threading.Thread(target=_run, daemon=True, name=f"purity-{k}").start()
 
 
 def fresh(audio):
