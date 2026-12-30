@@ -15,7 +15,7 @@ RUN pip uninstall -y onnxruntime && pip install --no-cache-dir "onnxruntime-gpu[
 RUN apt-get update && apt-get install -y --no-install-recommends libspeexdsp1 && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY stt_server.py voices.py hear.py rescan.py purity.py ear_stream.py ear_null.py giga_gpu.py silero_vad.onnx doa_geometry.json /app/
+COPY stt_server.py voices.py hear.py rescan.py purity.py pitch.py ear_stream.py ear_null.py giga_gpu.py silero_vad.onnx doa_geometry.json /app/
 
 # OPENBLAS_NUM_THREADS: numpy's small matrix products (the RNNT search's steps) spun 16 threads -
 # 27 ms of the search instead of 7 (2026-12-05)

@@ -17,6 +17,8 @@ import time
 import wave
 
 import numpy as np
+
+import pitch
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
@@ -709,6 +711,7 @@ VOICES = None
 if VOICE_DSN:
     import voices as _voices_mod
     VOICES = _voices_mod.VoiceBase(VOICE_DSN)
+    VOICES.pitch_of = pitch.of_clip
 
     def _voices_load():
         while True:

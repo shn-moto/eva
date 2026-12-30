@@ -43,6 +43,13 @@ def tune(key, default):
 
 
 AUTO_MAX, AUTO_MIN_SEC, AUTO_MIN_SIM, AUTO_MIN_LEAD = 30, 2.0, 0.6, 0.2
+# ... and the prints a person vouched for must say the same by themselves: a learnt print drew the next one like it, and
+# in two weeks 21 of the 29 learnt prints of one voice were ones they would not have signed - a video's narrator among
+# them, who was then signed as her 56 times of 63 (2026-12-30)
+AUTO_OWN_LEAD = tune("voices.auto_own_lead", 0.12)
+# a voice is not signed on a phrase lower than it ever goes (pitch.py): the 3rd percentile of its corrected phrases less
+# LOW_PAD; fewer than LOW_MIN phrases - no limit. No upper limit: a raised voice goes high (the user, 2026-12-30)
+LOW_MIN, LOW_PAD = 10, 0.05
 THRESHOLD = tune("voices.threshold", 0.5)
 # over the next known voice (profiles cross at up to 0.49). 0.1 -> 0.12 (todo 2, 2026-12-05): on the
 # 180 phrases corrected on the admin page (30 days) 0.1 named 102 right, 2 wrong (Лиза for Соня),
@@ -126,6 +133,8 @@ class VoiceBase:
         self.clusters = {}            # "гость-N" -> {"embs", "count", "first", "last"}
         self.self_ = []               # her own voice
         self._ghost, self._ghost_key = set(), None
+        self.pitch_of = None          # clip -> Hz (pitch.of_clip), set by the server; None - no limits
+        self.lowest = {}              # name -> the lowest pitch of that voice
         self._eye, self._eye_raw, self._eye_rev, self.rev = None, None, -1, 0      # lens(); rev: the prints changed
         self.people = {}              # name -> {"aliases": set, "family": bool}
         self.enroll = {"name": None, "embs": [], "until": 0.0}
@@ -172,9 +181,25 @@ class VoiceBase:
                              for n, embs, cnt, f, l in c.execute("SELECT name, embs, count, first, last FROM voice_guests")}
             self.people = {n: {"aliases": {a.lower() for a in al}, "family": fam}
                            for n, al, fam in c.execute("SELECT name, aliases, family FROM voice_people")}
+            self._pitches([(r[1], r[4]) for r in rows if r[3] == "correction" and r[4] and r[0] not in old])
             self.loaded = True
         log(f"loaded: {', '.join(f'{k} {len(v)}+{len(self.auto.get(k, []))}' for k, v in self.profiles.items())}; "
             f"guests {len(self.clusters)}, self {len(self.self_)}")
+
+    def _pitches(self, clips):
+        """clips: [(voice, its corrected clip)] -> how low each family voice goes."""
+        got = {}
+        for name, audio in clips if self.pitch_of else ():
+            hz = self.pitch_of(audio) if self.family(name) else None
+            if hz:
+                got.setdefault(name, []).append(hz)
+        self.lowest = {k: round(float(np.percentile(v, 3)) * (1 - LOW_PAD)) for k, v in got.items() if len(v) >= LOW_MIN}
+        if self.lowest:
+            log("never lower than: " + ", ".join(f"{k} {a} Hz" for k, a in self.lowest.items()))
+
+    def fits(self, name, hz):
+        """Can this voice be that low? Yes when either is not known."""
+        return hz is None or hz >= self.lowest.get(name, 0)
 
     @staticmethod
     def superseded(rows):
@@ -273,29 +298,35 @@ class VoiceBase:
                     best, sim = name, s
         return best, sim
 
-    def rank(self, emb, top=6):
+    def rank(self, emb, top=6, hz=None):
         """[[voice, similarity]] best first, strangers' profiles too, every print of theirs: for the brain's
         question «is it surely an adult», where which of the two adults it is does not matter."""
         emb = _unit(emb)
         with self.lock:
             voices = self._voices(ghosts=True)
         # raw: the adults' switch costs money, there a one-phrase stranger counts in full
-        best = sorted(((self._best(emb, [(k, v)], raw=True)[1], k) for k, v in voices.items() if v), reverse=True)
+        best = sorted(((self._best(emb, [(k, v)], raw=True)[1], k) for k, v in voices.items() if v and self.fits(k, hz)),
+                      reverse=True)
         return [[k, round(s, 3)] for s, k in best[:top]]
 
-    def nearest(self, emb):
+    def nearest(self, emb, hz=None):
         """The closest family voice whatever the rules say: (label, sim, lead over the next).
-        For a phrase left "unknown" (one short word): the listeners may take it as a guess."""
+        For a phrase left "unknown" (one short word): the listeners may take it as a guess. The lead is 0 - no guess -
+        for a voice that is never that low, and when the whitened prints name another one (2026-12-30: the
+        little one was guessed as her sister, 0.66 +0.09, while they said it was her)."""
         emb = _unit(emb)
         with self.lock:
             voices = self._voices()
+            told = self._told(emb[None])
         name, sim = self._best(emb, voices.items())
         if name is None:
             return None, 0.0, 0.0
+        if not self.fits(name, hz) or (told and name in told[0][2] and told[0][0] != name):
+            return name, sim, 0.0
         _, second = self._best(emb, ((k, v) for k, v in voices.items() if k != name))
         return name, sim, sim - max(second, 0.0)
 
-    def kin(self, emb):
+    def kin(self, emb, hz=None):
         """Surely one of the family, though not told which: the family voices it may be, the nearest first; [] when a
         stranger is as near. For a question whose answer is the same whoever of them asks (user, 2026-12-30: «где
         папа» must work whichever of the sisters weighs more)."""
@@ -303,10 +334,10 @@ class VoiceBase:
         with self.lock:
             best = {k: self._best(emb, [(k, v)])[1] for k, v in self._voices().items() if v}
         fam = sorted(((s, k) for k, s in best.items() if self.family(k)), reverse=True)
-        if not fam or fam[0][0] < KIN_MIN \
+        if not fam or fam[0][0] < KIN_MIN or not self.fits(fam[0][1], hz) \
                 or fam[0][0] - max((s for k, s in best.items() if not self.family(k)), default=-1.0) < STRANGER_LEAD:
             return []
-        return [k for s, k in fam if fam[0][0] - s < ID_MARGIN]
+        return [k for s, k in fam if fam[0][0] - s < ID_MARGIN and self.fits(k, hz)]
 
     def _near_other(self, emb, name):
         e = np.asarray(emb, dtype=np.float32)
@@ -339,12 +370,15 @@ class VoiceBase:
             log(f"guest clusters pruned: {len(drop)} ({sum(w == 'old' for _, w in drop)} old), left {len(self.clusters)}")
         self.pruned = now
 
-    def _learn(self, name, emb, sim, second, dur):
+    def _learn(self, name, emb, sim, second, dur, audio=None):
         """A long phrase recognised beyond doubt adds its print (the newest
         AUTO_MAX per person): recognition follows the rooms and distances."""
         if dur < AUTO_MIN_SEC or sim < AUTO_MIN_SIM or sim - second < AUTO_MIN_LEAD or sim > 0.97:
             return
-        pid = self._add_print(name, emb.tolist(), "auto")
+        own = {k: float((self._rows(v) @ emb).max()) for k, v in self.profiles.items() if v}
+        if own.get(name, -1.0) - max((s for k, s in own.items() if k != name), default=-1.0) < AUTO_OWN_LEAD:
+            return
+        pid = self._add_print(name, emb.tolist(), "auto", audio)
         lst = self.auto.setdefault(name, [])
         lst.append((pid, emb.tolist()))
         self.rev += 1
@@ -424,11 +458,14 @@ class VoiceBase:
         o = np.argsort(-L, 1)
         return [(names[a], float(r[a] - r[b]), names) for r, a, b in zip(L, o[:, 0], o[:, 1])]
 
-    def _signed(self, best, told):
+    def _signed(self, best, told, hz=None):
         """best: {voice: the best plain similarity}, told: _told() of the phrase or None. -> (the voice it is signed
-        with or None, its similarity, the nearest other one's). One rule for a live phrase and for a rescan."""
+        with or None, its similarity, the nearest other one's). hz: the phrase's pitch. One rule for a live phrase and
+        for a rescan."""
         name = max(best, key=best.get)
         sim = best[name]
+        if not self.fits(name, hz):
+            return None, sim, max((s for k, s in best.items() if k != name), default=-1.0)
         ok, second = self._leads(name, sim, best, ID_MARGIN if sim >= THRESHOLD else LOW_MARGIN)
         if ok and sim >= LOW_THRESHOLD:
             return name, sim, second
@@ -448,12 +485,13 @@ class VoiceBase:
         like = self._best(emb, ((k, v) for k, v in self._voices().items() if self.family(k)), raw=True)[1]
         return like < NEW_LIKE and bool(single())
 
-    def identify(self, emb, dur, learn=True, skip_same=None, single=None):
+    def identify(self, emb, dur, learn=True, skip_same=None, single=None, hz=None, audio=None):
         """(label, similarity, known). label: profile name, or a guest cluster.
         learn=False: only look (a replay, a test) - no learning, no guest
         clusters, no enrollment sample. skip_same: prints this like the phrase
         are the phrase itself (it was learnt from) and do not count (a rescan).
-        single: see _may_number - without it no new guest number is given."""
+        single: see _may_number - without it no new guest number is given.
+        hz: the phrase's pitch (pitch.py), audio: its clip, kept with a learnt print."""
         emb = _unit(emb)
         with self.lock:
             voices = self._voices()
@@ -477,13 +515,13 @@ class VoiceBase:
             if name is not None and sim >= LOW_THRESHOLD:
                 best = {k: self._best(emb, [(k, v)])[1] for k, v in voices.items() if v}
                 told = self._told(emb[None], skip_same)
-                who, wsim, second = self._signed(best, told and told[0])
-                note = f"; whitened: {told[0][0]} +{told[0][1]:.2f}" if told else ""
+                who, wsim, second = self._signed(best, told and told[0], hz)
+                note = (f"; whitened: {told[0][0]} +{told[0][1]:.2f}" if told else "") + (f"; {hz:.0f} Hz" if hz else "")
                 if who:
                     if wsim - second < ID_MARGIN:
                         log(f"{who} {wsim:.2f} vs next {second:.2f}{note} - signed")
                     if learn:
-                        self._learn(who, emb, wsim, second, dur)
+                        self._learn(who, emb, wsim, second, dur, audio)
                     return who, round(wsim, 3), self.family(who)
                 if sim >= THRESHOLD:
                     log(f"{name} {sim:.2f}{note} - not sure, not recognised")
@@ -544,8 +582,9 @@ class VoiceBase:
                 B[i:i + chunk, k] = Sm[:, lab == k].max(1) - self._less(names[k])
         return names, B
 
-    def identify_many(self, embs, durs, skip_same=None):
-        """identify(learn=False) for many prints: [(label, sim, known)], the same rules."""
+    def identify_many(self, embs, durs, skip_same=None, clips=None):
+        """identify(learn=False) for many prints: [(label, sim, known)], the same rules. clips: their sounds - the
+        pitch is read for the signed ones only (it can but take a name away, and a clip costs ~10 ms)."""
         if not len(embs):
             return []
         E = self._rows(embs)
@@ -567,6 +606,8 @@ class VoiceBase:
             who, wsim, _ = self._signed({k: float(B[i, j]) for j, k in enumerate(names)}, told and told[i])
             out.append((who, round(wsim, 3), self.family(who)) if who and sim >= LOW_THRESHOLD
                        else ("unknown", round(sim, 3), False))
+            if clips and self.pitch_of and out[-1][0] in self.lowest and not self.fits(out[-1][0], self.pitch_of(clips[i])):
+                out[-1] = ("unknown", out[-1][1], False)
         return out
 
     def guests_of(self, embs):

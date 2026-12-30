@@ -21,6 +21,8 @@ import time
 
 import numpy as np
 
+import pitch
+
 SR = 16000
 MIN_SPEECH = 0.35                 # s of speech: less is a click, a cough
 SPK_SECONDS = 3.0                 # the first seconds are enough to know a voice
@@ -966,6 +968,7 @@ class Hearing:
             # sound (ear_stream.phrase_start), and «ева ты можешь …» was like the girls in its first 3 s and Иван
             # 0.71 whole (2026-12-15). A mixed phrase keeps its clean head.
             full = v
+            said = seg if seg is None or meta.get("mixed") is None else seg[:int(SR * (meta.get("head") or 0))]
             vf = int(SR * (meta.get("voice_from") or 0))
             spans = meta.get("voice_spans")
             if meta.get("mixed") is None and seg is not None and (spans or vf or len(seg) > SR * (SPK_SECONDS + 0.5)):
@@ -975,6 +978,7 @@ class Hearing:
                     else:
                         piece = seg[vf:]
                     p0 = float(np.abs(piece).max()) or 1.0
+                    said = piece
                     full = v = S().spk_emb((piece / p0 * 0.9).astype(np.float32)).round(5).tolist()
                     if spans:
                         log(f"#{meta.get('seq')} the voice from {spans} only (the one who asked)")
@@ -985,13 +989,15 @@ class Hearing:
             # the nearest voice and its lead over the next, before identify() may learn this very
             # print (then the phrase is 1.0 like itself): the lead is the confidence, shown in the
             # logs and the journal - one sim said nothing about the sisters, 0.62-0.67 apart (todo 2)
-            n, s, lead = vb.nearest(v)
-            rank, kin = vb.rank(v), vb.kin(v)
+            hz = pitch.pitch(said) if said is not None else None
+            n, s, lead = vb.nearest(v, hz)
+            rank, kin = vb.rank(v, hz=hz), vb.kin(v, hz)
             # a mixed phrase teaches nothing (mixed_at), nor one from a muted place: it is only recognised
             label, sim, known = vb.identify(v, meta.get("dur", 0),
                                             learn=not self.dry and meta.get("mixed") is None and not muted
                                             and not bird_over_voice(meta.get("sound")),
-                                            single=(lambda: S().one_voice(seg)) if seg is not None and not spans else None)
+                                            single=(lambda: S().one_voice(seg)) if seg is not None and not spans else None,
+                                            hz=hz, audio=memory_key(meta["audio"], meta.get("audio_span")) if meta.get("audio") else None)
             meta["speaker"] = {"label": label, "sim": sim, "known": known, "rank": rank, "kin": kin}
             if n == label:
                 meta["speaker"]["lead"] = round(lead, 3)

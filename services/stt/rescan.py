@@ -123,7 +123,8 @@ def _scan(days):
     rk = [r for r in rows if r[3] in have]
     hk = [(b, i) for b, i in heard if b in have]
     res = vb.identify_many([have[r[3]][0] for r in rk] + [have[b][0] for b, _ in hk],
-                           [have[r[3]][1] for r in rk] + [have[b][1] for b, _ in hk], skip_same=SAME)
+                           [have[r[3]][1] for r in rk] + [have[b][1] for b, _ in hk], skip_same=SAME,
+                           clips=[r[3] for r in rk] + [b for b, _ in hk])
     selfs = vb.self_sims([have[b][0] for b, _ in hk])
     for (uid, ts, speaker, audio, text), (label, sim, known) in zip(rk, res[:len(rk)]):
         if known and label != speaker:
@@ -197,7 +198,7 @@ def label_heard(days=30):
             LABEL["done"] += 1
         have = prints(todo, tick)
         keys = [b for b in todo if b in have]
-        res = vb.identify_many([have[b][0] for b in keys], [have[b][1] for b in keys])
+        res = vb.identify_many([have[b][0] for b in keys], [have[b][1] for b in keys], clips=keys)
         guests = vb.guests_of([have[b][0] for b in keys])
         for b, (label, sim, known), (g, gsim) in zip(keys, res, guests):
             if not known and g:
@@ -286,7 +287,7 @@ def groups(audios):
     if not keys:
         return {"groups": [], "items": {}}
     X = vb._rows([have[k][0] for k in keys])
-    res = vb.identify_many(X, [have[k][1] for k in keys], skip_same=SAME)
+    res = vb.identify_many(X, [have[k][1] for k in keys], skip_same=SAME, clips=keys)
     own = np.asarray(vb.self_sims(X)) >= SELF_MAX           # her echo is nobody's group
     fam = {k: vb._rows(v) for k, v in vb._voices().items() if vb.family(k) and v}
     names = list(fam)
@@ -336,7 +337,7 @@ def teach_group(speaker, audios):
     if not keys:
         return {"taught": 0}
     X = vb._rows([have[k][0] for k in keys])
-    res = vb.identify_many(X, [have[k][1] for k in keys], skip_same=SAME)
+    res = vb.identify_many(X, [have[k][1] for k in keys], skip_same=SAME, clips=keys)
     fam = {k: (X @ vb._rows(v).T).max(1) for k, v in vb._voices().items() if vb.family(k) and v}
     mine = next((v for k, v in fam.items() if vb.same_person(k, speaker)), None)
     other = [v for k, v in fam.items() if not vb.same_person(k, speaker)]
