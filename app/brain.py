@@ -135,6 +135,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True})
             except (ValueError, KeyError):
                 return self._json(400, {"error": "bad request"})
+        if self.path == "/mesh":
+            # core/sos.py: words from the mesh, aloud or to a Telegram chat (127.0.0.1 only)
+            from core import meshmsg
+            try:
+                return self._json(200, meshmsg.run(json.loads(body)))
+            except (ValueError, KeyError):
+                return self._json(400, {"error": "bad request"})
+            except Exception as e:
+                log(f"mesh: {e!r}")
+                return self._json(200, {"ok": False, "reply": type(e).__name__})
         if self.path == "/chat":
             try:
                 req = json.loads(body)

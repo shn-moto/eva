@@ -19,6 +19,7 @@ OUT = os.environ.get('OUT', '/out')                                       # answ
 FAMILY = os.environ.get('FAMILY_CHANNEL', 'family')
 ASK_AT = (0, 20, 60, 200, 400)                                            # s after the command; a board answers once in 3 min
 OUT_OLD = 600                                                             # s: a later answer is of no use
+WORDS = re.compile(r'(?i)@\w+\s*>\s*(say|скажи|tg|тг|telegram|телеграм)\b')          # words for somebody: app/core/meshmsg.py
 KEEP_DAYS = int(os.environ.get('KEEP_DAYS', '30'))
 
 SCHEMA = """
@@ -60,7 +61,8 @@ def command(db, p, node, now, hops, rssi, snr, relay, mqtt):
     text = (p['decoded'].get('text') or '').strip()
     if not re.match(r'@\w+\s*>', text):
         return
-    lat, lon = point(text) or (None, None)
+    # words for somebody («@eva>say(1)>купи 1,5 кг и 2,5 л») hold no coordinates of the sender
+    lat, lon = (None if WORDS.match(text) else point(text)) or (None, None)
     new = db.execute('insert or ignore into command(ts,node,text,lat,lon,packet) values(?,?,?,?,?,?)',
                      (now, node, text[:200], lat, lon, p.get('id'))).rowcount
     if new and lat is not None:                    # the newest point of the person: the map and «где Иван» take it too
@@ -125,7 +127,7 @@ def ask(db, asked, send, now=None):
     now = now or time.time()
     for cid, ts, node, text in db.execute('select id, ts, node, text from command where ts>? and lat is null', (now - ASK_AT[-1] - 60,)).fetchall():
         n = asked.get(cid, 0)
-        if n >= len(ASK_AT) or not re.search('sos|сос', text.lower()) or now - ts < ASK_AT[n]:
+        if n >= len(ASK_AT) or WORDS.match(text) or not re.search('sos|сос', text.lower()) or now - ts < ASK_AT[n]:
             continue
         if db.execute('select 1 from position where node=? and ts>=?', (node, ts)).fetchone():
             asked[cid] = len(ASK_AT)

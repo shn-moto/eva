@@ -6,12 +6,13 @@ who sent it is the board, the name before «>» is for the eye.
                      «Вижу»; again every REPEAT_S until one of them presses it, TIMES at most
     sos test         the same whole way, marked as a drill, to the sender alone
     ok | отбой       all is well: they are told, the repeats stop
+    say(1)>text      aloud at home, tg>Маша>text  to her Telegram: core/meshmsg.py (user, 2026-12-30)
 
 Every step is answered into the channel (files in /mesh-out, the receiver sends them): out there it is the only way to
 know that home got it. Lives in the Telegram process: no brain, no paid API, works while the brain restarts.
 Each time also aloud at home, at night too (user, 2026-12-24; core/alarm.py in the brain); a drill - by day only, once.
 
-    /var/lib/eva/sos.json  {"last": [id, ts], "chats": {name: telegram id}, "alarms": [...]}"""
+    /var/lib/eva/sos.json  {"last": [id, ts], "chats": {name: telegram id}, "alarms": [...], "jobs": [...]}"""
 import json
 import os
 import re
@@ -20,7 +21,7 @@ import threading
 import time
 import urllib.request
 
-from core import mesh, profile
+from core import mesh, meshmsg, profile
 from core.util import log
 
 FILE = os.environ.get("EVA_SOS", "/var/lib/eva/sos.json")
@@ -30,6 +31,9 @@ REPEAT_S, TIMES = 180, 6
 POINT_WAIT = 12                               # no coordinates in the signal: the board is asked, worth this wait
 RETRY_S = 15                                  # Telegram did not take it
 ALOUD = "http://127.0.0.1:8081/sos"
+BRAIN = "http://127.0.0.1:8081/mesh"
+SAY_S, TG_S = 600, 6 * 3600                   # how long a message is tried: words aloud soon make no sense
+TWICE_S = 60                                  # the same words again this soon: the radio's repeat, or the answer got lost
 DRILL_HOURS = range(9, 21)                    # a drill does not wake the children
 SAME_S = 180                                  # the shortcut sends it several times: one alarm
 OLD_S = 24 * 3600                             # not told any more after a long outage
@@ -141,18 +145,81 @@ def message(a, n=0):
     return "\n".join(lines + ["Сигнал пришёл по радио: мобильной связи там может не быть."])
 
 
+def queue(j, now):
+    log(f"sos: command {j['id']} from {j['who']}: {j['do']} to {j['to']!r}")
+    if not j["text"] or j["do"] == "tg" and not j["to"]:
+        return answer("пустое сообщение. Надо так: say(1)>текст или tg>имя>текст.")
+    jobs = S.setdefault("jobs", [])
+    same = next((o for o in jobs if all(o[k] == j[k] for k in ("node", "do", "to", "text")) and j["ts"] - o["ts"] < TWICE_S), None)
+    if same:
+        return answer(same["reply"]) if same.get("reply") else None
+    if now - j["ts"] > (SAY_S if j["do"] == "say" else TG_S):
+        return answer("команда дошла до меня слишком поздно, не выполнила.")
+    jobs.append(dict(j, got=now, next=0))
+
+
+def brain(j):
+    """-> (done?, her words); an exception never comes out: the job is tried again."""
+    try:
+        req = urllib.request.Request(BRAIN, data=json.dumps({k: j[k] for k in ("id", "ts", "who", "do", "to", "text")}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=40) as r:
+            out = json.loads(r.read())
+        return out.get("ok") is True, out.get("reply") or ""
+    except (OSError, ValueError) as e:
+        return False, f"{type(e).__name__} {str(e)[:100]}"
+
+
+def work(now=None):
+    """The messages of the queue, in a thread of its own: a slow Telegram must not hold up an SOS."""
+    now = now or time.time()
+    with LOCK:
+        due = [dict(j) for j in S.get("jobs", []) if not j.get("reply") and j["next"] <= now]
+    for c in due:
+        ok, out = brain(c)
+        with LOCK:
+            j = next((j for j in S.get("jobs", []) if j["id"] == c["id"]), None)
+            if not j:
+                continue
+            if ok:
+                j["reply"] = out
+                answer(out)
+            else:
+                _once(f"message {c['id']}", out)
+                j["next"] = now + RETRY_S
+                if now - j["got"] > (SAY_S if j["do"] == "say" else TG_S):
+                    j["reply"] = "не получилось сказать вслух." if j["do"] == "say" else f"{j['to']}: в Telegram так и не отправилось."
+                    answer(j["reply"])
+                elif not j.get("told") and now - j["got"] > 45:
+                    j["told"] = True
+                    answer("сообщение приняла, но пока не выходит. Пробую дальше.")
+            _save()
+
+
+def worker():
+    while True:
+        try:
+            work()
+        except Exception as e:
+            _once("work", repr(e))
+        time.sleep(1)
+
+
 def handle(row, now):
     cid, ts, node, text, lat, lon = row
     who = mesh.nodes().get(node)
     if not who or now - ts > OLD_S:
         return log(f"sos: command {cid} skipped: {'too old' if who else 'a board without a name'}")
+    job = meshmsg.parse(text)
+    if job:
+        return queue(dict(job, id=cid, ts=ts, node=node, who=who), now)
     m = re.match(r"@\w+\s*>\s*([^\W\d_]+)\s*([^\W\d_]*)", text)
     word = WORDS.get(m[1].lower()) if m else None
     test = bool(m) and m[2].lower() in ("test", "тест")
     log(f"sos: command {cid} from {who}: {word or 'unknown'}{' test' if test else ''}, point: {'yes' if lat is not None else 'no'}")
     mine = [a for a in S.setdefault("alarms", []) if a["node"] == node and "cancel" not in a]      # seen ones too
     if word is None:
-        return answer("не знаю такой команды. Есть sos, sos test и ok.")
+        return answer("не знаю такой команды. Есть sos, sos test, ok, say(1)>текст, tg>имя>текст.")
     if word == "ok":
         told = set()                          # two alarms, one «all is well»
         for a in mine:
@@ -298,6 +365,7 @@ def step(call, link, now=None):
             if a.get("cancel"):
                 cancelled(a, call)
         S["alarms"] = [a for a in S.get("alarms", []) if now - a["got"] < OLD_S]
+        S["jobs"] = [j for j in S.get("jobs", []) if now - j["got"] < OLD_S]
         if json.dumps(S) != before:
             _save()
 
@@ -306,6 +374,7 @@ def run(call, link):
     for name in {n for v in profile.MESH.get("sos", {}).values() for n in v}:
         if not chat_of(name):
             log(f"sos: {name} has no Telegram in photolib: will not be told")
+    threading.Thread(target=worker, daemon=True, name="mesh-messages").start()
     log(f"sos: watching the mesh, {sum(map(len, profile.MESH.get('sos', {}).values()))} to tell")
     while True:
         try:
