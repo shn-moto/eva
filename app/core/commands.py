@@ -263,7 +263,8 @@ def _simple(c, text, person):
     elif act in ("weather", "calendar"):
         r = {"day": arg if arg in ("today", "tomorrow", "week") else
              "week" if re.search(r"недел|дн", low) else "tomorrow" if "завтра" in low else
-             "today" if act == "weather" or "сегодн" in low else "tomorrow"}
+             "today" if act == "weather" or "сегодн" in low else "tomorrow",
+             "_text": "" if arg else said}
     elif act == "power":
         r = {}
     elif act == "vacuum":

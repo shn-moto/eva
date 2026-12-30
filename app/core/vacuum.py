@@ -912,7 +912,10 @@ def by_rules(text):
     low = (text or "").lower().replace("ё", "е")
     words = [w for w in re.findall(r"\w+", low) if w not in FILLER]
     from core import simple
-    if TIME_SAID.search(low) and ("кажд" in low or "послезавтра" in low or not simple.said_time(low)):
+    try:
+        if TIME_SAID.search(low) and ("кажд" in low or "послезавтра" in low or not simple.said_time(low)):
+            return None
+    except simple.NotSimple:            # a day said, not sure which (core/days.py)
         return None
     if not words or "не" in words or re.search(r"напомн|не забуд", low):
         return None

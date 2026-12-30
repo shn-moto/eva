@@ -5,7 +5,7 @@ once or on a repeat; and the family's birthdays from the tree, said at home."""
 import time
 
 import music
-from core import calendar as cal, identity, profile
+from core import calendar as cal, days as said_days, identity, profile
 from core.skills import Skill, Tool
 from core.speech import volume_get, volume_set
 from core.util import log
@@ -198,10 +198,10 @@ SHORT = {"remind": "напомнить", "music": "музыка", "alarm": "бу
 
 
 def day_brief(day="tomorrow"):
-    """What is planned, said aloud without Claude (core/simple.py): today | tomorrow | week."""
+    """What is planned, said aloud without Claude (core/simple.py): today | tomorrow | week | a date."""
     import datetime as dt
     today = dt.date.today()
-    span = {"today": (0, 0), "tomorrow": (1, 1), "week": (0, 6)}.get(day, (1, 1))
+    span = {"today": (0, 0), "tomorrow": (1, 1), "week": (0, 6)}.get(day) or ((day - today).days,) * 2
     occ = [(t, e) for t, e in cal.upcoming(span[1] + 2) if span[0] <= (t.date() - today).days <= span[1]]
 
     def item(t, e):
@@ -209,7 +209,8 @@ def day_brief(day="tomorrow"):
         extra = e.get("text") or e.get("title") or ""
         s = f"в {t.hour}:{t.minute:02d} {what}" + (f": {extra}" if extra and extra != what else "")
         return s + (f", для {e['who']}" if e.get("who") else "")
-    head = {"today": "Сегодня", "tomorrow": "Завтра", "week": "На неделю"}.get(day, "Завтра")
+    head = ({"today": "Сегодня", "tomorrow": "Завтра", "week": "На неделю"}.get(day)
+            or f"{DAYS[day.weekday()].capitalize()}, {said_days.label(day)}")
     if day == "week":
         # a repeat once («каждый день в 21:00 …»), not on each of seven days
         days, rep = {}, {}
@@ -224,7 +225,7 @@ def day_brief(day="tomorrow"):
     try:
         import photolib
         bd = [b for b in photolib.birthdays(days=span[1])
-              if day == "week" or b.startswith("сегодня" if day == "today" else "завтра")]
+              if day == "week" or b.startswith(("сегодня:", "завтра:")[span[1]] if span[1] < 2 else f"через {span[1]} дн.")]
     except Exception:
         bd = []
     out = f"{head}: " + ("; ".join(lines) if lines else "ничего не запланировано") + "."

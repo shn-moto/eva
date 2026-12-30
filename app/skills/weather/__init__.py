@@ -3,12 +3,13 @@ not pages). A web search for the weather brought cached pages a month old (a
 "forecast" from September for a November week, 2026-11-25) and many steps;
 this is one call, fresh, for home (profile household.weather: lat, lon, name)
 or any place by its name (Open-Meteo's geocoder)."""
+import datetime
 import json
 import time
 import urllib.parse
 import urllib.request
 
-from core import profile
+from core import days as said_days, profile
 from core.skills import Skill, Tool
 
 FORECAST = "https://api.open-meteo.com/v1/forecast"
@@ -99,14 +100,14 @@ def _t(x):
 
 
 def brief(day="today"):
-    """A short spoken forecast for home without Claude (core/simple.py): today | tomorrow | week."""
+    """A short spoken forecast for home without Claude (core/simple.py): today | tomorrow | week | a date."""
     where, err = _place("")
     if err:
         return err
     lat, lon, label = where
     q = urllib.parse.urlencode({
-        "latitude": lat, "longitude": lon, "timezone": TZ, "forecast_days": 7, "wind_speed_unit": "ms",
-        "current": "temperature_2m,weather_code",
+        "latitude": lat, "longitude": lon, "timezone": TZ, "forecast_days": 16 if isinstance(day, datetime.date) else 7,
+        "wind_speed_unit": "ms", "current": "temperature_2m,weather_code",
         "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,"
                  "wind_speed_10m_max"})
     d = _get(f"{FORECAST}?{q}")
@@ -126,6 +127,11 @@ def brief(day="today"):
             f"{DAYS[time.strptime(t, '%Y-%m-%d').tm_wday]} {one(i, False)}" for i, t in enumerate(dl.get("time", []))) + "."
     if day == "tomorrow":
         return f"Завтра {one(1)}."
+    if isinstance(day, datetime.date):
+        i = dl["time"].index(day.isoformat()) if day.isoformat() in dl.get("time", []) else None
+        if i is None or dl["temperature_2m_max"][i] is None:
+            return f"На {said_days.label(day)} прогноза нет: он только на две недели вперёд."
+        return f"{said_days.label(day).capitalize()}: {one(i)}."
     return f"Сейчас {_t(c.get('temperature_2m', 0))}°, {WMO.get(c.get('weather_code'), '')}. Сегодня {one(0)}."
 
 

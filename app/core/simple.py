@@ -28,7 +28,7 @@ lands in the history as a real tool call - else she redoes it."""
 import datetime as dt
 import re
 
-from core import router
+from core import days, router
 from core.util import log
 
 INTENTS = ("device_wake", "weather", "alarm_set", "remind", "timer", "photo_indexing", "photo_search", "calendar_day",
@@ -46,14 +46,33 @@ def _hm(s):
 def when(r, nearest=False):
     """The time said in the phrase itself when it is plain there (said_time), else the router's: it read «через 5
     минут» as 300 minutes (2026-12-11). -> a datetime in the future, or None."""
-    return said_time(r.get("_text")) or _when(r, nearest)
+    return said_time(r.get("_text"), r.get("query")) or _when(r, nearest)
+
+
+def _day(text, query=""):
+    """The day said in the phrase (core/days.py). -> (date, kind) or None; NotSimple when it is not sure which."""
+    try:
+        return days.day(text, query or "")
+    except days.Unclear as e:
+        raise NotSimple(str(e))
 
 
 def _when(r, nearest=False):
     """The router's time -> a datetime in the future, or None.
     minutes: from now; time "HH:MM" (+ day tomorrow): the next such moment. nearest: «в шесть» is the
-    nearer of 6:00 and 18:00 (a reminder); an alarm keeps the hour as said («в 7» = 7:00)."""
+    nearer of 6:00 and 18:00 (a reminder); an alarm keeps the hour as said («в 7» = 7:00).
+    A day said in the phrase wins over the router's "tomorrow" (2026-12-30: it said so for 01.01.2027); the hour is
+    then as said, and a date already past is returned as it is - the calendar refuses it aloud."""
     now = dt.datetime.now().replace(second=0, microsecond=0)
+    said = _day(r.get("_text"), r.get("query"))
+    if said:
+        day, kind = said
+        hm = _hm(r.get("time"))
+        if hm:
+            t = dt.datetime.combine(day, dt.time(*hm))
+            return t + dt.timedelta(days=7) if kind == "week" and t <= now else t
+        # «через неделю» alone: at this very hour; the router's minutes for it were 40320 (4 weeks)
+        return dt.datetime.combine(day, now.time()) if kind == "rel" else None
     if r.get("minutes"):
         m = int(r["minutes"])
         return now + dt.timedelta(minutes=m) if 0 < m <= 7 * 24 * 60 else None
@@ -61,8 +80,8 @@ def _when(r, nearest=False):
     if not hm:
         return None
     t = now.replace(hour=hm[0], minute=hm[1])
-    # "tomorrow" only when said: the router put it on «разбуди меня в семь вечера» at 17:28 (2026-12-04)
-    if r.get("day") == "tomorrow" and "завтр" in (r.get("_text") or "завтра").lower():
+    # "tomorrow" only when said (above): the router put it on «разбуди меня в семь вечера» at 17:28 (2026-12-04)
+    if r.get("day") == "tomorrow" and not r.get("_text"):
         return t + dt.timedelta(days=1)
     cands = [t, t + dt.timedelta(days=1)]
     if nearest and hm[0] < 12 and not r.get("part"):         # «6 утра» is the morning (time_by_rules)
@@ -75,19 +94,29 @@ SELF_NEXT = {"мне", "нам", "пожалуйста", "через", "в", "в
              "днём", "днем", "ночью", "что", "чтобы", "про", "о", "об", "ещё", "еще"}
 
 
+def _brief_day(r, default):
+    """The day a forecast or the calendar is asked for: today | tomorrow | week, or the date said - the router
+    has only the first three, «что у меня в пятницу» was answered with tomorrow (2026-12-30)."""
+    day = r.get("day") if r.get("day") in ("today", "tomorrow", "week") else default
+    said = _day(r.get("_text")) if day != "week" else None
+    if not said:
+        return day
+    return "tomorrow" if said[0] == dt.date.today() + dt.timedelta(days=1) else said[0]
+
+
 def _check_remind(text, what):
     """The router's reminder against the phrase itself (2026-12-04): «напомни маше в шесть купить хлеб» came as
     a reminder to the asker, and «напомни через час что суп» as «выключить суп» (copied from an example)."""
     if not text:
         return
-    words = re.findall(r"\w+", text.lower())
+    words = re.findall(r"\w+", days.split(text)[2].lower())      # «напомни первого января ...» is not for a person
     i = next((k for k, w in enumerate(words) if w.startswith("напомн")), None)
     if i is not None and i + 1 < len(words):
         nxt = words[i + 1]
         first = (re.findall(r"\w+", what.lower()) or [""])[0]
         if nxt not in SELF_NEXT and not nxt.isdigit() and nxt != first:
             raise NotSimple(f"a reminder for «{nxt}»?")
-    stems = {w[:5] for w in words}
+    stems = {w[:5] for w in re.findall(r"\w+", text.lower())}
     if any(w[:5] not in stems for w in re.findall(r"\w+", what.lower())):
         raise NotSimple(f"«{what}» is not in the phrase")
 
@@ -95,16 +124,17 @@ def _check_remind(text, what):
 def _say_time(t):
     now = dt.datetime.now()
     day = "" if t.date() == now.date() else "завтра в " if t.date() == now.date() + dt.timedelta(days=1) \
-        else t.strftime("%d.%m в ")
+        else days.label(t) + " в "
     return f"{day}{t.hour}:{t.minute:02d}"
 
 
-def said_time(text):
+def said_time(text, query=""):
     """A time said in the phrase -> a datetime ahead, or None: «в 5:00», «в 5 утра», «в 7 часов вечера», «завтра в 6:30»,
     «через 20 минут», «через час». A bare «в 5» is not taken (a number of something). A vacuum start with a time
-    goes to the calendar (2026-12-10: «Отправь максима убирать зал в 5:00» started it at 23:50 at once)."""
-    low = (text or "").lower()
-    m = re.search(r"через\s+(\d+|полчаса|час)\s*(мин\w*|час\w*|ч(?!\w))?", low)
+    goes to the calendar (2026-12-10: «Отправь максима убирать зал в 5:00» started it at 23:50 at once).
+    The day is taken out first: «через 2 дня» was 2 minutes, «на 01.01.2027» was 1:01 (2026-12-30)."""
+    low = days.split(text)[2].lower()
+    m = re.search(r"через\s+(\d+(?!\d|[.,]\d)|полчаса|час)\s*(мин\w*|час\w*|ч(?!\w))?", low)
     if m:
         g, unit = m.group(1), m.group(2) or ""
         mins = 30 if g == "полчаса" else 60 if g == "час" else int(g) * (60 if unit.startswith("ч") else 1)
@@ -119,7 +149,7 @@ def said_time(text):
             h = 0
         if h > 23 or mi > 59:
             continue
-        return _when({"time": f"{h}:{mi:02d}", "day": "tomorrow" if "завтр" in low else None, "_text": low})
+        return _when({"time": f"{h}:{mi:02d}", "_text": text, "query": query})
     return None
 
 
@@ -171,6 +201,8 @@ def run(intent, r, person, ask=False):
         if t:
             from core import cmdplan
             return cmdplan.vacuum_at(t, inp.get("room", ""), person)
+        if inp["action"] == "start" and _day(r.get("_text")):
+            raise NotSimple("another day without a time")        # «убери зал завтра» started it at once
         out = vacuum.act(inp["action"], inp.get("room", ""))
         return out, ("vacuum", inp, out)
     if intent == "imaginarium":
@@ -182,16 +214,17 @@ def run(intent, r, person, ask=False):
         return _where(r, person)
     if intent == "weather":
         from skills import weather
-        day = r.get("day") if r.get("day") in ("today", "tomorrow", "week") else "today"
+        day = _brief_day(r, "today")
         out = weather.brief(day)
-        return out, ("weather", {"days": 7 if day == "week" else 2}, out)
+        return out, ("weather", {"days": 2 if day in ("today", "tomorrow") else 7 if day == "week" else 16}, out)
     if intent == "calendar_day":
         from skills import calendar
-        day = r.get("day") if r.get("day") in ("today", "tomorrow", "week") else "tomorrow"
+        day = _brief_day(r, "tomorrow")
         if not person.may("known"):
             return "Не узнала голос: календарь рассказываю знакомым.", None
         out = calendar.day_brief(day)
-        return out, ("calendar_list", {"days": 7 if day == "week" else 2}, out)
+        n = {"today": 2, "tomorrow": 2, "week": 7}.get(day) or max(1, min(60, (day - dt.date.today()).days + 1))
+        return out, ("calendar_list", {"days": n}, out)
     if intent == "power":
         from skills import power
         if not person.may("adult"):
@@ -373,10 +406,13 @@ def _youtube(intent, r, person):
 def time_by_rules(text):
     """The time and the subject of a short command read without the router -> {"time" | "minutes", "day", "query"} or
     None: «7:30», «завтра в 6», «7 вечера», «через 20 минут выключить суп» (2026-12-26: @будильник and @напомни were
-    dead while the GPU was photolib's). Digits only; another day or a repeat is not guessed."""
-    low = " " + (text or "").lower().replace("ё", "е") + " "
-    if re.search(r"послезавтра|кажд|ежедн|по будн|понедельн|вторник|\bсред[уа]\b|четверг|пятниц|суббот|воскрес", low):
+    dead while the GPU was photolib's). Digits only; the day is core/days.py's, a repeat is not guessed."""
+    try:
+        said = days.day(text)
+    except days.Unclear:
         return None
+    text = days.split(text)[2]
+    low = " " + (text or "").lower().replace("ё", "е") + " "
     out = {}
     m = re.search(r"(?<!\w)через\s+(?:(полчаса)|(\d+)?\s*(мин\w*|м|час\w*|ч))(?!\w)", low)
     if m:
@@ -396,8 +432,8 @@ def time_by_rules(text):
         if h > 23 or mi > 59:
             return None
         out["time"], out["part"] = f"{h:02d}:{mi:02d}", part
-        if re.search(r"(?<!\w)завтра(?!\w)", low):
-            out["day"] = "tomorrow"
+        if said and said[0] == dt.date.today() + dt.timedelta(days=1):
+            out["day"] = "tomorrow"         # another day: when() reads it in the phrase again
     i, j = max(0, m.start() - 1), m.end() - 1                 # low has one space more in front
     body = (text or "")
     left = "" if m.re.pattern.startswith(r"\s*(?:завтра") else body[:i] + " " + body[j:]
