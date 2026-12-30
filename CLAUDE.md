@@ -108,6 +108,8 @@ Reasons and measurements: `docs/EAR-AUDIT-2026-11-26.md` (the end). In short:
 - **How low a voice goes** (2026-12-30, `services/stt/pitch.py`): a voice is not signed on a phrase lower than its corrected
   phrases ever were (a video's narrator was signed as one of the women 53 times of 61); no upper limit - people shout.
   She learns a print only when the enrolled and corrected ones alone say the same name (`AUTO_OWN_LEAD`).
+- **A voice to ignore** (2026-12-30, `voices.py` `ignore`): «-» as the speaker on the admin page - a phrase like that voice
+  (>= .73, .10 nearer to it than to any vouched family print) is nobody's; naming the phrase takes the mark back.
 - **One person or several** (2026-12-30, `services/stt/purity.py`): every logged phrase read beside the ear by the family's
   prints, whitened; results in `<log>/<day>/mix.jsonl`. The journal's people list and the teaching take clean ones only.
 - Voice prints: re-make the correction prints after any change of the chain

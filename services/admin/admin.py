@@ -767,8 +767,7 @@ async def correct(request: Request):
     if b.get("id"):
         uid = int(b["id"])
         if speaker == "-":
-            # «-»: not who she said, somebody unknown - the hub gives the voice a
-            # stranger's name (its guest group's number, or a new one) and learns it
+            # «-»: a video, the TV, somebody outside - the hub does not listen to that voice any more (voices.ignore)
             with db() as c:
                 r0 = c.execute("SELECT speaker, speaker_heard, audio FROM utterances WHERE id = %s", (uid,)).fetchone()
             if not r0 or not r0[2]:

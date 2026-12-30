@@ -1139,7 +1139,7 @@ function edit(i) {
   const ed = document.createElement("div");
   ed.className = "editor";
   ed.innerHTML = `<textarea spellcheck="true"></textarea>
-    <input list="speakers" placeholder="кто говорит">
+    <input list="speakers" placeholder="кто говорит; минус «-» — чужой голос, не слушать">
     <div class="btns"><button class="save" title="Ctrl+Enter">Сохранить</button><button class="cancel" title="Esc">Отмена</button></div>
     <div class="was">${r.text_heard ? `распознано: <s>${esc(r.text_heard)}</s>` : "Как правильно? Распознанный текст останется для анализа."}
       ${r.has_audio ? " · пробел в поле не играет, ▶ в строке выше — играет" : ""}</div>`;
@@ -1158,11 +1158,14 @@ function edit(i) {
     if (!r.id && res && res.id) { r.id = res.id; r.role = "user"; r.text_heard = r.text_heard || r.text; r.corrected = false; }
     // a stranger named: the phrase left the memory - a heard clip with the mark now
     if (res && res.removed) { r.id = null; r.role = "heard"; }
-    if (res && res.speaker) r.speaker = res.speaker;      // «-» became «Неизвестный N»
+    if (res && res.speaker) r.speaker = res.speaker;      // «-» became «Неизвестный»
     if (res && res.voice && res.voice.error) toast("Подпись сохранена; голос не учила: " + res.voice.error);
     if (!r.corrected) { r.text_heard = r.text; if ((who.value.trim() || r.speaker) !== r.speaker) r.speaker_heard = r.speaker; }
     r.text = text; r.speaker = (res && res.speaker) || who.value.trim() || r.speaker; r.corrected = true; if (r.has_audio) r.keep = true;
-    rerender(r); toast("Исправлено · звук оставлен для обучения");
+    rerender(r);
+    const v = (res && res.voice) || {};
+    if (!v.error) toast(v.ignored === undefined ? "Исправлено · звук оставлен для обучения" : v.ignored ? "Этот голос больше не слушаю"
+      : "Убрана одна эта фраза: она слишком короткая или похожа на голос семьи, поэтому весь голос не отключаю");
   };
   ed.querySelector(".save").onclick = save;
   ed.querySelector(".cancel").onclick = close;

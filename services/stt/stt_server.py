@@ -766,12 +766,14 @@ def _enroll_finish(v, b):
 
 def _correct(v, b):
     """A speaker changed on the admin page: that phrase's print into the voice."""
-    e = clip_emb(b.get("audio"), sound=True)
+    e = clip_emb(b.get("audio"))
     if "error" in e:
         return {"error": e["error"]}
+    n = len(v.ignored)
     got = v.add_corrected(b["speaker"], e["emb"], b.get("heard"), b.get("audio"), b.get("utterance_id"),
-                          dur=e["dur"], single=lambda: one_voice(e["a"]))
-    return {"profile": got[0], "samples": got[1], "merged": got[2]} if got else {"profile": None}
+                          dur=e["dur"])
+    return {"profile": got[0], "samples": got[1], "merged": got[2]} if got \
+        else {"profile": None, "ignored": len(v.ignored) > n}
 
 
 for _path, _fn, _m in (("/voices/identify", _identify, "POST"), ("/voices/claim", _claim, "POST"),

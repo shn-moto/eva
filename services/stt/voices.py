@@ -47,6 +47,12 @@ AUTO_MAX, AUTO_MIN_SEC, AUTO_MIN_SIM, AUTO_MIN_LEAD = 30, 2.0, 0.6, 0.2
 # in two weeks 21 of the 29 learnt prints of one voice were ones they would not have signed - a video's narrator among
 # them, who was then signed as her 56 times of 63 (2026-12-30)
 AUTO_OWN_LEAD = tune("voices.auto_own_lead", 0.12)
+# a voice marked «-» on the admin page (a video, the TV, a neighbour) is not listened to any more: a phrase as like it as
+# IGNORE_SIM and IGNORE_LEAD nearer to it than to any vouched family print is nobody's. Before, the mark took away that
+# one phrase only, and the next one of the same video was signed again (the user, 2026-12-30). Two marks caught the
+# narrators of 149 phrases of three weeks; at .60 without a lead they took the family's own talk as well
+IGNORE = "ignore"
+IGNORE_SIM, IGNORE_LEAD = tune("voices.ignore_sim", 0.73), tune("voices.ignore_lead", 0.10)
 # a voice is not signed on a phrase lower than it ever goes (pitch.py): the 3rd percentile of its corrected phrases less
 # LOW_PAD; fewer than LOW_MIN phrases - no limit. No upper limit: a raised voice goes high (the user, 2026-12-30)
 LOW_MIN, LOW_PAD = 10, 0.05
@@ -134,6 +140,7 @@ class VoiceBase:
         self.self_ = []               # her own voice
         self._ghost, self._ghost_key = set(), None
         self.pitch_of = None          # clip -> Hz (pitch.of_clip), set by the server; None - no limits
+        self.ignored = []             # [emb]: the voices marked «-»
         self.lowest = {}              # name -> the lowest pitch of that voice
         self._eye, self._eye_raw, self._eye_rev, self.rev = None, None, -1, 0      # lens(); rev: the prints changed
         self.people = {}              # name -> {"aliases": set, "family": bool}
@@ -161,7 +168,7 @@ class VoiceBase:
     def load(self):
         with self.lock:
             c = self.db()
-            self.profiles, self.auto, self.self_ = {}, {}, []
+            self.profiles, self.auto, self.self_, self.ignored = {}, {}, [], []
             self.rev += 1
             rows = c.execute("SELECT id, speaker, emb, source, audio FROM voice_prints ORDER BY id").fetchall()
             old = self.superseded(rows)
@@ -173,6 +180,8 @@ class VoiceBase:
                 e = _unit(emb).tolist()
                 if src == "self":
                     self.self_.append(e)
+                elif src == IGNORE:
+                    self.ignored.append(e)
                 elif src == "auto":
                     self.auto.setdefault(spk, []).append((pid, e))
                 else:
@@ -181,10 +190,11 @@ class VoiceBase:
                              for n, embs, cnt, f, l in c.execute("SELECT name, embs, count, first, last FROM voice_guests")}
             self.people = {n: {"aliases": {a.lower() for a in al}, "family": fam}
                            for n, al, fam in c.execute("SELECT name, aliases, family FROM voice_people")}
+            self._drop_ignored()
             self._pitches([(r[1], r[4]) for r in rows if r[3] == "correction" and r[4] and r[0] not in old])
             self.loaded = True
         log(f"loaded: {', '.join(f'{k} {len(v)}+{len(self.auto.get(k, []))}' for k, v in self.profiles.items())}; "
-            f"guests {len(self.clusters)}, self {len(self.self_)}")
+            f"guests {len(self.clusters)}, self {len(self.self_)}, ignored {len(self.ignored)}")
 
     def _pitches(self, clips):
         """clips: [(voice, its corrected clip)] -> how low each family voice goes."""
@@ -213,6 +223,11 @@ class VoiceBase:
             if src == "correction" and audio:
                 last[audio] = spk
         gone = {pid for pid, spk, _, src, audio in rows if src == "correction" and audio and last[audio] != spk}
+        # a clip marked «-» and then given its name is not ignored; named and then marked «-» is
+        mark = {audio: pid for pid, _, _, src, audio in rows if src in ("correction", IGNORE) and audio}
+        kind = {pid: src for pid, _, _, src, _ in rows}
+        gone |= {pid for pid, _, _, src, audio in rows if src in ("correction", IGNORE) and audio
+                 and kind[mark[audio]] != src}
         # a stranger left with no mark of a person: its guest group's prints came in with that mark, so they go too
         lost = {spk for pid, spk, *_ in rows if pid in gone and is_stranger(spk)} \
             - {spk for pid, spk, _, src, _ in rows if src == "correction" and pid not in gone}
@@ -298,12 +313,55 @@ class VoiceBase:
                     best, sim = name, s
         return best, sim
 
+    def _own(self, E, skip_same=None):
+        """E (n x 192, unit rows) -> the best similarity of each to a family print a person vouched for."""
+        P = [p for k, v in self.profiles.items() if self.family(k) for p in v]
+        if not P:
+            return np.full(len(E), -1.0)
+        S = E @ self._rows(P).T
+        if skip_same:
+            S[S >= skip_same] = -1.0
+        return S.max(1)
+
+    def _strange(self, E):
+        """E (n x 192, unit rows) -> which of them are a voice marked «-» (IGNORE_SIM). Called with the lock held."""
+        if not self.ignored:
+            return np.zeros(len(E), bool)
+        s = (E @ self._rows(self.ignored).T).max(1)
+        return (s >= IGNORE_SIM) & (s >= self._own(E) + IGNORE_LEAD)
+
+    def _drop_ignored(self):
+        """The learnt prints that are an ignored voice's are not used; the rows stay in the base."""
+        for k, v in self.auto.items():
+            if v and self.ignored:
+                bad = self._strange(self._rows([e for _, e in v]))
+                if bad.any():
+                    log(f"{k}: {int(bad.sum())} learnt prints are an ignored voice's, not used")
+                    self.auto[k] = [x for x, b in zip(v, bad) if not b]
+        self.rev += 1
+
+    def ignore(self, emb, audio=None, utterance_id=None, dur=0.0):
+        """«-» on the admin page: this voice is not listened to any more. -> False: too short to tell a voice by, or
+        plainly one of the family (then only this phrase is taken away)."""
+        e = _unit(emb).round(6)
+        with self.lock:
+            own = float(self._own(e[None], 0.97)[0])       # not the phrase itself: it may have been given a name before
+            if dur < SHORT_SEC or own >= IGNORE_SIM:
+                log(f"marked «-», the voice is not ignored: {dur:.1f} s, a family voice {own:.2f}")
+                return False
+            self._add_print("-", e.tolist(), IGNORE, audio, utterance_id)
+        self.load()                                        # its print under a name goes (superseded), learnt ones too
+        log(f"a voice to ignore: {audio}, {dur:.1f} s, a family voice {own:.2f}; {len(self.ignored)} of them")
+        return True
+
     def rank(self, emb, top=6, hz=None):
         """[[voice, similarity]] best first, strangers' profiles too, every print of theirs: for the brain's
         question «is it surely an adult», where which of the two adults it is does not matter."""
         emb = _unit(emb)
         with self.lock:
             voices = self._voices(ghosts=True)
+            if self._strange(emb[None])[0]:
+                return []
         # raw: the adults' switch costs money, there a one-phrase stranger counts in full
         best = sorted(((self._best(emb, [(k, v)], raw=True)[1], k) for k, v in voices.items() if v and self.fits(k, hz)),
                       reverse=True)
@@ -318,10 +376,11 @@ class VoiceBase:
         with self.lock:
             voices = self._voices()
             told = self._told(emb[None])
+            strange = self._strange(emb[None])[0]
         name, sim = self._best(emb, voices.items())
         if name is None:
             return None, 0.0, 0.0
-        if not self.fits(name, hz) or (told and name in told[0][2] and told[0][0] != name):
+        if strange or not self.fits(name, hz) or (told and name in told[0][2] and told[0][0] != name):
             return name, sim, 0.0
         _, second = self._best(emb, ((k, v) for k, v in voices.items() if k != name))
         return name, sim, sim - max(second, 0.0)
@@ -333,6 +392,8 @@ class VoiceBase:
         emb = _unit(emb)
         with self.lock:
             best = {k: self._best(emb, [(k, v)])[1] for k, v in self._voices().items() if v}
+            if self._strange(emb[None])[0]:
+                return []
         fam = sorted(((s, k) for k, s in best.items() if self.family(k)), reverse=True)
         if not fam or fam[0][0] < KIN_MIN or not self.fits(fam[0][1], hz) \
                 or fam[0][0] - max((s for k, s in best.items() if not self.family(k)), default=-1.0) < STRANGER_LEAD:
@@ -399,6 +460,9 @@ class VoiceBase:
     def who(self, emb):
         """The family member this voice clearly is (best >= THRESHOLD, ID_MARGIN ahead), or None."""
         best = self.ranked(emb)
+        with self.lock:
+            if self._strange(_unit(emb)[None])[0]:
+                return None
         if not best or best[0][0] < THRESHOLD or (len(best) > 1 and best[0][0] - best[1][0] < ID_MARGIN):
             return None
         return best[0][1]
@@ -507,6 +571,9 @@ class VoiceBase:
                 if not (name is not None and sim >= THRESHOLD and not self.same_person(name, learning)
                         and sim - own >= ENROLL_LEAD):
                     self.enroll["embs"].append(emb.tolist())
+            if self._strange(emb[None])[0]:
+                log(f"an ignored voice ({name} {sim:.2f})")
+                return "unknown", round(sim, 3), False
             if name is not None and dur < SHORT_SEC and not (sim >= SHORT_MIN and sim - self._best(
                     emb, ((k, v) for k, v in voices.items() if k != name))[1] >= LOW_MARGIN):
                 # one short word says little about who: «хорошо» (1.2 s) was taken
@@ -591,6 +658,7 @@ class VoiceBase:
         with self.lock:
             voices = self._voices()
             told = self._told(E, skip_same)
+            strange = self._strange(E)
         names, B = self._best_per(E, voices, skip_same)
         out = []
         for i in range(len(E)):
@@ -600,6 +668,9 @@ class VoiceBase:
             order = np.argsort(-B[i])
             name, sim = names[order[0]], float(B[i, order[0]])
             second = float(B[i, order[1]]) if len(names) > 1 else -1.0
+            if strange[i]:
+                out.append(("unknown", round(sim, 3), False))
+                continue
             if (durs[i] or 0) < SHORT_SEC and not (sim >= SHORT_MIN and sim - second >= LOW_MARGIN):
                 out.append(("unknown", round(sim, 3), False))
                 continue
@@ -718,15 +789,16 @@ class VoiceBase:
         return name, len(new), moved
 
     # --- a speaker corrected on the admin page is a sample of that voice ---
-    def add_corrected(self, name, emb, heard=None, audio=None, utterance_id=None, dur=0.0, single=None):
+    def add_corrected(self, name, emb, heard=None, audio=None, utterance_id=None, dur=0.0):
         """A phrase taken for `heard` that is `name`'s, says a person: into
         `name`'s voice the way an enrollment does, trusted; the copies auto-
         learning made of it under the wrong voice go. A 3-year-old will not do
         «запомни мой голос»: her voice is learnt from the phrases marked as hers.
         -> (profile, samples, merged clusters), or None for a guest."""
         e = _unit(emb).round(6).tolist()
-        if name.strip() == "-":
-            name = self.stranger_name(e, dur, single)      # «-»: not who she said, somebody unknown
+        if name.strip() == "-":                                # not who she said: a voice to ignore
+            self.ignore(e, audio, utterance_id, dur)
+            name = None
         with self.lock:
             prof = self._profile_for(name) if name else None
             if heard:
@@ -747,27 +819,6 @@ class VoiceBase:
             except Exception as ex:
                 log("not reloaded after a correction:", ex)
         return out
-
-    def stranger_name(self, emb, dur=0.0, single=None):
-        """«-» on the admin page: an unknown voice, not the one she said. Its guest
-        group, if the voice is one (it becomes a lasting «Неизвестный N» of the same
-        number), a lasting stranger it is like, else the next free number - if it may have one
-        (_may_number); None: unknown without a number, nothing is learnt."""
-        g, _ = self.guest_of(emb)
-        if g and g.split("-")[-1].isdigit():
-            return f"Неизвестный {g.split('-')[-1]}"
-        with self.lock:
-            k, sim = self._best(np.asarray(emb, dtype=np.float32),
-                                ((k, v) for k, v in self._voices().items() if not self.family(k)))
-            if k and sim >= CLUSTER_MATCH:
-                return k
-            if not self._may_number(np.asarray(emb, dtype=np.float32), dur, single):
-                return None
-            nums = [int(k.split("-")[-1]) for k in self.clusters if k.split("-")[-1].isdigit()]
-            nums += [int(m.group(1)) for m in (re.search(r"(\d+)\s*$", k) for k in self.profiles if is_stranger(k)) if m]
-        n = max(nums + [self.next_guest - 1, 0]) + 1
-        self.next_guest = n + 1
-        return f"Неизвестный {n}"
 
     # --- for the ear (its split check, till it moves here too) ---
     def export(self):
