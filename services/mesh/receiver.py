@@ -119,7 +119,9 @@ def open_tcp(host, gone):
             self._wantExit = True
             gone.set()
 
-    return Tcp(host, timeout=60)
+    # noNodes: without the board's list of the whole mesh. A Heltec V2 with 100 nodes has ~30 KB of memory left on Wi-Fi,
+    # chokes on sending it and reboots: 5 minutes of failed connects after each restart (2026-12-29, 12-30)
+    return Tcp(host, timeout=60, noNodes=True)
 
 
 def ask(db, asked, send, now=None):
