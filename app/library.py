@@ -6,6 +6,7 @@ Driven only by the local router (dialog.local: library_open / library_find / scr
 video_control) - never through the paid API: Sonnet opened it for $0.19 and the user ruled that local
 resources must not cost a cent (2026-11-27). Claude has no tool for it."""
 import json
+import re
 import urllib.parse
 import urllib.request
 
@@ -48,6 +49,11 @@ _PLAY = {"включи", "включай", "играй", "сыграй", "про
 _WHOLE = {"все", "всё", "всю", "весь", "целиком", "полностью", "подряд", "папку", "папки", "альбом"}
 _ALSO = {"эту", "этот", "этой", "это", "из", "в", "здесь", "тут", "отсюда", "музыку", "песни", "треки", "серии",
          "сезон", "пожалуйста", "ну", "давай", "а", "мне", "нам"}
+
+
+def says_play(text):
+    """«включи / запусти / играй …», not «открой / покажи»: a folder's number then means its music, not its tiles."""
+    return bool(set(re.findall(r"\w+", text.lower())) & _PLAY)
 
 
 def whole_folder(words):

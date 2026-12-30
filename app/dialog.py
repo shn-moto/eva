@@ -435,7 +435,11 @@ def local(text, person, r):
                 items = screen.state["p"].get("items") or []
                 if not 1 <= n <= len(items):
                     raise ValueError(f"no tile {n}")
-                call = ("library_browse" if items[n - 1]["folder"] else "library_play", {"n": n})
+                if items[n - 1]["folder"]:
+                    # «включи один» plays the folder, all that is under it; «открой один» goes in (user, 2026-12-30)
+                    call = ("library_play", {"n": n, "all": True}) if library.says_play(text) else ("library_browse", {"n": n})
+                else:
+                    call = ("library_play", {"n": n})
             out = (library.browse if call[0] == "library_browse" else library.play)(call[1], person)
             if getattr(out, "show", None):
                 screen.present(out.show)
