@@ -105,6 +105,9 @@ Reasons and measurements: `docs/EAR-AUDIT-2026-11-26.md` (the end). In short:
 - **Who speaks: a second look** (2026-12-30, `voices.py` `_signed`): a phrase the plain rule leaves unsigned is signed when the
   whitened prints confirm the nearest voice; only for the voices in `EVA_VOICES_EYE_FOR` (hub `~/eva-data/admin.env`), each put
   there after a check on whole days of the ear, not on the corrected clips alone (they are clean and hide its mistakes).
+- **How low a voice goes** (2026-12-30, `services/stt/pitch.py`): a voice is not signed on a phrase lower than its corrected
+  phrases ever were (a video's narrator was signed as one of the women 53 times of 61); no upper limit - people shout.
+  She learns a print only when the enrolled and corrected ones alone say the same name (`AUTO_OWN_LEAD`).
 - **One person or several** (2026-12-30, `services/stt/purity.py`): every logged phrase read beside the ear by the family's
   prints, whitened; results in `<log>/<day>/mix.jsonl`. The journal's people list and the teaching take clean ones only.
 - Voice prints: re-make the correction prints after any change of the chain
