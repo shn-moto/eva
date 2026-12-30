@@ -101,6 +101,9 @@ Reasons and measurements: `docs/EAR-AUDIT-2026-11-26.md` (the end). In short:
   both parts are one family voice) - the CAM++ windows are only the fallback. The voice print is the asking voice's
   stretches only (`hear.voice_spans`: the one at her name, else at the first word). pyannote's whole pipeline loses the
   second voice of short phrases (its clustering drops < 2 s per 10 s window). Bench: `~/diar-bench` on the hub.
+  It hears a man against a woman, NOT the women and children of the family against each other (2-10 % at 5 % false).
+- **One person or several** (2026-12-30, `services/stt/purity.py`): every logged phrase read beside the ear by the family's
+  prints, whitened; results in `<log>/<day>/mix.jsonl`. The journal's people list and the teaching take clean ones only.
 - Voice prints: re-make the correction prints after any change of the chain
   (`tools/reprint_voices.py`); enroll / auto / cluster prints have no clip link.
 

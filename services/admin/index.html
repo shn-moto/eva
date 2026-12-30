@@ -817,7 +817,12 @@ const isNoise = r => /^шум(\s|$)/.test(r.speaker || "") || (r.sound && r.soun
 const isService = s => /\((эхо|подавлено)\)$/.test(s || "") || /^во время /.test(s || "");
 // -> the family member, UNK, or null: not a person (her own replies, noise, service labels) -
 // shown with no people filter, hidden by any
-const personKey = r => r.role === "assistant" || isNoise(r) || isService(r.speaker) ? null
+// ... and not a phrase of several people: only clean voices in the list (user, 2026-12-30). One not read yet waits
+// outside too; a phrase a person corrected stays under the name he gave it
+const noPerson = r => r.role === "assistant" || isNoise(r) || isService(r.speaker);
+const several = r => !noPerson(r) && !r.corrected && r.mix === true;
+const unread = r => !noPerson(r) && !r.corrected && r.audio && r.mix == null;
+const personKey = r => noPerson(r) || several(r) || unread(r) ? null
   : isUnknown(r.speaker) ? (groupOf(r) ? GRP + r.g : UNK) : r.speaker;
 // the unknown ones by voice: the hub's groups of this day (/api/heard/groups); the rest stays UNK
 const GRP = "\u0001g", isGrp = k => k.startsWith(GRP), isUnkKey = k => k === UNK || isGrp(k);
@@ -870,6 +875,9 @@ function filtersUi(rows) {
     { label: "только неизвестные", set: () => new Set([UNK, ...unk]) },
     { label: "только семья", set: () => new Set(people.map(x => x.k).filter(k => !isUnkKey(k))) },
   ], setP, $("#heard").checked || $("#onlynoise").checked ? null : new Set(people.map(x => x.k).filter(k => !isUnkKey(k))));
+  const nSev = rows.filter(several).length, nUnread = rows.filter(unread).length;
+  if (nSev || nUnread) $("#f-people .menu").insertAdjacentHTML("beforeend", `<div class="help" style="padding:6px 10px;max-width:300px">Не в списке: ${
+    [nSev ? `${nSev} — говорят несколько человек` : "", nUnread ? `${nUnread} — ещё проверяются` : ""].filter(Boolean).join(", ")}</div>`);
   const emos = ["angry", "sad", "positive", "neutral", NOEMO]
     .map(k => ({ k, label: EMO_RU[k], n: ec[k] || 0, sw: EMO_RGB[k] ? `rgb(${EMO_RGB[k]})` : "var(--line)" }));
   const setE = s => { F.emo = s; fSave(); render(); };
@@ -913,10 +921,33 @@ async function openDay(d, keepSel, keepQuery) {
   if (F.people && !F.people.size) F.people = null;
   render(keepSel);
   loadGroups(d);
+  readPurity(d);
   loadUnits();
   radar();
 }
+// the phrases not read yet for «one person or several»: the hub reads this day first, the list fills as it goes
+let purityT;
+async function readPurity(d, idle = 0) {
+  clearTimeout(purityT);
+  if (idle > 5) return;                                    // nothing new for 3 minutes: the hub cannot read the rest
+  const todo = S.rows.filter(unread).map(r => r.audio);
+  if (!todo.length) return;
+  try { await api("/api/heard/purity", { audio: [...new Set(todo)] }); } catch { return; }
+  purityT = setTimeout(async () => {
+    if (S.day !== d || S.search) return;
+    let rows; try { rows = await api(`/api/day?d=${d}&heard=1`); } catch { return; }
+    if (S.day !== d || S.search) return;
+    const key = r => r.id || r.audio, now = new Map(rows.map(r => [key(r), r.mix]));
+    let n = 0;
+    for (const r of S.rows) if (unread(r) && now.get(key(r)) != null) { r.mix = now.get(key(r)); n++; }
+    if (n && F.people && [...F.people].some(isGrp)) rerenderIdle();      // a group is being gone through: it stays as it is
+    else if (n) { rerenderIdle(); await loadGroups(d); }
+    readPurity(d, n ? 0 : idle + 1);
+  }, 30000);
+}
+const rerenderIdle = () => { if (!document.querySelector("#rows .editor")) rerender(cur()); };    // not over a correction being typed
 async function loadGroups(d) {
+  for (const r of S.rows) r.g = null;                      // again, when more phrases were read
   const unk = S.rows.filter(r => r.role === "heard" && r.audio && !r.corrected && personKey(r) === UNK);
   if (!unk.length) return;
   let res;
@@ -993,6 +1024,7 @@ function render(keepSel) {
     const g = groupOf(r);
     if (g) tags.push(`голос ${S.groups.indexOf(g) + 1} · ${g.n} фраз`);
     if (r.late) tags.push("узнан позже");
+    if (several(r)) tags.push("несколько голосов");
     let soundHtml = "", rowEmo = "";
     if (r.sound) {
       const EMO = { angry: "злость", sad: "грусть", neutral: "спокойно", positive: "радость" };

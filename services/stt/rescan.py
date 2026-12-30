@@ -329,8 +329,9 @@ def teach_group(speaker, audios):
     takes for another one of the family are left out, and so are those nearer to another one: of the 12 most typical
     phrases of a group like Лиза five were nearer to Ольга (2026-12-30) - a big group may hold two people."""
     import numpy as np
+    import purity
     st, vb = S(), S().VOICES
-    have = _day_prints(audios)
+    have = _day_prints(purity.clean(audios))      # several people's phrases never teach a voice (user, 2026-12-30)
     keys = [k for k in have if have[k][1] >= GROUP_SEC]
     if not keys:
         return {"taught": 0}

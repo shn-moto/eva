@@ -178,6 +178,47 @@ def _said_at(end, info, off=0.0):
     return max(day0, min(at, end))
 
 
+# One person's phrase or several people's: the hub's reading (services/stt/purity.py), a file a day.
+MIX = 0.032                     # = purity.MIX
+MIX_MIN = 2.1                   # = purity.MIN_SEC: a shorter phrase cannot be told, it counts as one person's
+_MIXES = {}
+
+
+def _mixes(day):
+    p = os.path.join(LOG_DIR, day, "mix.jsonl")
+    try:
+        mt = os.path.getmtime(p)
+    except OSError:
+        return {}
+    if _MIXES.get(day, (0,))[0] != mt:
+        out = {}
+        for line in open(p, encoding="utf-8"):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue              # being written now
+            out.setdefault(r["a"], {})[r["f"]] = r["s"]
+        if len(_MIXES) > 40:
+            _MIXES.clear()
+        _MIXES[day] = (mt, out)
+    return _MIXES[day][1]
+
+
+def _mix(base, info, off=None):
+    """Several people in this phrase? True / False, None - not read yet. off: a part of a split clip, by its start;
+    a split clip shown whole is several people's."""
+    if not base or info is None:
+        return None
+    if off is None and len(info.get("who") or []) > 1:
+        return True
+    r = _mixes(base.split("/")[0]).get(base.split("/")[1])
+    if r is None:
+        # the hub reads the log's sound only: an old phrase, of which the kept copy is left, never gets an answer
+        return None if (info.get("duration") or 0) >= MIX_MIN and os.path.exists(os.path.join(LOG_DIR, base + ".wav")) else False
+    near = [s for f, s in r.items() if off is None or abs(f - off) < 0.05] or list(r.values())
+    return any(s is not None and s >= MIX for s in near)
+
+
 def _row(r):
     (uid, ts, role, speaker, text, dialog, woke, stt, audio, keep, text_heard, speaker_heard, corrected_at) = r
     base, frag = _clip(audio)
@@ -195,7 +236,8 @@ def _row(r):
             "speaker": speaker, "text": text, "dialog": dialog, "woke": woke, "stt": stt,
             "audio": base, "frag": frag, "has_audio": bool(base and _path(base)), "keep": keep,
             "text_heard": text_heard, "speaker_heard": speaker_heard, "corrected": corrected_at is not None,
-            "sound": _sound(base, info) if info else None, "voice": _voice(info, frag)}
+            "sound": _sound(base, info) if info else None, "voice": _voice(info, frag),
+            "mix": _mix(base, info, off) if info else False}
 
 
 COLS = "id, ts, role, speaker, text, dialog, woke, stt, audio, keep, text_heard, speaker_heard, corrected_at"
@@ -284,7 +326,7 @@ def _heard(day, linked):
                         "text_heard": info.get("text") if fix else None, "speaker_heard": None,
                         "corrected": bool(fix), "audio": base, "frag": "",
                         "has_audio": os.path.exists(os.path.join(d, fn[:-5] + ".wav")),
-                        "keep": root == KEEP_DIR, "dur": info.get("duration"), "sound": _sound(base, info),
+                        "mix": _mix(base, info), "keep": root == KEEP_DIR, "dur": info.get("duration"), "sound": _sound(base, info),
                         "voice": None if info.get("muted") or info.get("echo") else _voice(info)})
     return out
 
@@ -661,6 +703,15 @@ def heard_groups(b: dict):
     """The unknown clips of the journal's day by voice (services/stt/rescan.py groups)."""
     try:
         return _hub("/groups", {"audio": list(b.get("audio") or [])}, timeout=30)
+    except Exception as e:
+        raise HTTPException(502, f"hub: {e}")
+
+
+@app.post("/api/heard/purity")
+def heard_purity(b: dict):
+    """The day on the page: its phrases not read yet for «one person or several» go first."""
+    try:
+        return _hub("/purity", {"audio": list(b.get("audio") or [])})
     except Exception as e:
         raise HTTPException(502, f"hub: {e}")
 

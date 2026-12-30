@@ -901,6 +901,8 @@ class Hearing:
                     log(f"sound: {s_['verdict']} voice {s_['voice']} {s_['kinds']} top {s_['top'][:2]}: {text!r}")
         if out.get("audio"):
             meta["audio"] = out["audio"]
+            import purity
+            purity.fresh(out["audio"])          # one person's or several people's: read later, beside the ear
             if meta.get("raw_text") is not None:
                 note_field(out["audio"], "raw_text", meta["raw_text"])      # for the cut's redo: both readings kept
             if meta.get("speech_start"):

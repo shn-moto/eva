@@ -721,6 +721,7 @@ if VOICE_DSN:
     threading.Thread(target=_voices_load, daemon=True).start()
 
 
+import purity as _purity  # noqa: E402
 import rescan as _rescan  # noqa: E402
 
 
@@ -783,6 +784,8 @@ for _path, _fn, _m in (("/voices/identify", _identify, "POST"), ("/voices/claim"
                        ("/voices/rescan/status", lambda v, b: _rescan.status(), "GET"),
                        ("/voices/groups", lambda v, b: _rescan.groups(b.get("audio") or []), "POST"),
                        ("/voices/teach-group", lambda v, b: _rescan.teach_group(b["speaker"], b.get("audio") or []), "POST"),
+                       # one person's phrase or several people's (purity.py): a day looked at is read first
+                       ("/voices/purity", lambda v, b: _purity.ask(b.get("audio") or []), "POST"),
                        ("/voices/label-heard", lambda v, b: _rescan.label_heard(int(b.get("days", 30))), "POST"),
                        ("/voices/label-heard/status", lambda v, b: dict(_rescan.LABEL), "GET")):
     app.add_api_route(_path, _voice_call(_fn), methods=[_m])
@@ -1037,6 +1040,7 @@ def warmup():
     # the ear's processing: the Station streams its raw capture here (services/stt/ear_stream.py)
     import ear_stream
     ear_stream.start()
+    _purity.start()
 
 
 # --- the ear's decisions (services/stt/hear.py, docs/EAR-PLAN.md stage 2) ---
