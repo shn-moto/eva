@@ -71,10 +71,12 @@ def _ssh(cmd, timeout=12):
 def _said(n):
     """-> its uptime, then the last `n` things it said, as its event log has them; None without ssh. With its sound off
     it writes no DoSpeaker line at all (2026-12-30: muted, it gave up at the dock's corner and nobody came), so the
-    same is read from what it does: its way back ended off the dock, its last relocation failed."""
+    same is read from what it does: its way back ended off the dock, its last relocation failed, a zone it could not
+    reach (incident 26; a zone done is 25, both seen muted on 2026-12-30)."""
     return _ssh("cut -d' ' -f1 /proc/uptime; { grep -a DoSpeaker /run/shm/EVENTTASK_normal.log | tail -n %d; "
                 "awk '/Pop event.*RE_Nav_BackComplete/{b=$1} /State transit from .BackToDock. to .Standby./ && b && $1-b<500"
                 "{l=$1} END{if(l) print l, \"muted /back_dock_nearby.wav\"}' /run/shm/EVENTTASK_normal.log; "
+                "awk '/Report Incident to AppProxy: id=26,/{l=$1} END{if(l) print l, \"muted /zone_failed.wav\"}' /run/shm/EVENTTASK_normal.log; "
                 "awk '$2==\"relocate_result\"{r=$3; t=$1} END{if(t && r!=1) printf \"%%d muted /relocate_failed.wav\\n\", t*1000}'"
                 " /run/shm/SLAM_fprintf.log; }" % n)
 

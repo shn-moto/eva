@@ -70,7 +70,7 @@ wake the PC, weather, alarm, reminder, timer, indexing, the day's calendar, elec
 The router off (photolib's indexing has the GPU): Telegram's `@` commands go on by rules, the times too (`simple.time_by_rules`), and plain words to the vacuum (`vacuum.by_rules`; aloud too, by her name only); the rest waits.
 The vacuum from the admin's plan («Пылесос», mode «убирать щелчком»): a click in an own area / place - only it, else the whole room, after a question.
 «За руль» there drives it by hand (app/core/vacdrive.py): the view from the robot on the plan, its live lidar (PLAYER_fprintf.log, 5 scans/s) over it; page silent 0.6 s - it stops, 60 s - home; the brain's `busy` holds a deploy meanwhile. «Вид из робота» - the same picture while it cleans, nothing sent to it. `/drive` on the admin's port - the same as a phone's game screen.
-Every start from the dock is preceded by vacrescue.wake(): manual control on the dock without a move, its place compared with the dock's, off - reboot and again; `HOLD` / busy meanwhile.
+Every start from the dock is preceded by vacrescue.wake(): manual control on the dock without a move, its place compared with the dock's, off - reboot and again; `HOLD` / busy meanwhile. Any way home from the corner's side goes round it: vacdock.round_corner() (GoTo the open place, then home). With his sound off he logs no phrases: read him through vacrescue._said(), never DoSpeaker alone.
 
 ## The ear now (2026-11-27) - read before touching it
 
