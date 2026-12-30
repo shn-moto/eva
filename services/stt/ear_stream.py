@@ -90,8 +90,8 @@ BACK_P, BACK_GAP, BACK_PAD = _f("back_p", 0.05), int(_f("back_gap", 25)), 4
 PLAYBACK_WINDOW = _f("playback_window", 1.5)
 OVERLAP = 19                     # chunks (~0.6 s) shared by consecutive windows over her voice
 VAD_STUCK = 3.0                  # s loud with no voice at all: the VAD's state starts over
+VAD_LOW_MUSIC = 0.1              # over music: no voice = never above this, however loud (see chunk())
 BOX_S = 60
-BOX_AUTO_EVERY = 600.0
 BOX_KEEP = int(_f("box_keep", 60))   # ~19 MB each with the raw mics
 # Data for redoing the cut (2026-11-27): with AEC3 removing her own sound, the windows over her
 # voice may be needless and the raw mics may read better than the canceller's output. While this
@@ -335,7 +335,6 @@ class Ear:
         self.d_raw = np.zeros((ear_null.HOP, 7), np.int16)
         self.d_ref = np.zeros(ear_null.HOP, np.int16)
         self.box = collections.deque(maxlen=int(BOX_S * SR / CHUNK))
-        self.box_auto = 0.0
         self.collect_at = 0.0
         self.music_since = time.time()
         self.music_at = 0.0                     # when the music flag was last on
@@ -537,20 +536,20 @@ class Ear:
             threading.Thread(target=self.dump, args=("music",), daemon=True).start()
         if not music:
             self.music_since = now
-        # a stuck VAD: loud in the room, no voice for VAD_STUCK s, not over her own voice. Over
-        # music too: the VAD gave 0.00 for whole songs (2026-11-26); music alone scores above
-        # 0.01 now and then, so a flat zero is the stuck state
+        # a stuck VAD: loud in the room, no voice for VAD_STUCK s, not over her own voice. Over music
+        # the loudness is not asked: it was wanted in every chunk of the 3 s, a song dips under it all
+        # the time, so the guard never fired and the VAD stayed at 0.00 for whole songs - the family
+        # could not stop the music (2026-12-30 21:18; on that evening's boxes the same sound with a
+        # reset every 3 s reads up to 0.98). 0.1: the stuck state drifts up to ~0.08
         loud = float(np.abs(raw).max()) / 32768.0 > LOUD
-        if loud and p < (0.01 if play_now else 0.05) and not her_now:
+        if not her_now and (p < VAD_LOW_MUSIC if music else loud and p < (0.01 if play_now else 0.05)):
             self.stuck_n += 1
             if self.stuck_n * CHUNK / SR >= VAD_STUCK:
                 self.vad.reset()
                 self.vad.resets += 1
                 self.stuck_n = 0
-                log("vad: loud but no voice for 3 s - its state reset" + (" (over music)" if play_now else ""))
-                if play_now and now - self.box_auto > BOX_AUTO_EVERY:
-                    self.box_auto = now
-                    self.dump("deaf-music")
+                if not music:                 # over music it is routine: the minute's line counts them
+                    log("vad: loud but no voice for 3 s - its state reset")
         else:
             self.stuck_n = 0
         st["vad_max"] = max(st["vad_max"], p)
