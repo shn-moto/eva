@@ -157,21 +157,41 @@ def _voice(info, frag=""):
     return {k: w[k] for k in ("label", "sim", "lead", "near") if w.get(k) is not None}
 
 
+def _said_at(end, info, off=0.0):
+    """When the phrase, or its part `off` s into the clip, was said. `end` - the row's own time (the memory's ts, the
+    clip's file name) - is when its STT finished: the part's offset was added to that, and a part said at 20:12:40
+    stood in the journal at 20:12:53, after the clip was over (user, 2026-12-30). The hub notes when the voice
+    began (t0) and when the clip ended (t1); a clip without them (before 2026-11-27) - by its length."""
+    info = info or {}
+    dur = info.get("duration") or 0.0
+    if info.get("t0"):
+        t = info["t0"]
+        if off:
+            # the offset counts from the clip's first sample, ~0.6 s before the voice
+            t = max(t, info["t1"] - dur + off if info.get("t1") else t + off)
+        at = datetime.datetime.fromtimestamp(t).astimezone()
+    else:
+        at = end - datetime.timedelta(seconds=max(0.0, dur - off))
+    # over midnight the phrase stays in the day it is stored under, at its first second
+    end = end.astimezone()
+    day0 = end.replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(day0, min(at, end))
+
+
 def _row(r):
     (uid, ts, role, speaker, text, dialog, woke, stt, audio, keep, text_heard, speaker_heard, corrected_at) = r
     base, frag = _clip(audio)
     info = _info(base) if base and role == "user" else None
     # the parts of a split clip were written to the memory at one moment: each
-    # shows its own start (the clip's + its offset in it), not one time for all
+    # shows its own start, not one time for all
     off = 0.0
     if frag.startswith("#t="):
         try:
             off = float(frag[3:].split(",")[0])
         except ValueError:
             pass
-    if off:
-        ts = ts + datetime.timedelta(seconds=off)
-    return {"id": uid, "t": _local(ts), "day": ts.astimezone().strftime("%Y-%m-%d"), "role": role,
+    said = _said_at(ts, info, off) if info else ts
+    return {"id": uid, "t": _local(said), "t_end": _local(ts), "day": ts.astimezone().strftime("%Y-%m-%d"), "role": role,
             "speaker": speaker, "text": text, "dialog": dialog, "woke": woke, "stt": stt,
             "audio": base, "frag": frag, "has_audio": bool(base and _path(base)), "keep": keep,
             "text_heard": text_heard, "speaker_heard": speaker_heard, "corrected": corrected_at is not None,
@@ -228,7 +248,7 @@ def _heard(day, linked):
         if not os.path.isdir(d):
             continue
         for fn in sorted(os.listdir(d)):
-            if not fn.endswith(".json") or "-raw" in fn:
+            if not fn.endswith(".json") or "-raw" in fn or not fn[:6].isdigit():
                 continue
             base = f"{day}/{fn[:-5]}"
             # a set: the list was searched for every file - ~3000 x 3000 comparisons a day (2026-12-05)
@@ -255,11 +275,11 @@ def _heard(day, linked):
             elif info.get("window") and not info.get("who"):
                 # a window over music (not her voice: the ear's playback share is low) is not "her speech"
                 info["who"] = [{"label": "во время речи Евы" if (info.get("playback") or 0) >= 0.5 else "во время музыки"}]
-            hh = fn[:6]
+            end = datetime.datetime.strptime(day + fn[:6], "%Y-%m-%d%H%M%S").astimezone()
             fix = info.get("correct") or {}
             if isinstance(fix, list):
                 fix = next((f for f in fix if not f.get("span")), fix[-1] if fix else {})
-            out.append({"id": None, "t": f"{hh[:2]}:{hh[2:4]}:{hh[4:6]}", "day": day, "role": "heard",
+            out.append({"id": None, "t": _local(_said_at(end, info)), "t_end": _local(end), "day": day, "role": "heard",
                         "speaker": fix.get("speaker") or _who(info), "text": fix.get("text") or info.get("text") or "",
                         "text_heard": info.get("text") if fix else None, "speaker_heard": None,
                         "corrected": bool(fix), "audio": base, "frag": "",
@@ -489,8 +509,7 @@ def backfill():
                 clips[day] = [x for x in _heard(day, used)]
             best, score = None, 0.0
             for x in clips[day]:
-                hh = x["t"]
-                ct = datetime.datetime.fromisoformat(f"{day}T{hh}").astimezone()
+                ct = datetime.datetime.fromisoformat(f"{day}T{x['t_end']}").astimezone()
                 dt = (lt - ct).total_seconds()
                 if not -2 <= dt <= 25:
                     continue

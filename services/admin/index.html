@@ -1028,7 +1028,7 @@ function render(keepSel) {
       : retag ? `<span class="heardtxt">распознано: ${esc(r.speaker_heard)}</span>` : "";
     const canPlay = r.has_audio, canKeep = r.role !== "assistant" && (r.id || r.audio);
     html += `<div class="row ${r.role}${r.keep ? " keep" : ""}${rowEmo}" data-i="${i}">
-      <span class="t">${r.t}</span>
+      <span class="t"${r.audio ? ` title="сказано в ${r.t}; запись ${esc(r.audio)}${r.frag ? ", с " + esc(r.frag.slice(3).split(",")[0]) + " с" : ""}"` : ""}>${r.t}</span>
       <span class="who" style="${r.role === "user" || (r.role === "heard" && r.speaker) ? `color:${color(r.speaker)}` : ""}">${esc(who(r))}</span>
       <span class="txt">${hl(r.text)}${tagHtml ? `<span class="tags">${tagHtml}</span>` : ""}${was}</span>
       <span class="acts">
@@ -1201,13 +1201,13 @@ async function loadLogs(before) {
   const p = new URLSearchParams({ d: day, units: [...S.units].join(","), q: $("#lq").value });
   if (S.logMode === "around") {
     if (!r) { $("#logs").innerHTML = `<div class="empty">Выбери фразу — здесь будут логи ±3 минуты вокруг неё</div>`; return; }
-    p.set("around", r.t);
+    p.set("around", r.t_end || r.t);           // the services write about a phrase when it is over
   } else if (before) p.set("before_id", before);
   const rows = await api("/api/logs?" + p);
   if (S.logMode === "around" && cur() !== r) return;                          // another phrase was chosen meanwhile
   const html = rows.map(l => {
     const err = l.prio != null && l.prio <= 3 || /error|traceback|exception/i.test(l.msg);
-    const at = S.logMode === "around" && r && l.t === r.t;
+    const at = S.logMode === "around" && r && l.t === (r.t_end || r.t);
     return `<div class="l${err ? " err" : ""}${at ? " at" : ""}"><span class="lt">${l.t}</span><span class="lu">${esc(l.unit)}</span><span class="lm">${esc(l.msg)}</span></div>`;
   }).join("");
   const more = S.logMode === "day" && rows.length >= 400 ? `<div class="more" data-b="${rows[rows.length - 1].id}">ещё раньше…</div>` : "";
