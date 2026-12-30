@@ -48,6 +48,16 @@ THRESHOLD = tune("voices.threshold", 0.5)
 # 180 phrases corrected on the admin page (30 days) 0.1 named 102 right, 2 wrong (Лиза for Соня),
 # 0.12 - 90 right, none wrong; the sisters' prints are 0.62-0.67 to each other
 ID_MARGIN = tune("voices.margin", 0.12)
+# A second look at a phrase the rule above leaves unsigned, since 2026-12-30: the plain cosine is ruled by the room and
+# the loudness, so who of the family it is is told after whitening - the prints seen through how much ONE person's prints
+# vary (_told): EYE_LEAD ahead there, and EYE_GATE by the plain likeness. Only for the voices named in EVA_VOICES_EYE_FOR
+# (the hub's admin.env, not in git; empty - nobody): for everybody it was wrong. On 202 clean corrected clips it signed
+# nobody wrong, yet of a day of the ear every fifth new «Иван» said «я сделала» (every eleventh by the rule above) - what
+# the plain rule leaves of his is mixes; and the little one's new names agreed with the phrases around them 10 times of
+# 34. A voice goes on that list when it passes both checks: AI/tools/voice-bench/who_rule_live.py.
+EYE_FOR = {n.strip() for n in tune("voices.eye_for", "").split(",") if n.strip()}
+EYE_GATE, EYE_LEAD = tune("voices.eye_gate", 0.56), tune("voices.eye_lead", 0.12)
+EYE_TOP, EYE_SHRINK = 5, 0.2       # a person = the mean of the 5 nearest prints; the share of the plain space kept
 LOW_THRESHOLD, LOW_MARGIN = tune("voices.low_threshold", 0.42), tune("voices.low_margin", 0.15)   # a weaker match (another room) with a clear lead
 SHORT_SEC, SHORT_MIN = tune("voices.short_sec", 1.5), tune("voices.short_min", 0.7)     # a phrase shorter than this needs a strong match to be named
 CLAIM_MIN = tune("voices.claim_min", 0.38)         # «запомни мой голос, я Иван» from a voice this close to Иван: a refresh
@@ -116,6 +126,7 @@ class VoiceBase:
         self.clusters = {}            # "гость-N" -> {"embs", "count", "first", "last"}
         self.self_ = []               # her own voice
         self._ghost, self._ghost_key = set(), None
+        self._eye, self._eye_raw, self._eye_rev, self.rev = None, None, -1, 0      # lens(); rev: the prints changed
         self.people = {}              # name -> {"aliases": set, "family": bool}
         self.enroll = {"name": None, "embs": [], "until": 0.0}
         self.next_guest = FIRST_GUEST
@@ -142,6 +153,7 @@ class VoiceBase:
         with self.lock:
             c = self.db()
             self.profiles, self.auto, self.self_ = {}, {}, []
+            self.rev += 1
             rows = c.execute("SELECT id, speaker, emb, source, audio FROM voice_prints ORDER BY id").fetchall()
             old = self.superseded(rows)
             if old:
@@ -335,6 +347,7 @@ class VoiceBase:
         pid = self._add_print(name, emb.tolist(), "auto")
         lst = self.auto.setdefault(name, [])
         lst.append((pid, emb.tolist()))
+        self.rev += 1
         old = lst[:-AUTO_MAX]
         del lst[:-AUTO_MAX]
         if old:
@@ -377,6 +390,56 @@ class VoiceBase:
         second, guard = self._second(name, best)
         return sim - second >= need and sim - guard >= STRANGER_LEAD, max(second, guard)
 
+    def lens(self):
+        """The family's prints seen through the whitening: (names, matrix, centre, prints, whose), or None - fewer than
+        two voices with EYE_TOP prints. Called with the lock held; kept until the prints change."""
+        if self._eye_rev != self.rev:
+            fam = {k: v for k, v in self._voices().items() if self.family(k) and len(v) >= EYE_TOP}
+            self._eye = self._eye_raw = None
+            if len(fam) >= 2:
+                names = sorted(fam)
+                P = [self._rows(fam[k]) for k in names]
+                n = P[0].shape[1]
+                W = sum((p - p.mean(0)).T @ (p - p.mean(0)) / len(p) for p in P) / len(P)
+                W = (1 - EYE_SHRINK) * W + EYE_SHRINK * np.trace(W) / n * np.eye(n)
+                w, Q = np.linalg.eigh(W)
+                A = (Q @ np.diag(w ** -0.5) @ Q.T).astype(np.float32)
+                m = np.stack([p.mean(0) for p in P]).mean(0)
+                self._eye_raw = np.concatenate(P)
+                self._eye = (names, A, m, self._rows((self._eye_raw - m) @ A),
+                             np.repeat(np.arange(len(P)), [len(p) for p in P]))
+            self._eye_rev = self.rev
+        return self._eye
+
+    def _told(self, E, skip_same=None):
+        """E (n x 192, unit rows) -> [(family voice, its lead over the next, the voices compared)] after the whitening; None - no lens."""
+        eye = self.lens()
+        if eye is None:
+            return None
+        names, A, m, X, whose = eye
+        L = self._rows((E - m) @ A) @ X.T
+        if skip_same:
+            L[E @ self._eye_raw.T >= skip_same] = -1.0
+        L = np.stack([np.sort(L[:, whose == k], 1)[:, -EYE_TOP:].mean(1) for k in range(len(names))], 1)
+        o = np.argsort(-L, 1)
+        return [(names[a], float(r[a] - r[b]), names) for r, a, b in zip(L, o[:, 0], o[:, 1])]
+
+    def _signed(self, best, told):
+        """best: {voice: the best plain similarity}, told: _told() of the phrase or None. -> (the voice it is signed
+        with or None, its similarity, the nearest other one's). One rule for a live phrase and for a rescan."""
+        name = max(best, key=best.get)
+        sim = best[name]
+        ok, second = self._leads(name, sim, best, ID_MARGIN if sim >= THRESHOLD else LOW_MARGIN)
+        if ok and sim >= LOW_THRESHOLD:
+            return name, sim, second
+        # the second look only confirms the nearest voice, it never names another one; a voice the lens does not know
+        # (few prints, a stranger's profile) is still compared plainly
+        if told and told[0] == name and name in EYE_FOR and told[1] >= EYE_LEAD and sim >= EYE_GATE and all(
+                sim - s >= (ID_MARGIN if self.family(k) else STRANGER_LEAD)
+                for k, s in best.items() if k not in told[2]):
+            return name, sim, second
+        return None, sim, second
+
     def _may_number(self, emb, dur, single):
         """May this phrase start a new «Неизвестный N»? single: () -> is it one speaker (asked last, it costs a
         fraction of a second); None - nobody can tell, so no."""
@@ -412,16 +475,18 @@ class VoiceBase:
                 # for somebody who had left the house (2026-11-20)
                 return "unknown", round(sim, 3), False
             if name is not None and sim >= LOW_THRESHOLD:
-                # a known name only with a lead over the other known voices; below
-                # THRESHOLD a bigger lead is enough (another room)
                 best = {k: self._best(emb, [(k, v)])[1] for k, v in voices.items() if v}
-                ok, second = self._leads(name, sim, best, ID_MARGIN if sim >= THRESHOLD else LOW_MARGIN)
-                if ok:
+                told = self._told(emb[None], skip_same)
+                who, wsim, second = self._signed(best, told and told[0])
+                note = f"; whitened: {told[0][0]} +{told[0][1]:.2f}" if told else ""
+                if who:
+                    if wsim - second < ID_MARGIN:
+                        log(f"{who} {wsim:.2f} vs next {second:.2f}{note} - signed")
                     if learn:
-                        self._learn(name, emb, sim, second, dur)
-                    return name, round(sim, 3), self.family(name)
+                        self._learn(who, emb, wsim, second, dur)
+                    return who, round(wsim, 3), self.family(who)
                 if sim >= THRESHOLD:
-                    log(f"{name} {sim:.2f} vs next {second:.2f} - too close, not recognised")
+                    log(f"{name} {sim:.2f}{note} - not sure, not recognised")
                     return "unknown", round(sim, 3), False
             if dur < CLUSTER_MIN_SEC or not learn:
                 return "unknown", round(sim, 3), False
@@ -486,6 +551,7 @@ class VoiceBase:
         E = self._rows(embs)
         with self.lock:
             voices = self._voices()
+            told = self._told(E, skip_same)
         names, B = self._best_per(E, voices, skip_same)
         out = []
         for i in range(len(E)):
@@ -497,11 +563,10 @@ class VoiceBase:
             second = float(B[i, order[1]]) if len(names) > 1 else -1.0
             if (durs[i] or 0) < SHORT_SEC and not (sim >= SHORT_MIN and sim - second >= LOW_MARGIN):
                 out.append(("unknown", round(sim, 3), False))
-            elif sim >= LOW_THRESHOLD and self._leads(name, sim, {k: float(B[i, j]) for j, k in enumerate(names)},
-                                                      ID_MARGIN if sim >= THRESHOLD else LOW_MARGIN)[0]:
-                out.append((name, round(sim, 3), self.family(name)))
-            else:
-                out.append(("unknown", round(sim, 3), False))
+                continue
+            who, wsim, _ = self._signed({k: float(B[i, j]) for j, k in enumerate(names)}, told and told[i])
+            out.append((who, round(wsim, 3), self.family(who)) if who and sim >= LOW_THRESHOLD
+                       else ("unknown", round(sim, 3), False))
         return out
 
     def guests_of(self, embs):
@@ -587,6 +652,7 @@ class VoiceBase:
                 m = (meta or [{}] * len(embs))[k] if meta else {}
                 self._add_print(name, e, source, m.get("audio"), m.get("utterance_id"))
         have.extend(new)
+        self.rev += 1
         mine = [np.asarray(e, dtype=np.float32) for e in embs]
         moved = []
         for g in list(self.clusters):
@@ -604,6 +670,7 @@ class VoiceBase:
                 for c in take:
                     self._add_print(name, c, "cluster")
                 have.extend(take)
+                self.rev += 1
             moved.append(g)
             del self.clusters[g]
         self._drop_guests(moved)
@@ -627,6 +694,7 @@ class VoiceBase:
                     gone = [(i, a) for i, a in self.auto[wrong] if float(np.dot(e, a)) >= 0.9]
                     if gone:
                         self.auto[wrong] = [x for x in self.auto[wrong] if x not in gone]
+                        self.rev += 1
                         self._exec("DELETE FROM voice_prints WHERE id = ANY(%s)", ([i for i, _ in gone if i],))
             if not prof:
                 return None                   # a guest without a name to learn: only the wrong copies went

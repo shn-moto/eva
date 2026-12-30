@@ -21,7 +21,6 @@ import numpy as np
 SR = 16000
 WIN, HOP, CTX, EDGE = 1.5, 0.5, 3.0, 0.45     # s: window, step, how far each side of a cut looks, how much a window may lap over it
 MIN_SEC = 2.1                                 # s: a shorter phrase has no two windows apart
-SHRINK = 0.2
 TOP = 5
 QUIET = 0.25                                  # a window this much below the phrase's level is a pause
 VERSION = 1
@@ -33,7 +32,6 @@ _back = collections.deque()                   # the last days, read when nothing
 _busy = set()                                 # clips being read now: one may wait in two queues
 _file = threading.Lock()
 _done = {}                                    # day -> {(clip, from)}
-_lens = [None, None]
 
 
 def S():
@@ -46,25 +44,9 @@ def _unit(v):
 
 
 def lens(vb):
-    """The family's prints seen through the whitening: (names, matrix, centre, prints, whose). None: under two voices."""
+    """The family's prints seen through the whitening (voices.py lens)."""
     with vb.lock:
-        fam = {k: v for k, v in vb._voices().items() if vb.family(k) and len(v) >= TOP}
-    key = tuple((k, len(v)) for k, v in sorted(fam.items()))
-    if _lens[0] == key:
-        return _lens[1]
-    out = None
-    if len(fam) >= 2:
-        names = sorted(fam)
-        P = [_unit(np.asarray(fam[k], np.float32)) for k in names]
-        n = P[0].shape[1]
-        W = sum((p - p.mean(0)).T @ (p - p.mean(0)) / len(p) for p in P) / len(P)
-        W = (1 - SHRINK) * W + SHRINK * np.trace(W) / n * np.eye(n)
-        w, V = np.linalg.eigh(W)
-        A = V @ np.diag(w ** -0.5) @ V.T
-        m = np.stack([p.mean(0) for p in P]).mean(0)
-        out = (names, A, m, _unit((np.concatenate(P) - m) @ A), np.repeat(np.arange(len(P)), [len(p) for p in P]))
-    _lens[0], _lens[1] = key, out
-    return out
+        return vb.lens()
 
 
 def best_cut(T, L, dur):
