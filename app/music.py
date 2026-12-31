@@ -187,7 +187,10 @@ class Player:
     def _info(self, t):
         """Artist, album, length, cover: the search does not give them."""
         try:
-            t.update({k: v for k, v in _get("/info?url=" + urllib.parse.quote(t["url"], safe=""), 60).items() if v})
+            got = {k: v for k, v in _get("/info?url=" + urllib.parse.quote(t["url"], safe=""), 60).items() if v}
+            if t.get("named") or t.get("lib") and got.get("title") == os.path.splitext(t["url"].rsplit("/", 1)[-1])[0]:
+                got.pop("title", None)                    # no tag: the bare file name, the library's own is better
+            t.update(got)
             if (t.get("thumb") or "").startswith("/"):
                 t["thumb"] = SERVICE + t["thumb"]         # a local file's cover.jpg, served by the music service
             t["info"] = True

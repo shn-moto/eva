@@ -63,7 +63,10 @@ def _vacuum_said(text):
 def _named_or_stop(text):
     """Her name (or its start-of-phrase mangling) or a fused «Ева, стоп» in a phrase."""
     w = re.findall(r"\w+", text.lower())
-    return bool(NAME.search(text) or MAYBE_NAME.search(text) or (len(w) == 1 and FUSED_STOP.match(w[0])))
+    # a mangled name counts only with words after it: a lone «е» out of a child's mumble was "her name", and the
+    # slideshow gave way to the player (2026-12-31 09:07)
+    return bool(NAME.search(text) or (len(w) > 1 and MAYBE_NAME.search(text))
+                or (len(w) == 1 and FUSED_STOP.match(w[0])))
 # a call on its own, the question comes after a pause ("Ева, … кто такая Ольга"
 # arrived as "евро" + "кто такая ольга")
 CALL_ONLY = re.compile(r"^\s*(?:эй\s+|слушай\s+)?(ева\w{0,3}|эва\w{0,2}|ев\w{0,2}|эв\w{0,2}|ив\w?|иве)\s*$", re.I)
@@ -1312,6 +1315,7 @@ def music_command(words, item, addressed=False):
     # her name, "please", "музыку" and a repeated word are not the command:
     # «ева выключи выключи музыку» went to Claude for $0.16 (2026-11-21)
     named = any(NAME.fullmatch(w) for w in words)
+    said = words
     core = []
     for w in words:
         if NAME.fullmatch(w) or w in MUSIC_FILLER or (core and core[-1] == w):
@@ -1339,7 +1343,12 @@ def music_command(words, item, addressed=False):
             elif action in ("pause", "resume"):
                 p.pause(action == "pause")
             elif action in ("next", "previous"):
-                p.next(1 if action == "next" else -1)
+                import library
+                done = library.over_music(action, said)       # the tiles, not the tracks
+                if done:
+                    action = done
+                else:
+                    p.next(1 if action == "next" else -1)
             else:
                 p.louder(action == "louder")
             log(f"music command: {' '.join(words)!r} -> {action}")

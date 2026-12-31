@@ -5,6 +5,7 @@ sends a request away, and the hearing states for the screen.
 """
 import json
 import queue
+import re
 import threading
 import time
 import urllib.request
@@ -17,16 +18,40 @@ STATE = {"on": False, "at": 0.0, "active": False}
 _phrases = queue.Queue()
 
 
+OPEN_VERB = re.compile(r"\b(включи|включай|открой|открывай|запусти|запускай|поставь|играй|покажи)\s*$", re.I)
+
+
+def _rest_of(item):
+    """The ear cut one request in two («ева включи» | «четыре», by a wobble of the direction): a piece that ends
+    in a bare verb waits for the next piece of the same clip and goes on as one phrase. Apart, the first was taken
+    for «включай» - all 230 tracks of the band instead of the album number 4 (2026-12-31 08:52).
+    -> the phrases to deliver, in order."""
+    span = item.get("audio_span") or [0, None]
+    if not (item.get("split") and span[1] is not None and OPEN_VERB.search(item.get("text") or "")):
+        return [item]
+    try:
+        nxt = _phrases.get(timeout=1.0)          # the pieces are sent one right after another
+    except queue.Empty:
+        return [item]
+    if nxt.get("audio") != item.get("audio") or nxt.get("split") != item["split"] + 1 or nxt.get("muted") \
+            or not 1 <= len((nxt.get("text") or "").split()) <= 3:
+        return [item] + _rest_of(nxt)
+    log(f"one phrase again: {item['text']!r} + {nxt['text']!r}")
+    return [dict(item, text=f"{item['text']} {nxt['text']}", end=nxt.get("end"),
+                 dur=round((item.get("dur") or 0) + (nxt.get("dur") or 0), 2),
+                 audio_span=[span[0], (nxt.get("audio_span") or [0, None])[1]])]
+
+
 def _worker(on_phrase):
     """The utterances one after another, in the order the ear made them: a thread
     each let the second part of a split phrase into the memory before the first
     (a book read aloud, 2026-11-25)."""
     while True:
-        item = _phrases.get()
-        try:
-            on_phrase(item)
-        except Exception as e:
-            log(f"phrase failed: {e!r}")
+        for item in _rest_of(_phrases.get()):
+            try:
+                on_phrase(item)
+            except Exception as e:
+                log(f"phrase failed: {e!r}")
 
 
 def mark_echo(item, flag="echo"):

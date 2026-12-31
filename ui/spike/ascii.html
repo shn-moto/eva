@@ -114,7 +114,10 @@
   .nexts { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
   .nexts .h { font-size: 18px; color: var(--muted); text-transform: uppercase; letter-spacing: 2px; }
   .nx { display: flex; gap: 14px; align-items: center; font-size: 21px; color: #dfe6ff; }
-  .nx img { width: 64px; height: 64px; border-radius: 8px; object-fit: cover; background: #111725; flex: 0 0 64px; }
+  .nxc { width: 64px; height: 64px; border-radius: 8px; object-fit: cover; background: #111725; flex: 0 0 64px; }
+  .noart { display: flex; align-items: center; justify-content: center; color: #34507a; font-size: 34px; }
+  .cover.noart { font-size: 130px; }
+  .cell .noart { width: 100%; height: 100%; font-size: 90px; }
   .nx span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .nx em { font-style: normal; color: var(--muted); }
   /* idle slideshow (app/slideshow.py): the photo over the whole screen, two
@@ -138,6 +141,10 @@
     display: none; }
   .slidemusic.on { display: block; }
   .slidemusic em { font-style: normal; color: #8fe9ff; }
+  /* no face over the library's tiles and the family photos: it covered them (user, 2026-12-31). Transparent, not
+     display: none - the canvas keeps its size for the player's corner */
+  #wrap.noface #stage { opacity: 0; }
+  #wrap.noface #status, #wrap.noface #attn, #wrap.noface .slidecap { right: 36px; }
   /* the chat column can be hidden: the face takes the whole width */
   #wrap.nochat #chat { display: none; }
   #wrap.nochat:not(.show) #status { right: 3%; }
@@ -447,13 +454,21 @@ function el(tag, cls, text) {
   return e;
 }
 function img(src) { const i = el("img"); i.decoding = "async"; i.src = src; return i; }
+// a cover, or a note in its place: a track without one left an empty frame (2026-12-31)
+function art(src, cls) {
+  const none = () => el("div", cls + " noart", "♫");
+  if (!src) return none();
+  const i = img(src); i.className = cls;
+  i.onerror = () => i.replaceWith(none());
+  return i;
+}
 function grid(items) {
   const g = el("div", "grid");
   for (const it of items) {
     const c = el("div", "cell" + (it.src ? " lib" : "") + (it.folder ? " folder" : ""));
     // the media library's tiles bring their own poster url (the hub's music service), photos an archive id
     const cap = it.folder ? "▸ " + (it.caption || "") + (it.count ? "  (" + it.count + ")" : "") : (it.caption || "");
-    c.append(img(it.src || "/img/" + it.id + "/thumb"), el("span", "n", it.n), el("span", "c", cap));
+    c.append(it.src ? art(it.src, "pic") : img("/img/" + it.id + "/thumb"), el("span", "n", it.n), el("span", "c", cap));
     g.append(c);
   }
   return g;
@@ -563,7 +578,7 @@ function showMusic(v) {
   const bg = el("div", "mbg");
   if (n.thumb) bg.style.backgroundImage = "url('" + n.thumb + "')";
   vhead.replaceChildren(el("span", "", "Музыка"), el("span", "sub", v.count > 1 ? "трек " + v.index + " из " + v.count : ""));
-  const cover = img(n.thumb || ""); cover.className = "cover";
+  const cover = art(n.thumb, "cover");
   const meta = el("div", "meta");
   meta.append(el("div", "t", n.title || ""), el("div", "a", n.artist || ""));
   const al = [n.album, n.year].filter(Boolean).join(" · ");
@@ -578,7 +593,7 @@ function showMusic(v) {
   if (v.next && v.next.length) {
     const nx = el("div", "nexts"); nx.append(el("div", "h", "Дальше"));
     for (const t of v.next.slice(0, 4)) {
-      const row = el("div", "nx"), im = img(t.thumb || ""), tx = el("span", "", t.title || "");
+      const row = el("div", "nx"), im = art(t.thumb, "nxc"), tx = el("span", "", t.title || "");
       if (t.artist) tx.append(el("em", "", "  —  " + t.artist));
       row.append(im, tx); nx.append(row);
     }
@@ -631,6 +646,7 @@ function showView(v) {
   wrap.classList.toggle("fullpage", v.kind === "html" && !!v.full);
   wrap.classList.toggle("pagemode", v.kind === "html");
   wrap.classList.toggle("slidemode", v.kind === "slide");
+  wrap.classList.toggle("noface", v.kind === "slide" || v.kind === "library");
   if (v.kind === "close") { setCorner(false); vbody.replaceChildren(); return; }
   if (v.kind === "html") {
     vhead.replaceChildren(el("span", "", v.title || ""));

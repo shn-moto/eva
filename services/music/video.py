@@ -7,7 +7,8 @@ Settings: SETTINGS (json, written by the admin page «Ресурсы»):
 
     GET /library/list?kind=video|music[&dir=<path>] -> {"dir","parent","items":[{"name","path","folder","poster","count"}]}
     GET /library/find?kind=..&q=<words>  -> the same items: folders and files whose name holds the words
-    GET /library/files?kind=..&dir=<p>  -> [path]: every file under the folder, in order (a whole album / series)
+    GET /library/files?kind=..&dir=<p>  -> [path]: every file under the folder, in order (a whole album / series);
+                                           &names=1 (music) -> [{"path","name"}], the name as on the tiles
     GET /library/poster?kind=..&path=<p> -> image: a film's frame / a track's embedded cover; a folder: its
                                             cover.jpg (poster.jpg, folder.jpg) or its first file's
     GET /video/f/<token>.<ext>       -> the file itself with Range (what the renderer fetches)
@@ -155,6 +156,108 @@ def _count(d, kind="video", depth=3):
     return n
 
 
+TAGS = os.path.join(CACHE, "tags.json")
+_tags, _tlock = {}, threading.Lock()
+
+
+def _tag_titles(paths):
+    """path -> the title in its tags ("" - none), read once and kept on disk while the file is the same."""
+    with _tlock:
+        if not _tags:
+            try:
+                _tags.update(json.load(open(TAGS, encoding="utf-8")))
+            except (OSError, ValueError):
+                pass
+    key, need = {}, []
+    for p in paths:
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        key[p] = f"{int(st.st_mtime)}:{st.st_size}"
+        if (_tags.get(p) or [None])[0] != key[p]:
+            need.append(p)
+
+    def read(p):
+        try:
+            r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=title:stream_tags=title", "-of", "json", p],
+                               capture_output=True, text=True, timeout=15)
+            j = json.loads(r.stdout or "{}")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return p, None
+        for t in [j.get("format") or {}] + (j.get("streams") or []):
+            for k, v in (t.get("tags") or {}).items():
+                if k.lower() == "title" and v.strip():
+                    return p, " ".join(v.split())
+        return p, ""
+    if need:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(6) as pool:
+            got = list(pool.map(read, need))
+        with _tlock:
+            _tags.update({p: [key[p], t] for p, t in got if t is not None})
+            try:
+                tmp = TAGS + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(_tags, f, ensure_ascii=False)
+                os.replace(tmp, TAGS)
+            except OSError as e:
+                err(f"tags not saved: {e}")
+    return {p: (_tags.get(p) or [None, ""])[1] for p in paths}
+
+
+def _short(stems):
+    """File names of one folder without what they all share: «02_artist_-_album_-_song» x15 looked alike on the
+    tiles (user, 2026-12-31). The song - the last part - first, a differing middle after it."""
+    def most(flags):
+        return len(flags) >= 3 and sum(flags) * 2 > len(flags)
+    names = [" ".join(s.replace("_", " ").split()) for s in stems]
+    sep = r"\s+-+\s+" if sum(" - " in n for n in names) * 2 > len(names) else r"\s*-+\s*"
+    parts = [[x for x in re.split(sep, n) if x.strip()] or [n] for n in names]
+    lead = re.compile(r"^\d{1,3}(?:[.)\s]+|$)")
+    for _ in range(6):
+        if most([len(p) > 1 and bool(re.fullmatch(r"\d{1,3}\.?", p[0])) for p in parts]):
+            parts = [p[1:] if len(p) > 1 and re.fullmatch(r"\d{1,3}\.?", p[0]) else p for p in parts]
+            continue
+        if most([bool(lead.match(p[0])) and lead.sub("", p[0]) != "" for p in parts]):
+            parts = [[lead.sub("", p[0]) or p[0]] + p[1:] for p in parts]
+            continue
+        firsts = [p[0].lower() for p in parts if len(p) > 1]
+        top = max(set(firsts), key=firsts.count) if firsts else None
+        if top is None or not most([len(p) > 1 and p[0].lower() == top for p in parts]):
+            break
+        parts = [p[1:] if len(p) > 1 and p[0].lower() == top else p for p in parts]
+    return [p[-1] + (" · " + " - ".join(p[:-1]) if len(p) > 1 else "") if sep.startswith(r"\s+") else "-".join(p)
+            for p in parts]
+
+
+def names(paths):
+    """Music files -> what to call them on the screen: the tag's title, else the file name made short. Titles that
+    repeat in a folder («Track 1», the album's name in each) tell nothing: the file names there."""
+    tags, out, dirs = _tag_titles(paths), {}, {}
+    for p in paths:
+        dirs.setdefault(os.path.dirname(p), []).append(p)
+    for ps in dirs.values():
+        short = dict(zip(ps, _short([os.path.splitext(os.path.basename(p))[0] for p in ps])))
+        if len({s.lower() for s in short.values()}) < len(ps):
+            short = {p: " ".join(os.path.splitext(os.path.basename(p))[0].replace("_", " ").split()) for p in ps}
+        said = [tags[p].lower() for p in ps if tags.get(p)]
+        for p in ps:
+            t = tags.get(p)
+            out[p] = t if t and said.count(t.lower()) == 1 else short[p]
+            if not re.search(r"[^\W\d_]", out[p]):              # «01_04»: nothing but numbers left - the file name
+                out[p] = os.path.splitext(os.path.basename(p))[0]
+    return out
+
+
+def _named(items, kind):
+    if kind == "music":
+        got = names([i["path"] for i in items if not i["folder"]])
+        for i in items:
+            i["name"] = got.get(i["path"]) or i["name"]
+    return items
+
+
 def _item(path, folder, kind):
     name = os.path.basename(path)
     it = {"name": name if folder else os.path.splitext(name)[0], "path": path, "folder": folder,
@@ -181,7 +284,7 @@ def listing(d=None, kind="video"):
     parent = "" if p in roots(kind) else os.path.dirname(p)
     # warm the tiles' posters in the background (a film's frame takes ~1 s to cut)
     threading.Thread(target=lambda: [poster(i["path"], kind) for i in items[:40]], daemon=True).start()
-    return {"kind": kind, "dir": p, "parent": parent, "items": items}
+    return {"kind": kind, "dir": p, "parent": parent, "items": _named(items, kind)}
 
 
 def files(d, kind="video"):
@@ -206,7 +309,7 @@ def find(q, kind="video"):
                     out.append(_item(p, os.path.isdir(p), kind))
             if len(out) > 40:
                 break
-    return {"kind": kind, "dir": None, "parent": None, "query": q, "items": out[:40]}
+    return {"kind": kind, "dir": None, "parent": None, "query": q, "items": _named(out[:40], kind)}
 
 
 def duration(path):
@@ -1490,7 +1593,11 @@ def route(h, path, q):
         if path == "/library/list":
             return h._json(200, listing(q.get("dir"), kind)) or True
         if path == "/library/files":
-            return h._json(200, files(q.get("dir", ""), kind)) or True
+            got = files(q.get("dir", ""), kind)
+            if q.get("names") and kind == "music":
+                nm = names(got)
+                got = [{"path": f, "name": nm[f]} for f in got]
+            return h._json(200, got) or True
         if path == "/library/find":
             return h._json(200, find(q.get("q", ""), kind)) or True
         if path == "/library/poster":

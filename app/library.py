@@ -66,8 +66,70 @@ def whole_folder(words):
         return None
     if w & _WHOLE:
         return "all"
-    # «включай» alone: what is open, but never the whole library from its first page
-    return "bare" if len(words) == 1 and p.get("dir") and p.get("parent") else None
+    # «включай» alone: what is open, but never the whole library from its first page. Not «включи» / «запусти»:
+    # those are the beginning of a request the ear cut (2026-12-31: «ева включи» | «четыре»)
+    return "bare" if w <= {"включай", "играй", "запускай"} and len(words) == 1 and p.get("dir") and p.get("parent") else None
+
+
+# The tiles a music queue was started from: «Ева, назад» in the player brings them back, the music goes on
+# (user, 2026-12-31: the only way back to the library was a stop).
+_FROM = {"p": None, "page": 0}
+_TRACK_WORDS = re.compile(r"^(трек|песн|музык|композиц|предыдущ)")
+
+
+def over_music(action, words):
+    """«назад» / «дальше» said by name while music plays, when they mean the tiles and not the tracks:
+    in the player «назад» = the tiles it was started from; over the tiles - the folder above (from the first page
+    out to the player) and the pages. «предыдущий трек», «следующая песня» stay the music's. -> what was done or None."""
+    if any(_TRACK_WORDS.match(w) for w in words):
+        return None
+    p = screen.state.get("p")
+    if p is None:
+        if action != "previous" or not (music.PLAYER.now() or {}).get("lib") or not _FROM["p"]:
+            return None
+        screen.present(_FROM["p"], _FROM["page"])
+        return "the library"
+    if p.get("kind") != "library":
+        return None
+    if action == "next":
+        if len(p.get("items") or []) <= screen.PER_PAGE_LIB:
+            return None
+        screen.act("next")
+        return "the next page"
+    if screen.state.get("page"):
+        screen.act("prev")
+        return "the page before"
+    if not p.get("parent"):
+        screen.act("close")
+        return "the player"
+    out = browse({"up": True}, None)
+    if getattr(out, "show", None):
+        screen.present(out.show)
+    return "the folder above"
+
+
+def _tracks(paths, known=None):
+    """The queue: names from the tags come a moment later (_name_tracks), the sound does not wait for them."""
+    return [{"title": (known or {}).get(f) or f.rsplit("/", 1)[-1].rsplit(".", 1)[0], "url": f, "lib": True,
+             "thumb": music.SERVICE + "/cover?url=" + urllib.parse.quote(f, safe="")} for f in paths]
+
+
+def _name_tracks(tracks, d):
+    import threading
+    from core.util import log
+
+    def go():
+        try:
+            names = {x["path"]: x["name"] for x in _get(f"/library/files?kind=music&names=1&dir={urllib.parse.quote(d)}", 60)}
+        except (OSError, ValueError, TypeError, KeyError) as e:
+            log(f"library: names of the tracks: {e}")
+            return
+        for t in tracks:
+            if names.get(t["url"]):
+                t.update(title=names[t["url"]], named=True)      # as on the tiles, whatever /info says later
+        if music.PLAYER.now() in tracks:
+            music.PLAYER.view()
+    threading.Thread(target=go, daemon=True, name="track-names").start()
 
 
 # A film stopped midway and opened again: «продолжить или сначала», as players ask (user, 2026-12-10).
@@ -168,7 +230,7 @@ def play(args, person):
         if folder or args.get("all"):
             d = path if folder else path.rsplit("/", 1)[0]
             files = _get(f"/library/files?kind=music&dir={urllib.parse.quote(d)}")
-            tracks = [{"title": f.rsplit("/", 1)[-1].rsplit(".", 1)[0], "url": f} for f in files]
+            tracks = _tracks(files)
             if not folder:
                 i = files.index(path) if path in files else 0
                 tracks = tracks[i:] + tracks[:i]
@@ -183,10 +245,14 @@ def play(args, person):
                     queue = files[files.index(path):]
                 except (OSError, ValueError, TypeError):
                     pass                   # no list: the track itself still plays
-            tracks = [{"title": f.rsplit("/", 1)[-1].rsplit(".", 1)[0], "url": f} for f in queue]
+            tracks = _tracks(queue, {path: _tile(args).get("name")})
         if not tracks:
             return "В папке нет музыки."
+        p = screen.state.get("p") or {}
+        _FROM.update(p=p if p.get("kind") == "library" and p.get("lib") == "music" else None,
+                     page=screen.state.get("page") or 0)
         music.PLAYER.play(tracks)
+        _name_tracks(tracks, d)
         screen.act("close")            # the player comes up instead of the tiles
         return (f"Включила: {tracks[0]['title']}" + (f", в очереди ещё {len(tracks) - 1}" if len(tracks) > 1 else "")
                 + ". Вслух про музыку ничего не говори; если ответить больше нечего - ответь <молчу>.")

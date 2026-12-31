@@ -26,6 +26,7 @@ from core.util import log
 from core import profile
 
 PER_PAGE = profile.tune("screen.per_page", 11)                # 4 x 3 grid on the TV, the 12th place is the face in the corner
+PER_PAGE_LIB = 12                                             # the library's tiles: no face over them (user, 2026-12-31)
 IDLE_CLOSE = profile.tune("screen.idle_close", 180)             # s without a word about the screen: back to the face
 
 _lock = threading.Lock()
@@ -80,12 +81,16 @@ def leave():
             _save()
 
 
-def present(p):
+def _per():
+    return PER_PAGE_LIB if (state["p"] or {}).get("kind") == "library" else PER_PAGE
+
+
+def present(p, page=0):
     """A tool's presentation goes on the TV (voice channel)."""
     if not p or p.get("kind") not in ("photos", "photo", "person", "html", "picture", "library"):
         return
     with _lock:
-        state.update(p=p, page=0, open=None, touched=time.time())
+        state.update(p=p, page=page, open=None, touched=time.time())
         if p.get("home"):
             state.update(home=p, home_at=time.time())
     log(f"screen: {p['kind']} {p.get('title') or p.get('name') or p.get('id')}")
@@ -155,10 +160,10 @@ def _send():
         # corner, or the whole screen
         ui({"type": "view", "kind": "html", "title": p.get("title", ""), "html": p["html"], "full": bool(p.get("full"))})
         return
-    pages = max(1, (len(items) + PER_PAGE - 1) // PER_PAGE)
+    pages = max(1, (len(items) + _per() - 1) // _per())
     page = min(state["page"], pages - 1)
-    first = page * PER_PAGE
-    grid = [dict(it, n=first + k + 1) for k, it in enumerate(items[first:first + PER_PAGE])]
+    first = page * _per()
+    grid = [dict(it, n=first + k + 1) for k, it in enumerate(items[first:first + _per()])]
     if p["kind"] == "library":
         ui({"type": "view", "kind": "library", "title": p.get("title", ""), "lib": p.get("lib"),
             "items": [{"n": it["n"], "caption": it["name"], "src": it["src"], "folder": it["folder"],
@@ -209,9 +214,9 @@ def shown():
         return {"file": p["file_id"], "title": p.get("caption", "")}
     if p["kind"] == "html":
         return {"html": p["html"], "title": p.get("title", "")}
-    pages = max(1, (len(_items()) + PER_PAGE - 1) // PER_PAGE)
-    first = min(state["page"], pages - 1) * PER_PAGE
-    return {"photos": [it["id"] for it in _items()[first:first + PER_PAGE]],
+    pages = max(1, (len(_items()) + _per() - 1) // _per())
+    first = min(state["page"], pages - 1) * _per()
+    return {"photos": [it["id"] for it in _items()[first:first + _per()]],
             "title": p.get("title") or p.get("name", "")}
 
 
@@ -235,11 +240,11 @@ def describe():
         return f"На экране твой рисунок «{p.get('caption', '')}» (file_id {p['file_id']})."
     if p["kind"] == "html":
         return f"На экране твоя страница «{p.get('title', '')}»{' на весь экран' if p.get('full') else ' (в окне)'}."
-    pages = max(1, (len(items) + PER_PAGE - 1) // PER_PAGE)
+    pages = max(1, (len(items) + _per() - 1) // _per())
     if p["kind"] == "library":
-        first = state["page"] * PER_PAGE
+        first = state["page"] * _per()
         shown = "; ".join(f"{first + k + 1}. {it['name']}" + (" (папка)" if it["folder"] else "")
-                          for k, it in enumerate(items[first:first + PER_PAGE]))
+                          for k, it in enumerate(items[first:first + _per()]))
         return (f"На экране медиатека ({'видео' if p.get('lib') == 'video' else 'музыка'}): {p.get('title', '')}, "
                 f"страница {state['page'] + 1} из {pages}, всего {len(items)}: {shown}.")
     return (f"На экране {'карточка ' + p['name'] if p['kind'] == 'person' else 'фото: ' + p.get('title', '')}, "
@@ -256,7 +261,7 @@ def act(action, n=None):
             return describe()         # nothing over the home page to close or to go back from
         state["touched"] = time.time()
         items = _items()
-        pages = max(1, (len(items) + PER_PAGE - 1) // PER_PAGE)
+        pages = max(1, (len(items) + _per() - 1) // _per())
         if action == "close":
             _away()
         elif action == "back":
@@ -270,7 +275,7 @@ def act(action, n=None):
             if not n or not 1 <= n <= len(items):
                 return f"Нет фото с номером {n}: их {len(items)}."
             state["open"] = n - 1
-            state["page"] = (n - 1) // PER_PAGE
+            state["page"] = (n - 1) // _per()
         elif action in ("next", "prev"):
             step = 1 if action == "next" else -1
             if state["open"] is not None:
