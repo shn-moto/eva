@@ -22,7 +22,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import photolib  # noqa: E402
-from core import commands, mesh, profile, sos  # noqa: E402
+from core import cmdplan, commands, mesh, profile, sos  # noqa: E402
 from core.util import log, secrets  # noqa: E402
 
 OFFSET = "/var/lib/eva/telegram-offset"
@@ -351,6 +351,45 @@ def handle(msg, group=()):
             log(f"present {p.get('kind')}: {e}")
 
 
+# An edited message (2026-12-31: «@1 text» corrected instead of sent anew was dropped without a word or a log
+# line, and the speaker was blamed). A short command that leaves nothing behind is done again; the others would
+# set a second reminder or send the robot twice: those are asked for as a new message.
+EDIT_RUNS = {"say", "where", "weather", "calendar", "power"}
+_texts = {}                      # (chat, message) -> its short command as last seen: Telegram may report an edit
+                                 # that did not change the text
+
+
+def _note(m):
+    """Remembers a short command's text. -> False when it is the one already seen."""
+    key, text = (m["chat"]["id"], m["message_id"]), (m.get("text") or "").strip()
+    if not text.startswith(("@", "/", "(")):
+        return True
+    if _texts.get(key) == text:
+        return False
+    _texts[key] = text
+    while len(_texts) > 300:
+        _texts.pop(next(iter(_texts)))
+    return True
+
+
+def edited(m):
+    text = (m.get("text") or "").strip()
+    if not text.startswith(("@", "/", "(")):
+        if text:                 # a live location is "edited" all the time: not a line each
+            log("an edited message left alone (not a short command)")
+        return
+    if not _note(m):
+        return
+    p = commands._parse(text) if cmdplan.parse(text) is None else None
+    if p and (p[0] != "cmd" or p[1]["action"] in EDIT_RUNS):
+        log(f"edited, done anew: {text[:80]!r}")
+        return handle(m)
+    log(f"edited, not done: {text[:80]!r}")
+    if photolib.user_by_telegram(str(m.get("from", {}).get("id"))):
+        call("sendMessage", chat_id=m["chat"]["id"],
+             text="Исправленную команду я не выполняю, чтобы не сделать дважды: отправь её новым сообщением.")
+
+
 _menus = {}                      # chat -> the menu set there
 _unopened = set()                # family chats that never opened the bot: Telegram answers "chat not found"
 
@@ -422,9 +461,17 @@ def main():
                 except Exception as e:
                     log("button error:", e)
                 continue
+            if u.get("edited_message"):
+                try:
+                    edited(u["edited_message"])
+                except Exception as e:
+                    log("edit error:", e)
+                continue
             m = u.get("message")
             if not m:
+                log("telegram: an update left alone:", ", ".join(k for k in u if k != "update_id"))
                 continue
+            _note(m)
             chat = str((m.get("chat") or {}).get("id"))
             if chat in _unopened:          # the bot was just opened there: its menu goes on the next poll
                 _unopened.discard(chat)
