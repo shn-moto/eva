@@ -268,7 +268,8 @@ def ai_search(message, telegram_id=None, history=None, state=None):
 
 def search_filters(actions):
     """photolib's assistant actions -> the /search/text filters (the same as its search page applies).
-    -> dict(query, person_ids, person_mode, date_from, date_to, area, tag_ids, exclude_tag_ids, formats,
+    -> dict(query, person_ids, person_mode, date_from, date_to, area, place_albums: albums taken there (their
+    photos without coordinates count as from the place), tag_ids, exclude_tag_ids, formats,
     names: what was said - the text query in Russian, the place)"""
     f = {}
     for a in actions or []:
@@ -290,7 +291,8 @@ def search_filters(actions):
                     f[k] = a[k]
         elif t == "set_bounds" and all(a.get(k) is not None for k in ("min_lat", "max_lat", "min_lon", "max_lon")):
             f["area"] = {k: float(a[k]) for k in ("min_lat", "max_lat", "min_lon", "max_lon")}
-            f["place"] = a.get("geocode_query") or ""
+            f["place"] = a.get("place") or a.get("geocode_query") or ""
+            f["place_albums"] = [int(x) for x in a.get("place_album_ids") or []]
         elif t == "set_formats" and a.get("formats"):
             f["formats"] = list(a["formats"])
     return f
@@ -307,7 +309,7 @@ def search_by(f, want=66):
         if f.get(k):
             body[k] = f[k]
     if f.get("area"):
-        body.update(f["area"])
+        body.update(f["area"], place_album_ids=f.get("place_albums") or [])
     hits = _post("/search/text", body).get("results", [])
     return (hits[:want] if query else spread(hits, want)), len(hits)
 

@@ -349,6 +349,8 @@ def _photos(r, person):
         inp["people"] = [persons[i]["name"] for i in f["person_ids"] if i in persons]
     n, title = len(res.show["items"]), res.show["title"]
     out = f"Показываю: {title}." if person.channel == "voice" else f"{title}: {n} фото."
+    if f.get("note"):                 # not what was asked: said as it is, never passed off as found
+        out = f["note"] if person.channel == "voice" else f"{f['note']} {out}"
     return out, ("photo_search", inp, res.text)
 
 

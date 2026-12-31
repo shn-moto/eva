@@ -119,10 +119,67 @@ def _telegram_id(person):
     return None
 
 
+PLACE = ("area", "place", "place_albums")
+FACES = ("person_ids", "person_mode")
+# photolib's confidence of the best photo. 15 descriptions x 4 people (2026-12-31, preliminary): a real find .3-.95,
+# nothing of the kind with that person .1-.2; without a person nonsense reaches .40, what is there .52-.97
+WEAK, STRONG = 0.25, 0.5
+EXTRA = 6                      # photos by the description alone put before the weak ones by the face
+
+
+def _sure(p):
+    return p.get("confidence") or 0
+
+
+def _looser(f):
+    """The searches to try when nothing fits all the filters, and what to say about each: (what she says, filters).
+    «Найди моё фото с салютом» found nothing (2026-12-31): the man on the roof under the fireworks was
+    somebody else's silhouette (a person is found by a recognised face only), his own photos were taken by day."""
+    def without(*keys):
+        return {k: v for k, v in f.items() if k not in keys}
+    who, where = bool(f.get("person_ids")), bool(f.get("area"))
+    if who:
+        yield "По лицу не нашла, показываю похожие - кто на них, не знаю.", without(*FACES)
+    if where:
+        yield ("Ни по лицу, ни по месту не нашла, показываю просто похожие." if who else
+               "На этом месте не нашла, показываю похожие отовсюду."), without(*FACES, *PLACE)
+    if who and (where or f.get("date_from") or f.get("date_to")):
+        yield "Именно такого не нашла, показываю остальное.", without("query", "said")
+
+
+def _find(f):
+    """photolib.search_by, and with a description that found nothing (or only weak photos of the person) - again
+    with fewer filters. -> (photos, total, the filters used; "note" among them = what was not kept to)"""
+    photos, total = photolib.search_by(f)
+    if not f.get("query") or (photos and not (f.get("person_ids") and max(map(_sure, photos)) < WEAK)):
+        return photos, total, f
+    for note, g in _looser(f):
+        more, n = photolib.search_by(g)
+        good = [p for p in more if _sure(p) >= STRONG]
+        if not photos:
+            if good and f.get("person_ids") and (f.get("date_from") or f.get("date_to")):
+                own, _ = photolib.search_by({k: v for k, v in f.items() if k not in ("query", "said")})
+                if own:                # the days are named: the person's own photos of them are wanted too
+                    ids = {p["image_id"] for p in own}
+                    photos = [p for p in good if p["image_id"] not in ids][:EXTRA] + own
+                    return photos, len(photos), dict(f, note="Сначала похожие, кто на них, не знаю, а потом фото с лицом за те же дни.")
+            if good or (more and not g.get("query")):
+                return more, n, dict(g, note=note)
+            continue
+        if good:                       # the weak ones stay: they may be what was asked
+            good = good[:EXTRA]
+            ids = {p["image_id"] for p in good}
+            photos = good + [p for p in photos if p["image_id"] not in ids]
+            f = dict(f, note="Сначала похожие по описанию, лица на них я не узнала, потом найденные по лицу.")
+        return photos, len(photos), f
+    return photos, total, f
+
+
 def ask(text, person):
     """A photo search in plain words, without Eva's Claude: the phrase goes to photolib's own AI search
     (its search page's assistant) as said, its filters are applied and the photos shown. The local router
-    only recognises that it is a photo search (user, 2026-12-08). -> (Result | str, the filters used)
+    only recognises that it is a photo search (user, 2026-12-08). -> (Result | str, the filters used); nothing found -
+    the search is repeated with fewer filters (_find), and "note" among them says so.
     New search or a refinement of the last one is photolib's assistant's call (NEW_OR_MORE): by time alone
     «я с Лизой на мотоцикле» 70 s after «недавние фото с соревнований» kept the last month and found 3 photos
     at a table (2026-12-08 21:29); the 4B router flagged new requests as refinements too."""
@@ -147,7 +204,7 @@ def ask(text, person):
     if not any(f.get(k) for k in ("query", "person_ids", "date_from", "date_to", "area", "tag_ids", "formats")):
         return (out.get("message") or "Не поняла, какие фото искать."), f
     try:
-        photos, total = photolib.search_by(f)
+        photos, total, f = _find(f)          # ASKED keeps the filters asked for: a refinement goes from them
     except OSError as e:
         return f"Фотоархив недоступен: {e}", f
     if not photos:
@@ -155,7 +212,10 @@ def ask(text, person):
     persons, _ = photolib.tree()
     who = ", ".join(persons[i]["name"] for i in f.get("person_ids") or [] if i in persons)
     title = " · ".join(x for x in (who, f.get("place"), f.get("said")) if x) or "фото"
-    return _present(photos, total, bool(f.get("query")), title[:60], person, f.get("place") or ""), f
+    res = _present(photos, total, bool(f.get("query")), title[:60], person)
+    if f.get("note"):
+        res.text = f"{f['note']} {res.text}"
+    return res, f
 
 
 def feed(args, person):
